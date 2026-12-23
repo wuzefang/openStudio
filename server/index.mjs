@@ -1,0 +1,5605 @@
+import http from 'node:http';
+import fs from 'node:fs';
+import path from 'node:path';
+import { execFile, execFileSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+import { createBlankWorkspace, createSeedWorkspace, normalizeWorkspaceLens } from './seed.mjs';
+import {
+  loadAgentConfig,
+  saveAgentConfig,
+  sanitizeAgentConfig,
+  testAgentConnection,
+  runDirectorAgentTurn,
+  collectCanvasVisionImages,
+} from './agentRuntime.mjs';
+import {
+  loadMediaProviderConfig,
+  saveMediaProviderConfig,
+  sanitizeMediaProviderConfig,
+  testMediaProvider,
+  executeMediaNode,
+  invokeCustomPlugin,
+} from './mediaProvider.mjs';
+import {
+  loadModelRegistry,
+  sanitizeModelRegistry,
+  upsertChannel,
+  deleteChannel,
+  testChannel,
+  upsertCustomModel,
+  deleteCustomModel,
+  testCustomModel,
+  setDefaultModel,
+  findCustomModel,
+  getMergedModels,
+  executeRegisteredCustomModel,
+} from './customModelRegistry.mjs';
+import {
+  exportRealFfmpegMp4,
+  exportImageBundle,
+  exportAudioBundle,
+} from './ffmpegExporter.mjs';
+import { executeCommand } from './commandService.mjs';
+import { handleMcpHttpRequest } from './mcpProtocol.mjs';
+import { PROJECT_TEMPLATES, SKILL_MARKETPLACE } from './templates.mjs';
+import { buildMcpManifest, buildOpenApiSpec } from './openapi.mjs';
+import {
+  MODEL_CAPABILITIES,
+  analyzeAdaptationReference,
+  buildStripboard,
+  generateBatchEpisodes,
+  hydrateEpisodeIfEmpty,
+} from './series.mjs';
+import {
+  ensureProjectDirs,
+  flushProjectAtomic,
+  withFileLock,
+} from './storage/atomicFs.mjs';
+import { createLocalSqliteFsStorage } from './storage/studioDb.mjs';
+import { createMediaPoolService } from './mediaPool.mjs';
+import { parseLocalDocumentFile } from './docParser.mjs';
+import {
+  extractIndustrialBreakdown,
+  ingestAndSplitScript,
+} from './scriptPipeline.mjs';
+import { executeTextLikeCanvasNode, isTextLikeNodeType } from './textNodeExecutor.mjs';
+import {
+  discoverLocalCliAgents,
+  getLocalCliAgentModels,
+  pickDefaultLocalCliAgent,
+  runLocalCliAgentText,
+  runLocalCliCoworkTurn,
+  syncLocalAgentMcpConfig,
+} from './localCliAgents.mjs';
+import {
+  getSharedAssetsDir,
+  loadSharedAssets,
+  saveSharedAsset,
+  deleteSharedAsset,
+  promoteAssetToShared,
+  instantiateSharedAsset,
+  syncStudioContextFiles,
+  listProjectExports,
+  recordProjectExport,
+  deleteProjectExport,
+  revealInOsExplorer,
+} from './sharedLibrary.mjs';
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+const PROJECT_ROOT = path.resolve(__dirname, '..');
+const WORKSPACES_BASE = path.join(PROJECT_ROOT, 'workspaces');
+const PORT = Number(process.env.AUTEUR_PORT || 4789);
+
+fs.mkdirSync(WORKSPACES_BASE, { recursive: true });
+
+const storage = createLocalSqliteFsStorage({ workspacesBase: WORKSPACES_BASE });
+storage.init();
+storage.rebuildIndexFromDisk(WORKSPACES_BASE);
+const mediaPool = createMediaPoolService({
+  storage,
+  resolveFfmpegPath: () => 'ffmpeg',
+});
+
+function formatMediaPoolFolderDto(f) {
+  if (!f) return null;
+  return {
+    id: f.id,
+    projectId: f.project_id ?? f.projectId ?? '',
+    label: f.label || path.basename(f.root_path || f.rootPath || ''),
+    rootPath: f.root_path ?? f.rootPath ?? '',
+    online: Boolean(f.online ?? true),
+    fileCount: Number(f.file_count ?? f.fileCount ?? 0),
+    totalBytes: Number(f.total_bytes ?? f.totalBytes ?? 0),
+    lastScannedAt: f.last_scanned_at ?? f.lastScannedAt ?? undefined,
+  };
+}
+
+function formatMediaPoolItemDto(it) {
+  if (!it) return null;
+  const thumbRel = it.thumb_rel ?? it.thumbRel ?? null;
+  return {
+    id: it.id,
+    projectId: it.project_id ?? it.projectId ?? '',
+    folderId: it.folder_id ?? it.folderId ?? '',
+    relPath: it.rel_path ?? it.relPath ?? '',
+    absPath: it.abs_path ?? it.absPath ?? '',
+    name: it.name || '',
+    ext: it.ext || '',
+    kind: it.kind || 'other',
+    sizeBytes: Number(it.size_bytes ?? it.sizeBytes ?? 0),
+    mtimeMs: Number(it.mtime_ms ?? it.mtimeMs ?? 0),
+    durationSec: it.duration_sec ?? it.durationSec ?? null,
+    width: it.width ?? null,
+    height: it.height ?? null,
+    codec: it.codec ?? null,
+    thumbUrl: thumbRel ? `/api/media-pool/thumb/${encodeURIComponent(thumbRel)}` : null,
+    streamUrl: `/api/media-pool/stream/${encodeURIComponent(it.id)}`,
+    online: Boolean(it.online ?? true),
+  };
+}
+
+const sseClients = new Set();
+const activeStreamTurns = new Map();
+let latestStreamTurnId = null;
+let isFlushing = false;
+let activeProjectId = 'fog-harbor';
+let activeWorkspaceDir = path.join(WORKSPACES_BASE, activeProjectId);
+let state = ensureInitialProjects();
+
+function ensureWorkspaceDirs(dir) {
+  ensureProjectDirs(dir);
+}
+
+function applyHistoryCountsToState(ws, projId) {
+  if (!ws || !projId) return ws;
+  try {
+    const counts = storage.getHistoryCounts(projId);
+    ws.canUndo = Boolean(counts?.canUndo);
+    ws.canRedo = Boolean(counts?.canRedo);
+  } catch {
+    // ignore storage lookup errors during bootstrap
+  }
+  return ws;
+}
+
+function normalizeState(ws, dir) {
+  ws.project.workspaceDir = dir;
+  if (!ws.project.activeAgentConnector) ws.project.activeAgentConnector = 'agy';
+  if (!ws.project.formatType) ws.project.formatType = 'short_drama';
+  if (!ws.project.workspaceLens) {
+    ws.project.workspaceLens = normalizeWorkspaceLens(ws.project.formatType, 'short_drama');
+  }
+  if (!ws.project.tier) ws.project.tier = '量产精品档';
+  if (typeof ws.revision !== 'number' || !Number.isFinite(ws.revision)) ws.revision = 1;
+  if (!Array.isArray(ws.pendingApprovals)) ws.pendingApprovals = [];
+  if (typeof ws.canRedo !== 'boolean') ws.canRedo = false;
+  if (!ws.bible) {
+    const fallback = createSeedWorkspace(dir, { id: ws.project.id, title: ws.project.title });
+    ws.bible = fallback.bible;
+  }
+  if (!ws.plugins) {
+    const fallback = createSeedWorkspace(dir, { id: ws.project.id, title: ws.project.title });
+    ws.plugins = fallback.plugins;
+  }
+  for (const ep of ws.episodes || []) {
+    if (!ep.breakdown) ep.breakdown = [];
+    if (!ep.canvasNodes) ep.canvasNodes = [];
+    if (!ep.canvasEdges) ep.canvasEdges = [];
+    if (!ep.audioClips) ep.audioClips = [];
+    if (!Array.isArray(ep.reviewAnnotations)) ep.reviewAnnotations = [];
+    if (!Array.isArray(ep.reviewDiffs)) ep.reviewDiffs = [];
+    if (!ep.subtitleStyle) ep.subtitleStyle = 'cinema';
+    if (!ep.colorGrade) ep.colorGrade = 'Anamorphic Teal & Amber';
+    if (!ep.productionTier) ep.productionTier = 'hook_free';
+    if (!ep.reviewStatus) ep.reviewStatus = 'draft';
+    if (!ep.arc) ep.arc = '第一卷 · 主线开篇';
+    if (!ep.consistencyLock) {
+      ep.consistencyLock = {
+        locked: true,
+        characterIds: (ws.assets || []).filter((a) => a.kind === 'character').map((a) => a.id),
+        sceneIds: (ws.assets || []).filter((a) => a.kind === 'scene').map((a) => a.id),
+        stylePrompt: ws.project?.styleBible || '',
+      };
+    }
+  }
+  if (!ws.adaptations) ws.adaptations = [];
+  return ws;
+}
+
+function loadProjectFromDir(dir, seedOptions = {}) {
+  ensureWorkspaceDirs(dir);
+  const file = path.join(dir, 'workspace.json');
+  if (fs.existsSync(file)) {
+    try {
+      const parsed = JSON.parse(fs.readFileSync(file, 'utf8'));
+      const normalized = normalizeState(parsed, dir);
+      const projId = String(seedOptions.id || normalized.project?.id || path.basename(dir));
+      if (normalized.project && !normalized.project.id) {
+        normalized.project.id = projId;
+      }
+      return applyHistoryCountsToState(normalized, projId);
+    } catch {
+      // fall through to clean seed
+    }
+  }
+  const seeded = createSeedWorkspace(dir, seedOptions);
+  const projId = String(seedOptions.id || seeded.project?.id || path.basename(dir));
+  flushWorkspace(seeded, dir, { projectId: projId });
+  return applyHistoryCountsToState(seeded, projId);
+}
+
+function ensureInitialProjects() {
+  const defaultDir = path.join(WORKSPACES_BASE, 'fog-harbor');
+  const loaded = loadProjectFromDir(defaultDir, { id: 'fog-harbor' });
+
+  // Also ensure a second showcase premium drama exists so users can experience multi-project tabs immediately
+  const palaceDir = path.join(WORKSPACES_BASE, 'changan-snow');
+  if (!fs.existsSync(path.join(palaceDir, 'workspace.json'))) {
+    loadProjectFromDir(palaceDir, {
+      id: 'changan-snow',
+      title: '长安雪夜案',
+      templateId: 'tpl_premium_palace',
+      aspectRatio: '16:9',
+      formatType: 'premium_drama',
+      logline: '大雪封城之夜，司天监女历官在残缺星图里发现十年前的东宫换子案，天亮前必须查清真凶。',
+    });
+  }
+
+  activeProjectId = 'fog-harbor';
+  activeWorkspaceDir = defaultDir;
+  applyHistoryCountsToState(loaded, activeProjectId);
+  try {
+    syncStudioContextFiles(defaultDir, loaded);
+  } catch {
+    // ignore context sync errors on bootstrap
+  }
+  return loaded;
+}
+
+function listAllProjects() {
+  return storage.listIndexedProjects();
+}
+
+function switchActiveProject(projectId) {
+  const rawId = String(projectId || '').trim();
+  const safeId = rawId.replace(/[^a-zA-Z0-9._-]/g, '');
+  if (!safeId) {
+    throw new Error('Project ID is required');
+  }
+  const dir = storage.getProjectRootDir(safeId);
+  if (
+    !dir ||
+    (!fs.existsSync(path.join(dir, 'workspace.json')) && !fs.existsSync(path.join(dir, 'project.json')))
+  ) {
+    throw new Error(`Project not found: ${safeId}`);
+  }
+  activeProjectId = safeId;
+  activeWorkspaceDir = dir;
+  state = loadProjectFromDir(dir, { id: safeId });
+  if (state.project) {
+    state.project.id = safeId;
+    state.project.workspaceDir = dir;
+  }
+  applyHistoryCountsToState(state, safeId);
+  try {
+    syncStudioContextFiles(dir, state);
+  } catch {
+    // ignore context sync errors on project switch
+  }
+  broadcastState('project_switched', { actor: 'human', revision: state.revision });
+  return state;
+}
+
+function resolveProjectIdForFlush(target, dir) {
+  if (target === state && activeProjectId) return activeProjectId;
+  return String(target?.project?.id || path.basename(dir) || activeProjectId || 'project');
+}
+
+function flushWorkspace(target = state, dir = activeWorkspaceDir, options = {}) {
+  if (!target || !dir) return;
+  const projId = String(options?.projectId || resolveProjectIdForFlush(target, dir));
+  isFlushing = true;
+  try {
+    const counts = storage.getHistoryCounts(projId);
+    target.canUndo = Boolean(counts?.canUndo);
+    target.canRedo = Boolean(counts?.canRedo);
+    if (target.project) {
+      target.project.updatedAt = new Date().toISOString();
+    }
+
+    const lockTarget = path.join(dir, '.workspace');
+    withFileLock(lockTarget, () => {
+      flushProjectAtomic(dir, target, {
+        dirtyEpisodeIds: options?.dirtyEpisodeIds,
+      });
+    });
+
+    try {
+      syncStudioContextFiles(dir, target);
+    } catch {
+      // non-fatal context markdown sync
+    }
+
+    storage.indexProjectFromState(
+      projId,
+      dir,
+      target,
+      options?.isLinked !== undefined ? { isLinked: options.isLinked } : undefined
+    );
+  } finally {
+    setTimeout(() => {
+      isFlushing = false;
+    }, 150);
+  }
+}
+
+function pushUndo(meta = {}) {
+  if (!state || !activeProjectId) return;
+  const counts = storage.pushUndoSnapshot(activeProjectId, state, {
+    actor: meta?.actor || state?.lastActor || 'human',
+    reason: meta?.reason || '',
+    revision: Number(meta?.revision ?? state?.revision ?? 0),
+  });
+  state.canUndo = Boolean(counts?.canUndo);
+  state.canRedo = Boolean(counts?.canRedo);
+}
+
+const SKIP_AUDIT_REASONS = new Set(['sync', 'job_progress', 'agent_user_msg']);
+
+function buildAuditSummary(reason, meta = {}) {
+  if (meta?.summary) return String(meta.summary);
+  const touched = Array.isArray(meta?.touchedNodeIds) && meta.touchedNodeIds.length > 0
+    ? ` (${meta.touchedNodeIds.slice(0, 4).join(', ')})`
+    : '';
+  const labels = {
+    project_created: `新建项目「${state?.project?.title || activeProjectId}」`,
+    project_linked: `链接本地文件夹「${state?.project?.title || activeProjectId}」(${activeWorkspaceDir})`,
+    project_switched: `切换项目至「${state?.project?.title || activeProjectId}」`,
+    project_updated: `更新项目信息「${state?.project?.title || activeProjectId}」`,
+    mode_changed: `切换协同模式为 ${state?.project?.mode || 'copilot'}`,
+    undo: `撤销工作区快照 (rev ${state?.revision || 0})`,
+    redo: `重做工作区快照 (rev ${state?.revision || 0})`,
+    canvas_node_added: `新增画布节点${touched}`,
+    canvas_node_updated: `更新画布节点${touched}`,
+    canvas_updated: '更新画布拓扑与连线',
+    canvas_auto_layout: '执行画布自动拓扑排布',
+    canvas_node_media_uploaded: `上传画布节点媒体${touched}`,
+    asset_created: '新建项目资产',
+    asset_updated: '更新项目资产',
+    asset_promoted_shared: '提升项目资产至跨项目共享库',
+    shared_asset_used: '从跨项目共享库引用/克隆资产',
+    global_asset_imported: '从跨项目全局资产库复用资产',
+    approval_requested: `Co-pilot 待审批：${meta?.toolName || ''} (${meta?.approvalId || ''})`,
+    approval_resolved: `人类已批准执行：${meta?.toolName || ''} (${meta?.approvalId || ''})`,
+    export_done: '导出交付物完成',
+    agent_reply: '导演 Agent 完成一轮编排',
+    agent_chat: '本地 Coding Agent 完成 Cowork 导演协作',
+    review_annotation_deleted: '删除审片批注',
+    review_diff_resolved: '审片修订采纳 / 回退',
+  };
+  if (labels[reason]) return labels[reason];
+  if (String(reason || '').startsWith('cmd_')) {
+    return `执行统一控制面命令 ${meta?.toolName || reason.slice(4)}${touched}`;
+  }
+  return `${reason}${touched}`;
+}
+
+function syncApprovalFromBroadcast(reason, meta = {}) {
+  try {
+    if (reason === 'approval_requested' && meta?.approvalId) {
+      const item = (state?.pendingApprovals || []).find((p) => p.id === meta.approvalId);
+      if (item) {
+        storage.recordApproval({
+          id: item.id,
+          projectId: activeProjectId,
+          tool: item.tool,
+          args: item.args,
+          actor: item.actor || meta.actor || 'agent',
+          summary: item.summary,
+          incursCost: Boolean(item.incursCost),
+          status: 'pending',
+          createdAt: item.createdAt,
+        });
+      }
+    } else if (reason === 'approval_resolved' && meta?.approvalId) {
+      storage.resolveApprovalLog(meta.approvalId, 'approved', meta.actor || 'human');
+    }
+  } catch {
+    // never interrupt broadcast on approval log failure
+  }
+}
+
+function syncApprovalFromCommandResult(result, resolvedBy = 'human') {
+  if (!result || typeof result !== 'object') return;
+  try {
+    if (result.pendingApproval && result.approvalId) {
+      const item = (state?.pendingApprovals || []).find((p) => p.id === result.approvalId);
+      if (item) {
+        storage.recordApproval({
+          id: item.id,
+          projectId: activeProjectId,
+          tool: item.tool,
+          args: item.args,
+          actor: item.actor || result.actor || 'agent',
+          summary: item.summary,
+          incursCost: Boolean(item.incursCost),
+          status: 'pending',
+          createdAt: item.createdAt,
+        });
+      }
+    } else if (result.approvalId && (result.decision === 'approved' || result.decision === 'rejected')) {
+      storage.resolveApprovalLog(result.approvalId, result.decision, resolvedBy);
+    }
+  } catch {
+    // best-effort approval audit persistence
+  }
+}
+
+function broadcast(event, payload) {
+  const line = `event: ${event}\ndata: ${JSON.stringify(payload)}\n\n`;
+  for (const res of sseClients) {
+    try {
+      res.write(line);
+    } catch {
+      sseClients.delete(res);
+    }
+  }
+}
+
+function broadcastState(reason = 'sync', meta = {}) {
+  syncApprovalFromBroadcast(reason, meta);
+  if (reason && !SKIP_AUDIT_REASONS.has(reason)) {
+    try {
+      storage.recordAudit({
+        projectId: activeProjectId,
+        actor: meta?.actor || state?.lastActor || 'human',
+        toolName: meta?.toolName || reason,
+        summary: buildAuditSummary(reason, meta),
+        status: meta?.status || (reason === 'approval_requested' ? 'pending_approval' : 'ok'),
+        revision: Number(meta?.revision ?? state?.revision ?? 0),
+        touchedNodeIds: Array.isArray(meta?.touchedNodeIds) ? meta.touchedNodeIds : [],
+      });
+    } catch {
+      // never interrupt SSE broadcast on audit log failure
+    }
+  }
+  broadcast('workspace', { reason, activeProjectId, state, ...meta });
+}
+
+function bumpRevision() {
+  state.revision = Number(state.revision || 0) + 1;
+  return state.revision;
+}
+
+function probeAudioDurationSec(filePath) {
+  try {
+    const out = execFileSync(
+      'ffprobe',
+      [
+        '-v',
+        'error',
+        '-show_entries',
+        'format=duration',
+        '-of',
+        'default=noprint_wrappers=1:nokey=1',
+        filePath,
+      ],
+      { stdio: ['ignore', 'pipe', 'pipe'], timeout: 8000, windowsHide: true }
+    );
+    const dur = Number(out.toString('utf8').trim());
+    return Number.isFinite(dur) && dur > 0 ? Number(dur.toFixed(2)) : 0;
+  } catch {
+    return 0;
+  }
+}
+
+function createProjectInternal(body = {}) {
+  const slugBase = String(body.title || 'project')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-|-$/g, '');
+  const projectId = `${slugBase || 'proj'}-${Date.now().toString(36).slice(-4)}`;
+  const dir = path.join(WORKSPACES_BASE, projectId);
+  const useBlank = body.blank === true || (body.blank !== false && !body.templateId);
+  const resolvedLens = useBlank
+    ? normalizeWorkspaceLens(body.workspaceLens || body.formatType, 'free_canvas')
+    : normalizeWorkspaceLens(body.workspaceLens || body.formatType, 'short_drama');
+
+  const created = useBlank
+    ? createBlankWorkspace(dir, {
+        id: projectId,
+        title: body.title || '未命名创作项目',
+        workspaceLens: resolvedLens,
+        aspectRatio: body.aspectRatio,
+        formatType: body.formatType || resolvedLens,
+        targetEpisodes: body.targetEpisodes,
+        tier: body.tier,
+        genre: body.genre,
+        logline: body.logline,
+        styleBible: body.styleBible,
+        activeAgentConnector: body.activeAgentConnector || state?.project?.activeAgentConnector,
+        importedText: body.importedText,
+      })
+    : createSeedWorkspace(dir, {
+        id: projectId,
+        title: body.title || '未命名新剧',
+        templateId: body.templateId,
+        workspaceLens: resolvedLens,
+        aspectRatio: body.aspectRatio,
+        formatType: body.formatType,
+        tier: body.tier,
+        genre: body.genre,
+        logline: body.logline,
+        styleBible: body.styleBible,
+        importedText: body.importedText,
+      });
+
+  activeProjectId = projectId;
+  activeWorkspaceDir = dir;
+  state = created;
+  flushWorkspace(created, dir, { projectId, isLinked: false });
+  return {
+    projectId,
+    state,
+    projects: listAllProjects(),
+  };
+}
+
+function performUndo() {
+  const restored = storage.popUndoSnapshot(activeProjectId, state, {
+    actor: 'human',
+    reason: 'undo',
+    revision: Number(state?.revision || 0),
+  });
+  if (!restored || !restored.state) {
+    applyHistoryCountsToState(state, activeProjectId);
+    return { ok: false, code: 'NOTHING_TO_UNDO', error: '没有可撤销的历史快照', state };
+  }
+  state = normalizeState(restored.state, activeWorkspaceDir);
+  state.canUndo = Boolean(restored.counts?.canUndo);
+  state.canRedo = Boolean(restored.counts?.canRedo);
+  bumpRevision();
+  flushWorkspace();
+  broadcastState('undo', { actor: 'human', revision: state.revision });
+  return { ok: true, state };
+}
+
+function performRedo() {
+  const restored = storage.popRedoSnapshot(activeProjectId, state, {
+    actor: 'human',
+    reason: 'redo',
+    revision: Number(state?.revision || 0),
+  });
+  if (!restored || !restored.state) {
+    applyHistoryCountsToState(state, activeProjectId);
+    return { ok: false, code: 'NOTHING_TO_REDO', error: '没有可重做的历史快照', state };
+  }
+  state = normalizeState(restored.state, activeWorkspaceDir);
+  state.canUndo = Boolean(restored.counts?.canUndo);
+  state.canRedo = Boolean(restored.counts?.canRedo);
+  bumpRevision();
+  flushWorkspace();
+  broadcastState('redo', { actor: 'human', revision: state.revision });
+  return { ok: true, state };
+}
+
+function performJobAction({ jobId, action, model }) {
+  const job = (state.jobs || []).find((j) => j.id === jobId);
+  if (!job) {
+    return { ok: false, code: 'NOT_FOUND', error: `Job not found: ${jobId}` };
+  }
+  if (action === 'cancel') {
+    job.status = 'cancelled';
+    const t = activeJobTimers.get(jobId);
+    if (t) {
+      clearInterval(t);
+      activeJobTimers.delete(jobId);
+    }
+  } else if (action === 'retry') {
+    if (model) job.model = model;
+    job.status = 'queued';
+    job.progress = 0;
+    setTimeout(() => scheduleJobExecution(job.id), 250);
+  } else if (action === 'mark_done') {
+    job.status = 'done';
+    job.progress = 100;
+    job.detail = '人工确认外部任务已完成';
+  }
+  job.updatedAt = new Date().toISOString();
+  bumpRevision();
+  flushWorkspace();
+  broadcastState('job_action', { revision: state.revision });
+  return { ok: true, job };
+}
+
+function finalizeExportResult(res, fmt, ep, workspaceDir) {
+  if (res && res.ok !== false && (res.filePath || res.path || res.downloadUrl)) {
+    try {
+      const targetPath = res.filePath || res.path || '';
+      const fileName = res.fileName || (targetPath ? path.basename(targetPath) : '');
+      const labelMap = {
+        mp4: 'MP4 实拍成片',
+        ffmpeg: 'MP4 实拍成片',
+        audio: 'MP3 混音音轨',
+        images: '图片资产包',
+        jianying: '剪映草稿',
+        fcpxml: 'FCPXML 1.11 工程',
+        bible_pack: '制片圣经总包',
+      };
+      const rec = recordProjectExport(workspaceDir, {
+        format: fmt,
+        label: labelMap[fmt] || fmt.toUpperCase(),
+        fileName,
+        filePath: targetPath,
+        downloadUrl: res.downloadUrl || '',
+        sizeBytes: Number(res.sizeBytes || res.totalBytes || 0),
+        durationSec: Number(res.durationSec || 0),
+        itemCount: Number(res.segmentCount || res.count || res.trackCount || res.shotCount || 0),
+        episodeCode: ep?.code || '',
+        note: res.note || '',
+      });
+      if (rec?.entry) {
+        res.exportRecord = rec.entry;
+      }
+    } catch {
+      // never fail export on history ledger write
+    }
+  }
+  return res;
+}
+
+async function performExportDeliverable({
+  format = 'jianying',
+  episode,
+  project = state.project,
+  workspaceDir = activeWorkspaceDir,
+  burnSubtitles = false,
+}) {
+  const ep = episode || getActiveEpisode();
+  const fmt = String(format || 'jianying').toLowerCase();
+
+  if (fmt === 'ffmpeg' || fmt === 'mp4') {
+    const mp4 = await exportRealFfmpegMp4({
+      episode: ep,
+      workspaceDir,
+      project,
+      burnSubtitles: Boolean(burnSubtitles),
+    });
+    return finalizeExportResult(
+      {
+        ok: mp4.ok,
+        format: fmt,
+        path: mp4.filePath || '',
+        filePath: mp4.filePath || '',
+        fileName: mp4.fileName || '',
+        downloadUrl: mp4.downloadUrl,
+        srtUrl: mp4.srtUrl,
+        shotCount: mp4.segmentCount || 0,
+        segmentCount: mp4.segmentCount || 0,
+        durationSec: mp4.durationSec || 0,
+        sizeBytes: mp4.sizeBytes || 0,
+        audioTrackCount: mp4.audioTrackCount || 0,
+        hasRealAudioMix: Boolean(mp4.hasRealAudioMix),
+        burnedSubtitles: Boolean(mp4.burnedSubtitles),
+        resolution: mp4.resolution,
+        note: mp4.ok
+          ? `FFmpeg 实拍成片已合成 (${mp4.segmentCount} 段 · ${mp4.durationSec}s · ${Math.round((mp4.sizeBytes || 0) / 1024)}KB${mp4.hasRealAudioMix ? ` · ${mp4.audioTrackCount} 轨混音` : ''})`
+          : mp4.error,
+        error: mp4.ok ? undefined : mp4.error,
+      },
+      fmt,
+      ep,
+      workspaceDir
+    );
+  }
+
+  if (fmt === 'images') {
+    const imgRes = await exportImageBundle({ episode: ep, workspaceDir });
+    return finalizeExportResult(
+      {
+        ok: imgRes.ok,
+        format: 'images',
+        path: imgRes.manifestPath || imgRes.outputDir || '',
+        outputDir: imgRes.outputDir,
+        manifestPath: imgRes.manifestPath,
+        manifestUrl: imgRes.manifestUrl,
+        downloadUrl: imgRes.downloadUrl || imgRes.manifestUrl,
+        count: imgRes.count || 0,
+        shotCount: imgRes.count || 0,
+        totalBytes: imgRes.totalBytes || 0,
+        files: imgRes.files || [],
+        note: imgRes.ok
+          ? `已导出图片资产包 (${imgRes.count} 张 · ${Math.round((imgRes.totalBytes || 0) / 1024)}KB)`
+          : imgRes.error,
+        error: imgRes.ok ? undefined : imgRes.error,
+      },
+      'images',
+      ep,
+      workspaceDir
+    );
+  }
+
+  if (fmt === 'audio') {
+    const audRes = await exportAudioBundle({ episode: ep, workspaceDir });
+    return finalizeExportResult(
+      {
+        ok: audRes.ok,
+        format: 'audio',
+        path: audRes.filePath || '',
+        filePath: audRes.filePath || '',
+        fileName: audRes.fileName || '',
+        downloadUrl: audRes.downloadUrl,
+        durationSec: audRes.durationSec || 0,
+        trackCount: audRes.trackCount || 0,
+        shotCount: audRes.trackCount || 0,
+        sizeBytes: audRes.sizeBytes || 0,
+        note: audRes.ok
+          ? `已导出混音音频 MP3 (${audRes.trackCount} 轨 · ${audRes.durationSec}s · ${Math.round((audRes.sizeBytes || 0) / 1024)}KB)`
+          : audRes.error,
+        error: audRes.ok ? undefined : audRes.error,
+      },
+      'audio',
+      ep,
+      workspaceDir
+    );
+  }
+
+  if (fmt === 'fcpxml') {
+    return finalizeExportResult(exportFcpxml(ep, workspaceDir), 'fcpxml', ep, workspaceDir);
+  }
+  if (fmt === 'bible_pack') {
+    return finalizeExportResult(exportBiblePack(ep, workspaceDir), 'bible_pack', ep, workspaceDir);
+  }
+  return finalizeExportResult(exportJianYing(ep, workspaceDir), 'jianying', ep, workspaceDir);
+}
+
+function buildMediaProviderSummary() {
+  try {
+    const raw = loadMediaProviderConfig(WORKSPACES_BASE);
+    const san = sanitizeMediaProviderConfig(raw);
+    const isLoopback = (u) => /127\.0\.0\.1|localhost|\[::1\]/i.test(String(u || ''));
+    const channelStatus = (ch) => ({
+      provider: ch?.provider || 'unconfigured',
+      model: ch?.model || '',
+      hasApiKey: Boolean(ch?.hasApiKey),
+      ready:
+        Boolean(ch && ch.provider && ch.provider !== 'unconfigured') &&
+        (ch.provider === 'comfyui' || Boolean(ch.hasApiKey) || isLoopback(ch.baseUrl)),
+    });
+    return {
+      image: channelStatus(san.image),
+      video: channelStatus(san.video),
+      audio: channelStatus(san.audio),
+      comfyui: {
+        baseUrl: san.comfyui?.baseUrl || '',
+        hasImageWorkflow: Boolean(String(san.comfyui?.defaultImageWorkflowJson || '').trim()),
+        hasVideoWorkflow: Boolean(String(san.comfyui?.defaultVideoWorkflowJson || '').trim()),
+      },
+    };
+  } catch {
+    return null;
+  }
+}
+
+function inferNodeMediaCategory(node) {
+  const t = String(node?.type || '').toLowerCase();
+  if (t === 'video') return 'video';
+  if (t === 'audio') return 'audio';
+  if (t === 'image' || t === 'asset') return 'image';
+  if (t === 'shot') {
+    const mode = String(node?.data?.mode || '').toLowerCase();
+    if (node?.data?.channel === 'video' || mode === 'image-to-video' || mode === 'text-to-video') {
+      return 'video';
+    }
+    return 'image';
+  }
+  return '';
+}
+
+function isCustomModelActive(registry, model) {
+  if (!model || model.enabled === false) return false;
+  if (model.channelId) {
+    const ch = (registry?.channels || []).find((c) => c.id === model.channelId);
+    if (ch && ch.enabled === false) return false;
+  }
+  return true;
+}
+
+async function executeMediaNodeWithRegistry(params = {}) {
+  const wb = params.workspacesBase || WORKSPACES_BASE;
+  const node = params.node;
+  const explicitModel = node?.data?.model;
+  const startedAt = Date.now();
+  const kind = inferNodeMediaCategory(node);
+  const category = kind || String(node?.type || 'media');
+  const projectId = params.project?.id || activeProjectId || '';
+  const episodeId = params.episode?.id || '';
+  let channelName = 'builtin';
+  let modelName = String(explicitModel || 'default');
+
+  const logExecutionCost = (res, err = null) => {
+    try {
+      const latencyMs = Number(res?.latencyMs ?? (Date.now() - startedAt));
+      const ok = !err && res?.ok !== false;
+      const status = err
+        ? 'error'
+        : res?.needsProviderConfig
+          ? 'unconfigured'
+          : ok
+            ? 'ok'
+            : 'failed';
+      storage.recordCost({
+        projectId,
+        episodeId,
+        nodeId: node?.id || '',
+        channelName: res?.channelName || res?.provider || channelName,
+        modelName: res?.model || res?.modelName || modelName,
+        category,
+        costUsd: ok ? Number(res?.costUsd ?? 0) : 0,
+        latencyMs,
+        status,
+        receiptId: res?.receiptId || res?.idempotencyKey || '',
+      });
+    } catch {
+      // never block media execution on ledger recording
+    }
+  };
+
+  try {
+    let result = null;
+    if (isTextLikeNodeType(node?.type)) {
+      result = await executeTextLikeCanvasNode({
+        node,
+        episode: params.episode || getActiveEpisode(),
+        state,
+        workspaceDir: params.workspaceDir || activeWorkspaceDir,
+        workspacesBase: wb,
+        customModelRegistry: loadModelRegistry(wb),
+        agentConfig: loadAgentConfig(wb),
+      });
+      logExecutionCost(result);
+      return result;
+    }
+
+    if (explicitModel) {
+      const custom = findCustomModel(wb, explicitModel);
+      if (custom) {
+        const registry = loadModelRegistry(wb);
+        if (isCustomModelActive(registry, custom)) {
+          const ch = custom.channelId
+            ? (registry.channels || []).find((c) => c.id === custom.channelId)
+            : null;
+          channelName = ch?.name || custom.protocol || 'custom';
+          modelName = custom.name || custom.modelId || explicitModel;
+          result = await executeRegisteredCustomModel({
+            workspacesBase: wb,
+            modelNameOrId: custom.id,
+            node,
+            episode: params.episode,
+            project: params.project,
+            workspaceDir: params.workspaceDir || activeWorkspaceDir,
+          });
+        }
+      }
+    }
+
+    if (!result && kind) {
+      const registry = loadModelRegistry(wb);
+      const defaultRef = registry?.defaults?.[kind];
+      if (defaultRef) {
+        const defaultCustom = findCustomModel(wb, defaultRef);
+        if (isCustomModelActive(registry, defaultCustom)) {
+          const ch = defaultCustom.channelId
+            ? (registry.channels || []).find((c) => c.id === defaultCustom.channelId)
+            : null;
+          channelName = ch?.name || defaultCustom.protocol || 'custom';
+          modelName = defaultCustom.name || defaultCustom.modelId || defaultRef;
+          result = await executeRegisteredCustomModel({
+            workspacesBase: wb,
+            modelNameOrId: defaultCustom.id,
+            node,
+            episode: params.episode,
+            project: params.project,
+            workspaceDir: params.workspaceDir || activeWorkspaceDir,
+          });
+        }
+      }
+    }
+
+    if (!result) {
+      result = await executeMediaNode(params);
+    }
+
+    logExecutionCost(result);
+    return result;
+  } catch (err) {
+    logExecutionCost(null, err);
+    throw err;
+  }
+}
+
+function buildCommandContext(actor = 'human') {
+  return {
+    actor,
+    get state() {
+      return state;
+    },
+    getState: () => state,
+    getActiveEpisode,
+    get workspaceDir() {
+      return activeWorkspaceDir;
+    },
+    get mediaProviders() {
+      return buildMediaProviderSummary();
+    },
+    get agentConfig() {
+      return loadAgentConfig(WORKSPACES_BASE);
+    },
+    workspacesBase: WORKSPACES_BASE,
+    storage,
+    mediaPool,
+    pushUndo,
+    flushWorkspace: () => flushWorkspace(),
+    broadcastState,
+    listProjects: () => ({ activeProjectId, projects: listAllProjects() }),
+    createProject: (opts) => createProjectInternal(opts),
+    switchProject: (projectId) => switchActiveProject(projectId),
+    undo: () => performUndo(),
+    redo: () => performRedo(),
+    autoLayout: autoLayoutEpisodeCanvas,
+    executeMediaNode: executeMediaNodeWithRegistry,
+    jobAction: (params) => performJobAction(params),
+    exportDeliverable: (params) => performExportDeliverable(params),
+  };
+}
+
+function getActiveEpisode() {
+  return state.episodes.find((e) => e.id === state.project.activeEpisodeId) || state.episodes[0];
+}
+
+// Live filesystem watcher on workspaces base for Workspace-First external edits
+try {
+  fs.watch(WORKSPACES_BASE, { recursive: true }, (_evt, relPath) => {
+    if (isFlushing || !relPath) return;
+    const norm = relPath.replace(/\\/g, '/');
+    if (!norm.startsWith(`${activeProjectId}/`)) return;
+    const inner = norm.slice(activeProjectId.length + 1);
+    if (inner === 'memory.md') {
+      const fp = path.join(activeWorkspaceDir, 'memory.md');
+      if (fs.existsSync(fp)) {
+        const next = fs.readFileSync(fp, 'utf8');
+        if (next !== state.memoryMd) {
+          state.memoryMd = next;
+          broadcastState('external_memory_edit');
+        }
+      }
+    } else if (inner.endsWith('script.md')) {
+      const ep = getActiveEpisode();
+      const fp = path.join(activeWorkspaceDir, inner);
+      if (ep && fs.existsSync(fp)) {
+        const next = fs.readFileSync(fp, 'utf8');
+        if (next !== ep.scriptMd) {
+          ep.scriptMd = next;
+          broadcastState('external_script_edit');
+        }
+      }
+    }
+  });
+} catch {
+  // optional on restricted filesystems
+}
+
+function syncNodeStatusForJob(job, nextStatus) {
+  const ep = getActiveEpisode();
+  if (!ep || !ep.canvasNodes) return;
+  for (const node of ep.canvasNodes) {
+    if (
+      (job.nodeId && node.id === job.nodeId) ||
+      (job.shotId && node.refId === job.shotId) ||
+      node.refId === job.id
+    ) {
+      node.status = nextStatus;
+    }
+  }
+}
+
+const activeJobTimers = new Map();
+
+function scheduleJobExecution(jobId) {
+  if (activeJobTimers.has(jobId)) return;
+  const job = state.jobs.find((j) => j.id === jobId);
+  if (!job || job.status === 'waiting_external' || job.status === 'done') return;
+
+  job.status = 'running';
+  job.progress = Math.max(job.progress, 8);
+  job.updatedAt = new Date().toISOString();
+  syncNodeStatusForJob(job, 'running');
+  flushWorkspace();
+  broadcastState('job_started');
+
+  const timer = setInterval(() => {
+    const current = state.jobs.find((j) => j.id === jobId);
+    if (!current || current.status !== 'running') {
+      clearInterval(timer);
+      activeJobTimers.delete(jobId);
+      return;
+    }
+    const step = current.kind === 'video' ? 14 : 24;
+    current.progress = Math.min(100, current.progress + step);
+    current.updatedAt = new Date().toISOString();
+
+    if (current.progress >= 100) {
+      current.status = 'done';
+      current.detail = `${current.model} 执行完成 · 工件已同步到工作区`;
+      syncNodeStatusForJob(current, 'done');
+      clearInterval(timer);
+      activeJobTimers.delete(jobId);
+      if (current.shotId) {
+        const ep = getActiveEpisode();
+        const shot = ep?.shots.find((s) => s.id === current.shotId);
+        if (shot && shot.ownership !== 'locked') {
+          shot.updatedAt = new Date().toISOString();
+          if (current.origin === 'manual') shot.ownership = 'user_edited';
+        }
+      }
+    }
+    flushWorkspace();
+    broadcastState('job_progress');
+  }, 600);
+
+  activeJobTimers.set(jobId, timer);
+}
+
+function enqueueJob({
+  title,
+  kind = 'video',
+  origin = 'manual',
+  shotId = null,
+  nodeId = null,
+  model,
+  detail = '',
+  costUsd = 0.12,
+}) {
+  const now = new Date().toISOString();
+  const job = {
+    id: `job_${Math.random().toString(36).slice(2, 10)}`,
+    title,
+    kind,
+    origin,
+    shotId,
+    nodeId,
+    model: model || state.providers.defaultVideoModel,
+    status: origin === 'external' ? 'waiting_external' : 'queued',
+    progress: 0,
+    costUsd: origin === 'external' ? 0 : costUsd,
+    detail: detail || (origin === 'external' ? '等待外部工具产片后拖入对应镜头槽位' : '任务已进入统一异步总线'),
+    createdAt: now,
+    updatedAt: now,
+  };
+  state.jobs.unshift(job);
+  flushWorkspace();
+  broadcastState('job_enqueued');
+  if (job.status === 'queued') {
+    setTimeout(() => scheduleJobExecution(job.id), 300);
+  }
+  return job;
+}
+
+function extractBreakdownFromScript(ep) {
+  const scenes = extractIndustrialBreakdown(ep?.scriptMd || '');
+  if (scenes.length > 0) {
+    ep.breakdown = scenes;
+    if (!ep.primaryLocation && scenes[0]?.location) {
+      ep.primaryLocation = scenes[0].location;
+    }
+  } else if (!Array.isArray(ep.breakdown)) {
+    ep.breakdown = [];
+  }
+  return ep.breakdown;
+}
+
+function autoLayoutEpisodeCanvas(ep) {
+  if (!ep.canvasNodes) ep.canvasNodes = [];
+  const colOrder = {
+    text: 0,
+    script: 0,
+    director: 0,
+    stage3d: 0,
+    asset: 1,
+    image: 2,
+    shot: 2,
+    video: 3,
+    custom_task: 3,
+    audio: 4,
+    editor: 5,
+    output: 5,
+  };
+  const cols = [[], [], [], [], [], []];
+  for (const n of ep.canvasNodes) {
+    const isCharSheet = n.type === 'image' && n.data?.mode === 'character_turnaround';
+    const idx = isCharSheet ? 1 : (colOrder[n.type] ?? 3);
+    cols[idx].push(n);
+  }
+  const colX = [40, 460, 880, 1320, 1760, 2200];
+  cols.forEach((items, cIdx) => {
+    items.forEach((n, rIdx) => {
+      n.x = colX[cIdx];
+      n.y = 40 + rIdx * 380;
+    });
+  });
+}
+
+function createEpisodeSkeleton(num, title, logline) {
+  const code = `EP${String(num).padStart(2, '0')}`;
+  const id = `ep_${String(num).padStart(2, '0')}_${Date.now().toString(36).slice(-3)}`;
+  const now = new Date().toISOString();
+  if (!state?.project?.isDemoTemplate) {
+    return {
+      id,
+      code,
+      title: title || `第 ${num} 集`,
+      logline: logline || '',
+      subtitleStyle: 'cinema',
+      colorGrade: '',
+      scriptMd: '',
+      breakdown: [],
+      shots: [],
+      canvasNodes: [],
+      canvasEdges: [],
+      audioClips: [],
+      reviewStatus: 'draft',
+      estimatedCostUsd: 0,
+      consistencyLock: { locked: false, characterIds: [], sceneIds: [], stylePrompt: '' },
+      updatedAt: now,
+    };
+  }
+  const s1Id = `shot_${code.toLowerCase()}_01`;
+  const s2Id = `shot_${code.toLowerCase()}_02`;
+  return {
+    id,
+    code,
+    title: title || `第 ${num} 集 · 沉默的舱单`,
+    logline: logline || '主角深入追查第一集留下的核心物证，意外触发更大层级的反派反转。',
+    subtitleStyle: 'cinema',
+    colorGrade: 'Anamorphic Teal & Amber',
+    scriptMd: `# ${code} · ${title || '沉默的舱单'}\n\n## 场 1 · 核心档案室 · 内 / 夜\n\n冷白光束扫过封存箱，一份被刻意撕去签名的记录浮出水面。\n\n**主角（压低声音）**：他们没毁掉原件，只是藏在了最显眼的地方。\n`,
+    breakdown: [
+      {
+        id: `bd_${code}_1`,
+        sceneCode: 'SC-01',
+        heading: '核心档案室 · 内 / 夜',
+        cast: ['主角'],
+        props: ['手电筒', '档案舱单'],
+        vfx: '冷白手电光束尘埃粒子',
+        sound: '翻纸声 + 低频紧张脉动',
+      },
+    ],
+    shots: [
+      {
+        id: s1Id,
+        code: `S${String(num).padStart(2, '0')}·01`,
+        scene: '核心档案室 · 内景夜',
+        title: '冷白光束切开暗室尘埃',
+        durationSec: 4.0,
+        transition: 'cut',
+        framing: '中近景 · 跟拍',
+        cameraMove: '缓慢右移 Pan Right',
+        speaker: '主角',
+        dialogue: '他们没毁掉原件，只是藏在了最显眼的地方。',
+        visualPrompt: '电影级暗室光影，冷白手电光束切开悬浮尘埃，发黄关键物证微距特写。',
+        videoPrompt: 'Flashlight beam sweeping across dusty archive shelf, slow controlled pan, realistic suspense lighting.',
+        audioNote: '翻纸声 + 低沉环境潮声',
+        model: state.providers.defaultVideoModel,
+        castIds: [],
+        ownership: 'agent_draft',
+        previewUrl: '/media/shot_05.svg',
+        mediaType: 'image',
+        updatedAt: now,
+        notes: '新集开篇镜头',
+        qcStatus: 'pending',
+        lipSync: true,
+      },
+      {
+        id: s2Id,
+        code: `S${String(num).padStart(2, '0')}·02`,
+        scene: '窗外雨夜 · 危机切入',
+        title: '远处亮起的第二盏车灯',
+        durationSec: 3.5,
+        transition: 'dissolve',
+        framing: '远景 · 窗框前景',
+        cameraMove: '缓慢推进 Dolly In',
+        speaker: '',
+        dialogue: '',
+        visualPrompt: '雨夜窗框前景，窗外浓雾尽头突然亮起一对刺破夜色的远光灯，强危机感。',
+        videoPrompt: 'View through rain-streaked window, distant headlights switching on through dense fog, slow push-in.',
+        audioNote: '车门闷响 + 低频大提琴渐强',
+        model: state.providers.defaultVideoModel,
+        castIds: [],
+        ownership: 'agent_draft',
+        previewUrl: '/media/shot_01.svg',
+        mediaType: 'image',
+        updatedAt: now,
+        notes: '集尾危机反转镜头',
+        qcStatus: 'pending',
+        lipSync: false,
+      },
+    ],
+    canvasNodes: [
+      { id: `node_script_${code}`, type: 'script', title: `${code} 剧本源`, subtitle: title || '沉默的舱单', x: 48, y: 180, refId: id, ownership: 'user_edited', status: 'done' },
+      { id: `node_${s1Id}`, type: 'shot', title: `S${String(num).padStart(2, '0')}·01 冷白光束切开暗室尘埃`, subtitle: '4.0s · Pan Right', x: 380, y: 60, refId: s1Id, ownership: 'agent_draft', status: 'idle' },
+      { id: `node_${s2Id}`, type: 'shot', title: `S${String(num).padStart(2, '0')}·02 远处亮起的第二盏车灯`, subtitle: '3.5s · Dolly In', x: 380, y: 345, refId: s2Id, ownership: 'agent_draft', status: 'idle' },
+      { id: `node_out_${code}`, type: 'output', title: `${code} 导演母版输出`, subtitle: '7.5s · 剪映 / FCPXML / FFmpeg', x: 740, y: 200, ownership: 'agent_draft', status: 'idle' },
+    ],
+    canvasEdges: [
+      { id: `e_${code}_1`, from: `node_script_${code}`, to: `node_${s1Id}`, kind: 'sequence', label: '拆解' },
+      { id: `e_${code}_2`, from: `node_script_${code}`, to: `node_${s2Id}`, kind: 'sequence' },
+      { id: `e_${code}_3`, from: `node_${s1Id}`, to: `node_out_${code}`, kind: 'sequence' },
+      { id: `e_${code}_4`, from: `node_${s2Id}`, to: `node_out_${code}`, kind: 'sequence' },
+    ],
+    audioClips: [
+      { id: `aud_${code}_1`, track: 'dialogue', title: '主角 · 档案发现', shotId: s1Id, startSec: 0.4, durationSec: 3.1, volume: 0.92, muted: false, voiceOrSource: 'TTS 主角音色', text: '他们没毁掉原件，只是藏在了最显眼的地方。' },
+      { id: `aud_${code}_2`, track: 'bgm', title: 'Sub-Bass Suspense Bed', shotId: null, startSec: 0, durationSec: 7.5, volume: 0.36, muted: false, voiceOrSource: 'Ambient Score' },
+    ],
+  };
+}
+
+// Exporters: JianYing, FCPXML 1.11, FFmpeg MP4, Image/Audio Bundles, and Production Bible Markdown Pack
+function exportJianYing(ep, workspaceDir = activeWorkspaceDir) {
+  const folderName = `${state.project.id}_${ep.code}_jianying`;
+  const outDir = path.join(workspaceDir, 'exports', folderName);
+  fs.mkdirSync(outDir, { recursive: true });
+  let cursorUs = 0;
+  const videoSegments = [];
+  const textSegments = [];
+  const materials = [];
+  const sourceItems =
+    ep.shots && ep.shots.length > 0
+      ? ep.shots
+      : (ep.canvasNodes || [])
+          .filter((n) => ['video', 'image', 'shot', 'stage3d'].includes(n.type))
+          .map((n, idx) => ({
+            id: n.id,
+            code: `N${String(idx + 1).padStart(2, '0')}`,
+            title: n.title,
+            durationSec: Number(n.data?.durationSec || 3.5),
+            previewUrl: n.data?.previewUrl || n.data?.takeHistory?.[n.data?.activeTakeIndex ?? 0]?.previewUrl || '',
+            mediaType: n.type === 'video' ? 'video' : 'image',
+            framing: '',
+            cameraMove: '',
+            transition: 'cut',
+            speaker: '',
+            dialogue: '',
+          }));
+  for (let i = 0; i < sourceItems.length; i++) {
+    const shot = sourceItems[i];
+    const durUs = Math.round(Number(shot.durationSec || 3.5) * 1_000_000);
+    materials.push({
+      id: shot.id,
+      path: String(shot.previewUrl || '').startsWith('/media/')
+        ? path.join(workspaceDir, shot.previewUrl.slice(1))
+        : shot.previewUrl || '',
+      type: shot.mediaType === 'video' ? 'video' : 'photo',
+      duration: durUs,
+      material_name: `${shot.code}_${shot.title}`,
+    });
+    videoSegments.push({
+      id: `seg_v_${i + 1}`,
+      material_id: shot.id,
+      target_timerange: { start: cursorUs, duration: durUs },
+      source_timerange: { start: 0, duration: durUs },
+      extra_info: { code: shot.code, framing: shot.framing, cameraMove: shot.cameraMove, transition: shot.transition || 'cut' },
+    });
+    if (shot.dialogue && shot.dialogue.trim()) {
+      textSegments.push({
+        id: `seg_t_${i + 1}`,
+        content: `${shot.speaker ? `${shot.speaker}：` : ''}${shot.dialogue}`,
+        target_timerange: { start: cursorUs, duration: durUs },
+      });
+    }
+    cursorUs += durUs;
+  }
+  const ratioMap = { '9:16': [1080, 1920], '1:1': [1080, 1080], '3:4': [1080, 1440], '4:5': [1080, 1350], '2.39:1': [1920, 804] };
+  const [w, h] = ratioMap[state.project.aspectRatio] || [1920, 1080];
+  const outFile = path.join(outDir, 'draft_content.json');
+  fs.writeFileSync(
+    outFile,
+    JSON.stringify(
+      {
+        canvas_config: { width: w, height: h, ratio: state.project.aspectRatio },
+        duration: cursorUs,
+        name: `${state.project.title} - ${ep.title}`,
+        materials: { videos: materials },
+        tracks: [
+          { id: 'track_video_main', type: 'video', segments: videoSegments },
+          { id: 'track_subtitle_main', type: 'text', segments: textSegments },
+        ],
+      },
+      null,
+      2
+    ),
+    'utf8'
+  );
+  fs.writeFileSync(
+    path.join(outDir, 'draft_meta_info.json'),
+    JSON.stringify({ draft_name: `${state.project.title}_${ep.code}`, tm_duration: cursorUs, generated_by: 'Auteur 3.0' }, null, 2),
+    'utf8'
+  );
+  return {
+    ok: true,
+    path: outFile,
+    downloadUrl: `/exports/${folderName}/draft_content.json`,
+    format: 'jianying',
+    shotCount: sourceItems.length,
+    note: `已导出剪映草稿（${sourceItems.length} 段素材）`,
+  };
+}
+
+function exportFcpxml(ep, workspaceDir = activeWorkspaceDir) {
+  const outDir = path.join(workspaceDir, 'exports');
+  fs.mkdirSync(outDir, { recursive: true });
+  const fileName = `${state.project.id}_${ep.code}.fcpxml`;
+  const outFile = path.join(outDir, fileName);
+  const totalSec = ep.shots.reduce((acc, s) => acc + Number(s.durationSec || 3), 0);
+  let offset = 0;
+  const esc = (s) => String(s || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+  const ratioMap = { '9:16': [1080, 1920], '1:1': [1080, 1080], '3:4': [1080, 1440], '4:5': [1080, 1350], '2.39:1': [1920, 804] };
+  const [w, h] = ratioMap[state.project.aspectRatio] || [1920, 1080];
+  const clipsXml = ep.shots
+    .map((shot) => {
+      const node = `          <gap name="${esc(shot.code)} - ${esc(shot.title)}" offset="${offset.toFixed(2)}s" duration="${Number(shot.durationSec).toFixed(2)}s">\n            <note>${esc(shot.framing)} | ${esc(shot.cameraMove)} | ${esc(shot.dialogue)}</note>\n          </gap>`;
+      offset += Number(shot.durationSec || 3);
+      return node;
+    })
+    .join('\n');
+  fs.writeFileSync(
+    outFile,
+    `<?xml version="1.0" encoding="UTF-8"?>\n<!DOCTYPE fcpxml>\n<fcpxml version="1.11">\n  <resources>\n    <format id="r1" name="FFVideoFormat1080p24" frameDuration="100/2400s" width="${w}" height="${h}"/>\n  </resources>\n  <library>\n    <event name="${esc(state.project.title)}">\n      <project name="${esc(ep.title)}">\n        <sequence format="r1" duration="${totalSec.toFixed(2)}s">\n          <spine>\n${clipsXml}\n          </spine>\n        </sequence>\n      </project>\n    </event>\n  </library>\n</fcpxml>\n`,
+    'utf8'
+  );
+  return {
+    ok: true,
+    path: outFile,
+    downloadUrl: `/exports/${fileName}`,
+    format: 'fcpxml',
+    shotCount: ep.shots.length,
+    note: `已导出 FCPXML 1.11（${ep.shots.length} 镜）`,
+  };
+}
+
+function exportBiblePack(ep, workspaceDir = activeWorkspaceDir) {
+  const outDir = path.join(workspaceDir, 'exports');
+  fs.mkdirSync(outDir, { recursive: true });
+  const fileName = `${state.project.id}_production_bible.md`;
+  const outFile = path.join(outDir, fileName);
+  const b = state.bible || {};
+  const md = [
+    `# 《${state.project.title}》制片圣经与工业全流程总包`,
+    '',
+    `- **剧种/档位**：${state.project.genre} · ${state.project.tier} · 画幅 ${state.project.aspectRatio}`,
+    `- **一句话卖点**：${b.logline || ''}`,
+    `- **受众画像**：${b.targetAudience || ''}`,
+    `- **视觉与摄影圣经**：${b.visualBible || ''}`,
+    '',
+    '## 一、世界观设定',
+    b.worldBible || '',
+    '',
+    '## 二、人物关系矩阵',
+    ...(b.relationships || []).map((r) => `- **${r.from} ↔ ${r.to}**：${r.tension}（弧光：${r.arc}）`),
+    '',
+    '## 三、分集节拍与钩子表',
+    ...(b.beats || []).map((bt) => `- [${bt.episodeCode} · ${bt.stage}] **${bt.title}**（${bt.hookType}）：${bt.summary}`),
+    '',
+    '## 四、锁定资产与一致性基准',
+    ...state.assets.map((a) => `- **${a.name}** (${a.kind} · ${a.ownership})：${a.visualAnchor} | 声线：${a.voiceProfile}`),
+    '',
+    `## 五、${ep.title} 分镜总表`,
+    ...ep.shots.map((s) => `- **${s.code}** [${s.durationSec}s · ${s.framing} · ${s.cameraMove} · ${s.ownership}] ${s.title} — ${s.dialogue || '无台词'}`),
+  ].join('\n');
+  fs.writeFileSync(outFile, md, 'utf8');
+  return {
+    ok: true,
+    path: outFile,
+    downloadUrl: `/exports/${fileName}`,
+    format: 'bible_pack',
+    shotCount: ep.shots.length,
+    note: '已导出完整制片圣经与分镜总包 Markdown',
+  };
+}
+
+function exportFfmpegAnimatic(ep) {
+  return new Promise((resolve) => {
+    const outDir = path.join(activeWorkspaceDir, 'exports');
+    fs.mkdirSync(outDir, { recursive: true });
+    const outMp4 = path.join(outDir, `${state.project.id}_${ep.code}_animatic.mp4`);
+    const totalSec = Math.max(4, Math.min(30, Math.round(ep.shots.reduce((acc, s) => acc + Number(s.durationSec || 3), 0))));
+    const [w, h] = state.project.aspectRatio === '9:16' ? [720, 1280] : [1280, 720];
+    const args = [
+      '-y', '-f', 'lavfi', '-i', `color=c=#0E1726:s=${w}x${h}:d=${totalSec}:r=24`,
+      '-f', 'lavfi', '-i', `sine=frequency=110:duration=${totalSec}:sample_rate=44100`,
+      '-af', 'volume=0.05', '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-shortest', outMp4,
+    ];
+    execFile('ffmpeg', args, { timeout: 25000 }, (err) => {
+      if (err) {
+        const fb = path.join(outDir, `${state.project.id}_${ep.code}_render.txt`);
+        fs.writeFileSync(fb, `ffmpeg ${args.join(' ')}\nError: ${err.message}`, 'utf8');
+        resolve({ path: fb, format: 'ffmpeg', shotCount: ep.shots.length, note: 'FFmpeg 未就绪，已输出命令行脚本' });
+      } else {
+        resolve({ path: outMp4, format: 'ffmpeg', shotCount: ep.shots.length, note: `已调用本机 FFmpeg 实渲染 ${totalSec}s 试映 MP4` });
+      }
+    });
+  });
+}
+
+function detectLocalWorkflowArchetype(prompt, lens) {
+  const p = String(prompt || '');
+  if (/宣传片|广告|tvc|带货|产品片|品牌片|商业|种草|promo|commercial|ugc/i.test(p)) {
+    return 'commercial_promo';
+  }
+  if (/mv|音乐视频|音乐|节拍|bpm|歌曲|副歌|主歌|配乐|music/i.test(p)) {
+    return 'audio_mv';
+  }
+  if (/海报|生图|主视觉|kv|三视图|角色设计|封面|视觉设计|定妆|插画|poster|turnaround/i.test(p)) {
+    return 'image_design';
+  }
+  if (/短剧|漫剧|剧集|长剧|分集|爽剧|悬疑剧|drama|series/i.test(p)) {
+    return 'short_drama';
+  }
+  if (/短片|微电影|纪录片|三幕|short film/i.test(p)) {
+    return 'short_film';
+  }
+  if (lens === 'image_design') return 'image_design';
+  if (lens === 'audio_mv') return 'audio_mv';
+  if (lens === 'short_film') return 'short_film';
+  if (lens === 'short_drama' || lens === 'cinema_series') return 'short_drama';
+  return 'free_canvas';
+}
+
+function buildLocalWorkflowSpec(archetype, rawPrompt, project) {
+  const title = project?.title || '当前项目';
+  const ratio = project?.aspectRatio || (archetype === 'short_drama' ? '9:16' : archetype === 'image_design' ? '1:1' : '16:9');
+  const styleHint = project?.styleBible ? `，视觉风格遵循：${project.styleBible}` : '';
+  const imgModel = state.providers?.defaultImageModel || 'Nano Banana 3 / Edit';
+  const vidModel = state.providers?.defaultVideoModel || 'Seedance 2.6 Pro';
+  const ttsModel = state.providers?.defaultTtsModel || 'MiniMax Speech-02';
+  const topic = rawPrompt.replace(/^(请|帮我|给我|帮忙)?(搭|搭建|建|创建|生成)(一套|一个|个)?/, '').trim().slice(0, 48) || title;
+
+  if (archetype === 'commercial_promo') {
+    const durMatch = rawPrompt.match(/(\d{1,2})\s*(?:秒|s)/i);
+    const totalSec = durMatch ? Math.max(10, Math.min(60, Number(durMatch[1]))) : 15;
+    return {
+      label: `${totalSec} 秒商业宣传片 / TVC 工作流`,
+      nodes: [
+        {
+          key: 'promo_brief',
+          type: 'script',
+          title: `${totalSec}s 商业宣传片脚本`,
+          subtitle: '3s痛点钩子 → 产品微距 → 价值证明 → CTA落版',
+          prompt: `主题：${topic}（项目：《${title}》）。结构：[0-3s] 高反差痛点/视觉奇观开场；[4-9s] 产品材质微距与核心场景体验；[10-12s] 核心卖点字幕与口播背书；[13-${totalSec}s] 品牌 Slogan + 行动号召 CTA 落版。`,
+        },
+        {
+          key: 'hook_frame',
+          type: 'image',
+          title: '0-3s 视觉痛点钩子帧',
+          subtitle: `${ratio} · 强抓眼开场关键帧`,
+          model: imgModel,
+          mode: 'text-to-image',
+          aspectRatio: ratio,
+          prompt: `商业广告大片开场关键帧，围绕「${topic}」打造 3 秒强视觉冲击钩子，电影级布光与高对比质感，35mm 镜头，构图留出字幕安全区${styleHint}。`,
+        },
+        {
+          key: 'product_macro',
+          type: 'image',
+          title: '4-10s 产品微距与场景价值帧',
+          subtitle: `${ratio} · 棚拍微距高光质感`,
+          model: imgModel,
+          mode: 'text-to-image',
+          aspectRatio: ratio,
+          prompt: `高端商业棚拍微距与核心使用场景，突出「${topic}」极致工艺纹理、边缘轮廓光与通透反射高光，85mm 微距浅景深，底部预留卖点文案留白${styleHint}。`,
+        },
+        {
+          key: 'hook_video',
+          type: 'video',
+          title: '开场钩子动态镜头',
+          subtitle: '5s · 快推强节奏',
+          model: vidModel,
+          mode: 'image-to-video',
+          aspectRatio: ratio,
+          durationSec: 5,
+          prompt: `Commercial TVC opening shot for ${topic}, dynamic push-in camera move with crisp studio highlights and energetic rhythm.`,
+        },
+        {
+          key: 'hero_video',
+          type: 'video',
+          title: '产品高光展示与 CTA 落版',
+          subtitle: '5s · 环绕微距 + 落版',
+          model: vidModel,
+          mode: 'image-to-video',
+          aspectRatio: ratio,
+          durationSec: 5,
+          prompt: `Luxury product hero macro orbit shot for ${topic}, smooth specular lighting sweep ending on clean brand CTA composition.`,
+        },
+        {
+          key: 'promo_audio',
+          type: 'audio',
+          title: `${totalSec}s 商业口播与 BGM 闪避`,
+          subtitle: `${totalSec}s · 口播 + BGM(0.25)`,
+          model: ttsModel,
+          mode: 'voiceover',
+          audioTrackKind: 'voiceover',
+          durationSec: totalSec,
+          prompt: `干脆利落的商业宣传片口播（3.8字/秒）：开场直击痛点，中段点出「${topic}」核心价值，结尾清晰有力号召行动；人声段 BGM 音量自动闪避至 0.25 以下。`,
+        },
+        {
+          key: 'promo_editor',
+          type: 'editor',
+          title: `${totalSec}s 宣传片总剪与字幕交付`,
+          subtitle: `MP4 + SRT · ${ratio}`,
+          mode: 'mp4_srt',
+          aspectRatio: ratio,
+          durationSec: totalSec,
+          prompt: `按 ${totalSec}s 商业片节奏剪辑串联钩子视频、产品高光视频与口播音轨，叠加大字核心卖点字幕与品牌 CTA 落版。`,
+        },
+      ],
+      edges: [
+        { fromKey: 'promo_brief', toKey: 'hook_frame', kind: 'sequence', label: '0-3s钩子' },
+        { fromKey: 'promo_brief', toKey: 'product_macro', kind: 'sequence', label: '核心卖点' },
+        { fromKey: 'promo_brief', toKey: 'promo_audio', kind: 'audio', label: '口播词' },
+        { fromKey: 'hook_frame', toKey: 'hook_video', targetHandle: 'first_frame', kind: 'sequence', label: '首帧生视频' },
+        { fromKey: 'product_macro', toKey: 'hero_video', targetHandle: 'first_frame', kind: 'sequence', label: '微距生视频' },
+        { fromKey: 'hook_video', toKey: 'promo_editor', kind: 'sequence', label: '片段1' },
+        { fromKey: 'hero_video', toKey: 'promo_editor', kind: 'sequence', label: '片段2' },
+        { fromKey: 'promo_audio', toKey: 'promo_editor', targetHandle: 'audio_in', kind: 'audio', label: '混音轨' },
+      ],
+    };
+  }
+
+  if (archetype === 'audio_mv') {
+    return {
+      label: '音乐 MV 节拍视听工作流',
+      nodes: [
+        {
+          key: 'mv_plan',
+          type: 'script',
+          title: 'BPM 节拍与 MV 段落结构表',
+          subtitle: 'Intro / Verse / Chorus / Drop',
+          prompt: `主题：${topic}。按 120BPM 规划段落：主歌（克制氛围、慢推长镜）→ 副歌/Drop（强光色反差、鼓点快切），确保视觉切点精准踩拍。`,
+        },
+        {
+          key: 'mv_track',
+          type: 'audio',
+          title: '主音乐轨 / 节拍基准 (BGM)',
+          subtitle: '15s · 主旋律与鼓点',
+          model: ttsModel,
+          mode: 'bgm',
+          audioTrackKind: 'bgm',
+          durationSec: 15,
+          prompt: `围绕「${topic}」的主音乐编曲，主歌氛围通透，副歌律动强烈且鼓点清晰，作为 MV 全片剪辑节拍基准。`,
+        },
+        {
+          key: 'verse_frame',
+          type: 'image',
+          title: '主歌 · 克制氛围视觉帧',
+          subtitle: `${ratio} · 低饱和呼吸感`,
+          model: imgModel,
+          mode: 'text-to-image',
+          aspectRatio: ratio,
+          prompt: `音乐 MV 主歌画面，围绕「${topic}」营造克制深邃的情绪氛围，柔和侧逆光与空气透视感，35mm 电影胶片质感${styleHint}。`,
+        },
+        {
+          key: 'chorus_frame',
+          type: 'image',
+          title: '副歌 · 高能爆发视觉帧',
+          subtitle: `${ratio} · 强光色反差`,
+          model: imgModel,
+          mode: 'text-to-image',
+          aspectRatio: ratio,
+          prompt: `音乐 MV 副歌高潮画面，围绕「${topic}」形成强烈冷暖色温与光束反差，视觉张力拉满，广角动态构图${styleHint}。`,
+        },
+        {
+          key: 'chorus_video',
+          type: 'video',
+          title: '副歌踩点动态镜头',
+          subtitle: '5s · 鼓点节奏运镜',
+          model: vidModel,
+          mode: 'image-to-video',
+          aspectRatio: ratio,
+          durationSec: 5,
+          prompt: `High-energy music video chorus visual for ${topic}, dramatic lighting pulses and rhythmic camera sweep synced to beat.`,
+        },
+        {
+          key: 'mv_editor',
+          type: 'editor',
+          title: 'MV 音画踩点总剪与导出',
+          subtitle: `MP4 音画成片 · ${ratio}`,
+          mode: 'mp4_srt',
+          aspectRatio: ratio,
+          durationSec: 15,
+          prompt: '以主音乐轨鼓点为时间基准，串联主歌氛围镜头与副歌爆发动态镜头，输出高质感 MV 成片。',
+        },
+      ],
+      edges: [
+        { fromKey: 'mv_plan', toKey: 'verse_frame', kind: 'sequence', label: '主歌画面' },
+        { fromKey: 'mv_plan', toKey: 'chorus_frame', kind: 'sequence', label: '副歌画面' },
+        { fromKey: 'chorus_frame', toKey: 'chorus_video', targetHandle: 'first_frame', kind: 'sequence', label: '首帧动效' },
+        { fromKey: 'verse_frame', toKey: 'mv_editor', kind: 'sequence', label: '主歌段' },
+        { fromKey: 'chorus_video', toKey: 'mv_editor', kind: 'sequence', label: '副歌段' },
+        { fromKey: 'mv_track', toKey: 'mv_editor', targetHandle: 'audio_in', kind: 'audio', label: '主音轨踩点' },
+      ],
+    };
+  }
+
+  if (archetype === 'image_design') {
+    return {
+      label: '视觉生图与海报精修工作流',
+      nodes: [
+        {
+          key: 'art_brief',
+          type: 'text',
+          title: '美术指导与构图留白规范',
+          subtitle: `${ratio} · 色板 / 光影 / 留白区`,
+          prompt: `视觉设计任务：${topic}。明确主视觉焦点、前中后景深层次、主辅光色温对比，并在画面顶部或底部预留干净的标题安全留白区${styleHint}。`,
+        },
+        {
+          key: 'kv_concept',
+          type: 'image',
+          title: '主视觉概念草图 (KV)',
+          subtitle: `${ratio} · 构图与氛围定调`,
+          model: imgModel,
+          mode: 'text-to-image',
+          aspectRatio: ratio,
+          prompt: `高质感主视觉概念图，主题「${topic}」，三分法主视觉焦点，精致光影层次与材质细节，画面干净克制${styleHint}。`,
+        },
+        {
+          key: 'subject_sheet',
+          type: 'image',
+          title: '主体三视图与外观锚点锁',
+          subtitle: 'character_turnaround · 细节一致',
+          model: imgModel,
+          mode: 'character_turnaround',
+          aspectRatio: '16:9',
+          prompt: `正/侧/背三视图标准设定图，锁定「${topic}」核心主体造型、比例、纹理材质与色彩锚点，纯中性影棚底色，细节清晰。`,
+        },
+        {
+          key: 'hero_poster',
+          type: 'image',
+          title: '终版精修海报成图',
+          subtitle: `${ratio} · multi_ref_i2i 融合精修`,
+          model: imgModel,
+          mode: 'multi_ref_i2i',
+          aspectRatio: ratio,
+          prompt: `结合主视觉构图与主体三视图锚点，输出「${topic}」终版商业级海报成图，85mm 光学景深，顶部预留排版安全留白区，零多余杂物${styleHint}。`,
+        },
+        {
+          key: 'img_pack',
+          type: 'editor',
+          title: '高清图片资产包交付',
+          subtitle: 'Images Bundle 打包导出',
+          mode: 'images_pack',
+          aspectRatio: ratio,
+          prompt: '汇总三视图与精修海报成图，一键打包导出高分辨率图片资产包。',
+        },
+      ],
+      edges: [
+        { fromKey: 'art_brief', toKey: 'kv_concept', kind: 'sequence', label: '构图规范' },
+        { fromKey: 'art_brief', toKey: 'subject_sheet', kind: 'consistency', label: '锚点规范' },
+        { fromKey: 'kv_concept', toKey: 'hero_poster', targetHandle: 'ref_image', kind: 'sequence', label: '构图参考' },
+        { fromKey: 'subject_sheet', toKey: 'hero_poster', targetHandle: 'ref_image', kind: 'consistency', label: '外观锁' },
+        { fromKey: 'hero_poster', toKey: 'img_pack', kind: 'sequence', label: '成图交付' },
+      ],
+    };
+  }
+
+  if (archetype === 'short_film') {
+    return {
+      label: '三幕影视短片创作工作流',
+      nodes: [
+        {
+          key: 'film_outline',
+          type: 'script',
+          title: '三幕视觉大纲与景别规划',
+          subtitle: '建立 → 冲突推进 → 情绪落点',
+          prompt: `短片主题：${topic}。按视觉三幕设计：第一幕全景建立空间与氛围；第二幕中近景递进核心张力，严格守 180° 轴线与光色连续性；第三幕特写落点留白。`,
+        },
+        {
+          key: 'act1_keyframe',
+          type: 'image',
+          title: '第一幕 · 远景空间建立帧',
+          subtitle: `${ratio} · 全景定调`,
+          model: imgModel,
+          mode: 'text-to-image',
+          aspectRatio: ratio,
+          prompt: `电影短片第一幕建立远景，主题「${topic}」，自然动机的环境主光与空气层次，24mm 广角电影感构图${styleHint}。`,
+        },
+        {
+          key: 'act2_keyframe',
+          type: 'image',
+          title: '第二幕 · 核心情绪中近景帧',
+          subtitle: `${ratio} · 光色连续推进`,
+          model: imgModel,
+          mode: 'text-to-image',
+          aspectRatio: ratio,
+          prompt: `电影短片第二幕核心中近景，延续第一幕光源方向与色调，围绕「${topic}」刻画微妙情绪张力，50mm 电影镜头浅景深${styleHint}。`,
+        },
+        {
+          key: 'act1_video',
+          type: 'video',
+          title: '第一幕缓慢推进实拍镜头',
+          subtitle: '5s · Dolly In 建立镜头',
+          model: vidModel,
+          mode: 'image-to-video',
+          aspectRatio: ratio,
+          durationSec: 5,
+          prompt: `Cinematic establishing shot for ${topic}, slow controlled dolly-in with natural atmospheric depth and steady film grain.`,
+        },
+        {
+          key: 'act2_video',
+          type: 'video',
+          title: '第二幕冲突推进与落点镜头',
+          subtitle: '5s · 跟拍情绪推进',
+          model: vidModel,
+          mode: 'image-to-video',
+          aspectRatio: ratio,
+          durationSec: 5,
+          prompt: `Cinematic medium close-up continuation for ${topic}, consistent lighting continuity, subtle camera drift highlighting emotional beat.`,
+        },
+        {
+          key: 'film_sound',
+          type: 'audio',
+          title: '环境底噪 SFX + 情绪配乐',
+          subtitle: '10s · 分层声景与闪避',
+          model: ttsModel,
+          mode: 'bgm',
+          audioTrackKind: 'bgm',
+          durationSec: 10,
+          prompt: `围绕「${topic}」设计三层电影声景：空间环境底噪、细腻动作 SFX 与克制弦乐氛围 BGM（对白处音量压低至 0.25 以下）。`,
+        },
+        {
+          key: 'film_editor',
+          type: 'editor',
+          title: '短片成片总剪与交付',
+          subtitle: `MP4 / FCPXML · ${ratio}`,
+          mode: 'mp4_srt',
+          aspectRatio: ratio,
+          durationSec: 10,
+          prompt: '串联第一幕与第二幕镜头及环境声景，采用 J-Cut 声音先行过渡，导出电影短片成片。',
+        },
+      ],
+      edges: [
+        { fromKey: 'film_outline', toKey: 'act1_keyframe', kind: 'sequence', label: '第一幕' },
+        { fromKey: 'film_outline', toKey: 'act2_keyframe', kind: 'sequence', label: '第二幕' },
+        { fromKey: 'act1_keyframe', toKey: 'act1_video', targetHandle: 'first_frame', kind: 'sequence', label: '首帧动效' },
+        { fromKey: 'act2_keyframe', toKey: 'act2_video', targetHandle: 'first_frame', kind: 'sequence', label: '首帧动效' },
+        { fromKey: 'act1_video', toKey: 'film_editor', kind: 'sequence', label: '幕1' },
+        { fromKey: 'act2_video', toKey: 'film_editor', kind: 'sequence', label: '幕2' },
+        { fromKey: 'film_sound', toKey: 'film_editor', targetHandle: 'audio_in', kind: 'audio', label: '声景混音' },
+      ],
+    };
+  }
+
+  if (archetype === 'short_drama') {
+    return {
+      label: '短剧 / 剧集工业制片工作流',
+      nodes: [
+        {
+          key: 'drama_script',
+          type: 'script',
+          title: '单集 3s 黄金钩子与反转剧本',
+          subtitle: '前3s钩子 · 强冲突 · 集尾卡点',
+          prompt: `剧集主题：${topic}（项目：《${title}》）。开场前 3 秒强冲突入画，中段信息反转，结尾定格高悬念卡点。`,
+        },
+        {
+          key: 'cast_turnaround',
+          type: 'image',
+          title: '核心角色三视图与锁脸锚点',
+          subtitle: 'character_turnaround · 防漂移',
+          model: imgModel,
+          mode: 'character_turnaround',
+          aspectRatio: '16:9',
+          prompt: `围绕「${topic}」构建核心主角正/侧/背三视图定妆照，固定五官特征、发型与服装细节，锁定全局角色一致性。`,
+        },
+        {
+          key: 'hook_shot_img',
+          type: 'image',
+          title: '0-3s 黄金钩子关键帧',
+          subtitle: `${ratio} · 强悬念入画`,
+          model: imgModel,
+          mode: 'multi_ref_i2i',
+          aspectRatio: ratio,
+          prompt: `强戏剧张力开场关键帧，围绕「${topic}」呈现前 3 秒黄金钩子定格，高反差电影光影，人物面部细节稳定${styleHint}。`,
+        },
+        {
+          key: 'hook_shot_vid',
+          type: 'video',
+          title: '黄金钩子动态视频镜头',
+          subtitle: '4s · 旗舰模型动态演艺',
+          model: vidModel,
+          mode: 'image-to-video',
+          aspectRatio: ratio,
+          durationSec: 4,
+          prompt: `High-tension dramatic opening shot for ${topic}, sharp push-in camera move with expressive micro-acting and crisp cinematic contrast.`,
+        },
+        {
+          key: 'drama_audio',
+          type: 'audio',
+          title: '角色对白配音 + 悬疑 BGM',
+          subtitle: '4s · 对白清晰 + BGM 闪避',
+          model: ttsModel,
+          mode: 'voiceover',
+          audioTrackKind: 'voiceover',
+          durationSec: 4,
+          prompt: `围绕「${topic}」录制前 3 秒钩子爆发对白，附低频悬疑氛围 BGM（对白段闪避至 0.25 以下）。`,
+        },
+        {
+          key: 'drama_editor',
+          type: 'editor',
+          title: '单集母版总剪与字幕压制',
+          subtitle: `MP4 + 剪映草稿 · ${ratio}`,
+          mode: 'mp4_srt',
+          aspectRatio: ratio,
+          durationSec: 4,
+          prompt: '合成黄金钩子动态镜头、对白配音与悬疑 BGM，输出单集试映 MP4 与剪映草稿。',
+        },
+      ],
+      edges: [
+        { fromKey: 'drama_script', toKey: 'cast_turnaround', kind: 'consistency', label: '角色设定' },
+        { fromKey: 'drama_script', toKey: 'hook_shot_img', kind: 'sequence', label: '3s钩子分镜' },
+        { fromKey: 'cast_turnaround', toKey: 'hook_shot_img', targetHandle: 'ref_image', kind: 'consistency', label: '锁脸参考' },
+        { fromKey: 'hook_shot_img', toKey: 'hook_shot_vid', targetHandle: 'first_frame', kind: 'sequence', label: '首帧生视频' },
+        { fromKey: 'hook_shot_vid', toKey: 'drama_editor', kind: 'sequence', label: '主画面' },
+        { fromKey: 'drama_audio', toKey: 'drama_editor', targetHandle: 'audio_in', kind: 'audio', label: '对白混音' },
+      ],
+    };
+  }
+
+  // free_canvas general creative workflow
+  return {
+    label: '全能 AIGC 多模态创作工作流',
+    nodes: [
+      {
+        key: 'idea_brief',
+        type: 'text',
+        title: '创意简报与视觉方向',
+        subtitle: `${ratio} · 主题与镜头构思`,
+        prompt: `创作主题：${topic}（项目：《${title}》）。明确核心视觉焦点、镜头光影语言与成片交付节奏${styleHint}。`,
+      },
+      {
+        key: 'hero_image',
+        type: 'image',
+        title: '核心关键帧生图',
+        subtitle: `${ratio} · ${imgModel}`,
+        model: imgModel,
+        mode: 'text-to-image',
+        aspectRatio: ratio,
+        prompt: `围绕「${topic}」生成电影级关键帧主画面，精准光影层次与主体焦点，35mm 光学质感${styleHint}。`,
+      },
+      {
+        key: 'hero_video',
+        type: 'video',
+        title: '关键帧动态视频生成',
+        subtitle: `4s · ${vidModel}`,
+        model: vidModel,
+        mode: 'image-to-video',
+        aspectRatio: ratio,
+        durationSec: 4,
+        prompt: `Smooth cinematic video motion derived from hero keyframe for ${topic}, stable subject geometry and refined lighting.`,
+      },
+      {
+        key: 'ambient_audio',
+        type: 'audio',
+        title: '氛围配音 / BGM 音轨',
+        subtitle: `4s · ${ttsModel}`,
+        model: ttsModel,
+        mode: 'bgm',
+        audioTrackKind: 'bgm',
+        durationSec: 4,
+        prompt: `围绕「${topic}」匹配干净高级的氛围配乐与口播声景（人声段 BGM 闪避 ≤ 0.25）。`,
+      },
+      {
+        key: 'final_editor',
+        type: 'editor',
+        title: '音画总剪与多形态交付',
+        subtitle: `MP4 / 图片包 / 剪映 · ${ratio}`,
+        mode: 'mp4_srt',
+        aspectRatio: ratio,
+        durationSec: 4,
+        prompt: '汇聚动态视频与音频轨，一键合成 MP4 成片或导出工程交付包。',
+      },
+    ],
+    edges: [
+      { fromKey: 'idea_brief', toKey: 'hero_image', kind: 'sequence', label: '创意输入' },
+      { fromKey: 'hero_image', toKey: 'hero_video', targetHandle: 'first_frame', kind: 'sequence', label: '首帧生视频' },
+      { fromKey: 'hero_video', toKey: 'final_editor', kind: 'sequence', label: '视频轨' },
+      { fromKey: 'ambient_audio', toKey: 'final_editor', targetHandle: 'audio_in', kind: 'audio', label: '音频轨' },
+    ],
+  };
+}
+
+async function runLocalSmartAgent({ rawPrompt, selectedNodeIds = [], onProgress = null }) {
+  const emit = (evt) => {
+    if (typeof onProgress !== 'function') return;
+    try {
+      onProgress({ ts: Date.now(), ...evt });
+    } catch {
+      // ignore stream listener error
+    }
+  };
+
+  const ep = getActiveEpisode();
+  const lens = state.project?.workspaceLens || state.project?.formatType || 'free_canvas';
+  const selectedNodes = (ep?.canvasNodes || []).filter((n) =>
+    (Array.isArray(selectedNodeIds) ? selectedNodeIds : []).includes(n.id)
+  );
+  const visionImages = collectCanvasVisionImages({
+    ep,
+    selectedNodes,
+    workspaceDir: activeWorkspaceDir,
+    maxImages: 3,
+  });
+  const visionCount = visionImages.length;
+
+  if (visionCount > 0) {
+    emit({
+      id: 'vision_collect',
+      type: 'vision',
+      phase: 'vision',
+      round: 0,
+      visionCount,
+      images: visionImages.map((img) => ({ nodeId: img.nodeId, title: img.title, fileName: img.fileName })),
+      summary: `已扫描 ${visionCount} 张画布图像（接入多模态 LLM 后可直接像素级识图）`,
+      status: 'ok',
+    });
+  }
+
+  if (state.project.mode === 'manual') {
+    const blockedTrace = {
+      tool: 'governance_guard',
+      summary: 'Manual 模式硬拦截：本地离线 Agent 禁止写入',
+      status: 'blocked',
+    };
+    emit({
+      id: 'manual_guard',
+      type: 'tool_done',
+      phase: 'tool_done',
+      round: 1,
+      visionCount,
+      tool: 'governance_guard',
+      summary: blockedTrace.summary,
+      status: 'error',
+    });
+    const reply =
+      '当前工作区处于 **Manual（纯人工）模式**，已严格拒绝所有 Agent 写操作。\n\n如需让本地或外部导演 Agent 修改画布、分镜或发起任务，请先在顶部切换至 **Co-pilot（协同审批）** 或 **Auto（全自动）** 模式。';
+    emit({
+      id: 'turn_done',
+      type: 'done',
+      phase: 'done',
+      round: 1,
+      visionCount,
+      providerUsed: 'local',
+      modelUsed: 'Auteur Local Smart Director',
+      summary: 'Manual 模式已拦截写操作',
+      status: 'ok',
+    });
+    return {
+      reply,
+      traces: [blockedTrace],
+      visionCount,
+      providerUsed: 'local',
+      modelUsed: 'Auteur Local Smart Director',
+      mutated: false,
+    };
+  }
+
+  emit({
+    id: 'round_1_thinking',
+    type: 'thinking',
+    phase: 'thinking',
+    round: 1,
+    maxRounds: 1,
+    visionCount,
+    summary: `分析当前形态（${lens}）与导演意图…`,
+    status: 'running',
+  });
+
+  const traces = [];
+  const actionsDone = [];
+  let mutated = false;
+  const cmdCtx = buildCommandContext('agent');
+
+  // 1) Selected node prompt refinement
+  if (selectedNodes.length > 0 && /改|提示词|运镜|特写|风格|润色|prompt|优化/i.test(rawPrompt)) {
+    for (let i = 0; i < selectedNodes.length; i++) {
+      const n = selectedNodes[i];
+      const stepId = `r1_upd_${i}_${n.id}`;
+      emit({
+        id: stepId,
+        type: 'tool_start',
+        phase: 'tool_start',
+        round: 1,
+        visionCount,
+        tool: 'canvas_update_node',
+        summary: `正在优化选中节点「${n.title}」提示词…`,
+        status: 'running',
+      });
+      if (n.ownership === 'locked') {
+        const msg = `跳过锁定节点「${n.title}」（零覆写）`;
+        traces.push({ tool: 'canvas_update_node', summary: msg, status: 'skipped_locked' });
+        emit({
+          id: stepId,
+          type: 'tool_done',
+          phase: 'tool_done',
+          round: 1,
+          visionCount,
+          tool: 'canvas_update_node',
+          summary: msg,
+          status: 'skipped_locked',
+        });
+        continue;
+      }
+      const nextPrompt = `${n.data?.prompt ? `${n.data.prompt}；` : ''}${rawPrompt}`;
+      const res = await executeCommand('canvas_update_node', { nodeId: n.id, prompt: nextPrompt }, cmdCtx);
+      const st = res.pendingApproval ? 'pending_approval' : res.ok ? 'ok' : 'error';
+      const summary = res.pendingApproval
+        ? `Co-pilot 待审批 (${res.approvalId})：更新「${n.title}」`
+        : res.ok
+          ? `已更新节点「${n.title}」提示词`
+          : res.error || '更新失败';
+      traces.push({ tool: 'canvas_update_node', summary, status: st });
+      emit({
+        id: stepId,
+        type: 'tool_done',
+        phase: 'tool_done',
+        round: 1,
+        visionCount,
+        tool: 'canvas_update_node',
+        summary,
+        status: st === 'pending_approval' ? 'ok' : st,
+      });
+      if (res.ok && !res.pendingApproval) {
+        mutated = true;
+        actionsDone.push(`优化了节点「${n.title}」的提示词`);
+      } else if (res.pendingApproval) {
+        actionsDone.push(`已将修改「${n.title}」提交 Co-pilot 审批 (${res.approvalId})`);
+      }
+    }
+  }
+
+  // 2) Workflow / Canvas atomic batch build across ALL lenses (commercial promo, MV, image design, short film, drama, free canvas)
+  const isWorkflowBuildIntent =
+    /(?:搭|搭建|构建|建一套|建一个|建个|生成一套|创建一套|做一套|画布|工作流|流水线|流程|workflow|pipeline|canvas)/i.test(rawPrompt) &&
+    !/(?:清空|删除|导出|解锁|锁定|撤销|重做)$/i.test(rawPrompt) &&
+    actionsDone.length === 0;
+
+  if (isWorkflowBuildIntent) {
+    const archetype = detectLocalWorkflowArchetype(rawPrompt, lens);
+    const spec = buildLocalWorkflowSpec(archetype, rawPrompt, state.project);
+    const replaceUnlocked = /重搭|重建|重做画布|替换|重新搭/i.test(rawPrompt);
+
+    emit({
+      id: 'round_1_thinking',
+      type: 'thinking',
+      phase: 'thinking',
+      round: 1,
+      visionCount,
+      summary: `匹配「${spec.label}」，准备原子落图（${spec.nodes.length} 节点 / ${spec.edges.length} 连线）`,
+      status: 'ok',
+    });
+
+    const stepId = 'r1_t0_canvas_batch_build';
+    emit({
+      id: stepId,
+      type: 'tool_start',
+      phase: 'tool_start',
+      round: 1,
+      visionCount,
+      tool: 'canvas_batch_build',
+      summary: `正在原子搭建 ${spec.nodes.length} 个节点与 ${spec.edges.length} 条连线…`,
+      status: 'running',
+    });
+
+    const batchRes = await executeCommand(
+      'canvas_batch_build',
+      {
+        nodes: spec.nodes,
+        edges: spec.edges,
+        autoLayout: true,
+        replaceUnlocked,
+      },
+      cmdCtx
+    );
+
+    if (batchRes.ok) {
+      mutated = true;
+      const nCount = batchRes.createdNodes?.length || 0;
+      const eCount = batchRes.createdEdgesCount || 0;
+      const lockNote = batchRes.skippedLockedCount ? `（完整保护 ${batchRes.skippedLockedCount} 个锁定节点）` : '';
+      const sum = `原子搭建「${spec.label}」：${nCount} 个节点 + ${eCount} 条连线并完成拓扑排布${lockNote}`;
+      traces.push({ tool: 'canvas_batch_build', summary: sum, status: 'ok' });
+      emit({
+        id: stepId,
+        type: 'tool_done',
+        phase: 'tool_done',
+        round: 1,
+        visionCount,
+        tool: 'canvas_batch_build',
+        summary: sum,
+        status: 'ok',
+      });
+      actionsDone.push(sum);
+
+      const mp = buildMediaProviderSummary();
+      const readyChannels = ['image', 'video', 'audio'].filter((k) => mp?.[k]?.ready);
+      const providerNote = readyChannels.length
+        ? `\n\n当前已就绪多模态网关通道：\`${readyChannels.join(' / ')}\`，你可以直接点击节点运行真实生成。`
+        : '\n\n提示：当前尚未配置真实多模态 API Key，你可以先微调各节点提示词，再到右上角「连接中心 → 多模态模型网关」填入自己的 Key 后一键运行。';
+
+      const nodeBullets = (batchRes.createdNodes || [])
+        .map((n) => `- **[${n.type}]** ${n.title}`)
+        .join('\n');
+      const reply = `已为你一次性原子搭建 **${spec.label}**（共 **${nCount}** 个节点、**${eCount}** 条连线，已自动按数据流拓扑排布${lockNote}）：\n\n${nodeBullets}${providerNote}`;
+
+      emit({
+        id: 'reply_delta_0',
+        type: 'delta',
+        phase: 'delta',
+        round: 1,
+        visionCount,
+        delta: reply,
+        summary: '正在输出导演总结…',
+        status: 'running',
+      });
+      emit({
+        id: 'turn_done',
+        type: 'done',
+        phase: 'done',
+        round: 1,
+        visionCount,
+        providerUsed: 'local',
+        modelUsed: 'Auteur Local Smart Director',
+        summary: '工作流搭建完成',
+        status: 'ok',
+      });
+      return {
+        reply,
+        traces,
+        visionCount,
+        providerUsed: 'local',
+        modelUsed: 'Auteur Local Smart Director',
+        mutated,
+      };
+    } else {
+      const errSum = batchRes.error || '批量搭图失败';
+      traces.push({ tool: 'canvas_batch_build', summary: errSum, status: 'error' });
+      emit({
+        id: stepId,
+        type: 'tool_done',
+        phase: 'tool_done',
+        round: 1,
+        visionCount,
+        tool: 'canvas_batch_build',
+        summary: errSum,
+        status: 'error',
+      });
+    }
+  }
+
+  // 3) Export deliverable command
+  if (/导出|剪映|fcpxml|圣经|mp4|export/i.test(rawPrompt) && actionsDone.length === 0) {
+    const fmt = /fcpxml/i.test(rawPrompt)
+      ? 'fcpxml'
+      : /圣经|bible/i.test(rawPrompt)
+        ? 'bible_pack'
+        : /图片|images/i.test(rawPrompt)
+          ? 'images'
+          : /音频|mp3|audio/i.test(rawPrompt)
+            ? 'audio'
+            : /mp4|成片|ffmpeg/i.test(rawPrompt)
+              ? 'mp4'
+              : 'jianying';
+    const stepId = 'r1_t0_export';
+    emit({
+      id: stepId,
+      type: 'tool_start',
+      phase: 'tool_start',
+      round: 1,
+      visionCount,
+      tool: 'export_deliverable',
+      summary: `正在导出 ${fmt.toUpperCase()} 交付物…`,
+      status: 'running',
+    });
+    const expRes = await executeCommand('export_deliverable', { format: fmt }, cmdCtx);
+    const sum = expRes.ok ? (expRes.export?.note || `已导出 ${fmt.toUpperCase()}`) : (expRes.error || '导出失败');
+    traces.push({ tool: 'export_deliverable', summary: sum, status: expRes.ok ? 'ok' : 'error' });
+    emit({
+      id: stepId,
+      type: 'tool_done',
+      phase: 'tool_done',
+      round: 1,
+      visionCount,
+      tool: 'export_deliverable',
+      summary: sum,
+      status: expRes.ok ? 'ok' : 'error',
+    });
+    if (expRes.ok) {
+      mutated = true;
+      actionsDone.push(sum);
+    }
+  }
+
+  // 4) Auto-layout command
+  if (/排布|整理画布|对齐|自动布局|layout/i.test(rawPrompt) && actionsDone.length === 0) {
+    const stepId = 'r1_t0_layout';
+    emit({
+      id: stepId,
+      type: 'tool_start',
+      phase: 'tool_start',
+      round: 1,
+      visionCount,
+      tool: 'canvas_auto_layout',
+      summary: '正在按拓扑层级整理画布排布…',
+      status: 'running',
+    });
+    const layRes = await executeCommand('canvas_auto_layout', {}, cmdCtx);
+    const sum = layRes.ok ? `已完成 ${layRes.nodeCount} 个节点拓扑排布` : (layRes.error || '排布失败');
+    traces.push({ tool: 'canvas_auto_layout', summary: sum, status: layRes.ok ? 'ok' : 'error' });
+    emit({
+      id: stepId,
+      type: 'tool_done',
+      phase: 'tool_done',
+      round: 1,
+      visionCount,
+      tool: 'canvas_auto_layout',
+      summary: sum,
+      status: layRes.ok ? 'ok' : 'error',
+    });
+    if (layRes.ok) {
+      mutated = true;
+      actionsDone.push(sum);
+    }
+  }
+
+  // 5) Legacy local actions (lock, breakdown, episode, comfyui, polish shots) when specifically matched
+  if (
+    actionsDone.length === 0 &&
+    /(?:锁定|锁死|解锁|lock|unlock|拆解表|场次拆解|通告|breakdown|新一集|新建剧集|第二集|ep02|第2集|comfyui|外部节点|自定义节点|挂载|重绘节点|加节点|openapi|润色|拉紧|悬疑|张力|polish)/i.test(
+      rawPrompt
+    )
+  ) {
+    const beforeLen = state.messages.length;
+    await runDirectorAgent(rawPrompt);
+    // Extract traces & reply produced by legacy handler without duplicating messages
+    const added = state.messages.splice(beforeLen);
+    const lastAssist = [...added].reverse().find((m) => m.role === 'assistant');
+    const legacyTraces = Array.isArray(lastAssist?.traces) ? lastAssist.traces : [];
+    for (let idx = 0; idx < legacyTraces.length; idx++) {
+      const tr = legacyTraces[idx];
+      traces.push(tr);
+      emit({
+        id: `r1_legacy_${idx}_${tr.tool}`,
+        type: 'tool_done',
+        phase: 'tool_done',
+        round: 1,
+        visionCount,
+        tool: tr.tool,
+        summary: tr.summary,
+        status: tr.status || 'ok',
+      });
+    }
+    emit({
+      id: 'round_1_thinking',
+      type: 'thinking',
+      phase: 'thinking',
+      round: 1,
+      visionCount,
+      summary: '本地规则引擎执行完成',
+      status: 'ok',
+    });
+    const reply = lastAssist?.content || '已完成本地导演调度。';
+    emit({
+      id: 'turn_done',
+      type: 'done',
+      phase: 'done',
+      round: 1,
+      visionCount,
+      providerUsed: 'local',
+      modelUsed: 'Auteur Local Smart Director',
+      summary: '导演编排完成',
+      status: 'ok',
+    });
+    return {
+      reply,
+      traces,
+      visionCount,
+      providerUsed: 'local',
+      modelUsed: 'Auteur Local Smart Director',
+      mutated: legacyTraces.length > 0,
+    };
+  }
+
+  emit({
+    id: 'round_1_thinking',
+    type: 'thinking',
+    phase: 'thinking',
+    round: 1,
+    visionCount,
+    summary: '思考完成',
+    status: 'ok',
+  });
+
+  const reply = actionsDone.length
+    ? `已完成：**${actionsDone.join('；')}**。\n\n所有变更已落盘 \`workspaces/${activeProjectId}/\` 并保留 Undo 快照。`
+    : `收到指令：「${rawPrompt}」。\n\n当前项目《${state.project.title}》（形态：\`${lens}\` · 画幅 \`${state.project.aspectRatio}\`）。你可以直接说：\n- **「帮我搭一套 15 秒商业宣传片工作流」**\n- **「帮我搭一套音乐 MV 节拍工作流」**\n- **「帮我搭一套角色三视图与海报生图工作流」**\n- **「整理画布排布」** 或 **「导出 MP4 / 图片包 / 剪映草稿」**\n\n如需自由开放对话与像素级视觉识图，请点击面板右上角引擎胶囊接入你自己的 LLM（OpenAI / Claude / Gemini / DeepSeek / Ollama）。`;
+
+  emit({
+    id: 'reply_delta_0',
+    type: 'delta',
+    phase: 'delta',
+    round: 1,
+    visionCount,
+    delta: reply,
+    summary: '正在输出导演回复…',
+    status: 'running',
+  });
+  emit({
+    id: 'turn_done',
+    type: 'done',
+    phase: 'done',
+    round: 1,
+    visionCount,
+    providerUsed: 'local',
+    modelUsed: 'Auteur Local Smart Director',
+    summary: '导演回复完成',
+    status: 'ok',
+  });
+
+  return {
+    reply,
+    traces,
+    visionCount,
+    providerUsed: 'local',
+    modelUsed: 'Auteur Local Smart Director',
+    mutated,
+  };
+}
+
+function isAgentLocalOnly(agentConfig) {
+  return (
+    agentConfig.provider === 'local' ||
+    !agentConfig.model ||
+    (!agentConfig.apiKey && !/127\.0\.0\.1|localhost|\[::1\]/i.test(agentConfig.baseUrl || ''))
+  );
+}
+
+function getAllAvailableModels() {
+  return [
+    ...getLocalCliAgentModels(),
+    ...getMergedModels(WORKSPACES_BASE, MODEL_CAPABILITIES),
+  ];
+}
+
+function resolveLocalCliChatTarget(localAgentId, localOnly) {
+  const requested = String(localAgentId || '').trim().toLowerCase();
+  if (requested === 'api') return null;
+
+  if (requested) {
+    const cleanId = requested.startsWith('local-agent:')
+      ? requested.slice('local-agent:'.length).trim()
+      : requested;
+    const discovered = discoverLocalCliAgents();
+    const matched = discovered.find((a) => a.id === cleanId);
+    return matched || { id: cleanId, name: cleanId, installed: false, supportsNodeText: true };
+  }
+
+  if (localOnly) {
+    return pickDefaultLocalCliAgent();
+  }
+  return null;
+}
+
+function buildLocalCliDirectorPrompt({ rawPrompt, selectedNodeIds = [], priorHistory = [] }) {
+  const ep = getActiveEpisode();
+  const project = state?.project || {};
+  const allNodes = Array.isArray(ep?.canvasNodes) ? ep.canvasNodes : [];
+  const allEdges = Array.isArray(ep?.canvasEdges) ? ep.canvasEdges : [];
+  const allShots = Array.isArray(ep?.shots) ? ep.shots : [];
+  const allAssets = Array.isArray(state?.assets) ? state.assets : [];
+  const enabledSkills = (state?.skills || []).filter((s) => s.enabled).map((s) => s.name);
+
+  const selectedSet = new Set(Array.isArray(selectedNodeIds) ? selectedNodeIds : []);
+  const selectedNodes = allNodes.filter((n) => selectedSet.has(n.id));
+
+  const formatNodeLine = (n) => {
+    const promptSnippet = String(n?.data?.prompt || n?.data?.content || n?.subtitle || '')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .slice(0, 120);
+    const modelStr = n?.data?.model ? ` model=${n.data.model}` : '';
+    return `- [${n.id}] (${n.type}/${n.status || 'idle'}${modelStr}) ${n.title || '未命名'}${promptSnippet ? `：${promptSnippet}` : ''}`;
+  };
+
+  const sections = [
+    '## 当前项目与剧集上下文',
+    `- 项目名称：《${project.title || '未命名项目'}》 | 模式：${project.workspaceLens || project.formatType || 'short_drama'} | 画幅：${project.aspectRatio || '16:9'}`,
+    project.genre ? `- 类型：${project.genre}` : '',
+    project.logline ? `- 故事梗概：${String(project.logline).slice(0, 260)}` : '',
+    project.styleBible ? `- 视觉圣经：${String(project.styleBible).slice(0, 260)}` : '',
+    ep
+      ? `- 当前剧集：${ep.code || 'EP01'}《${ep.title || ''}》 | 画布节点 ${allNodes.length} 个、连线 ${allEdges.length} 条 | 分镜 ${allShots.length} 个`
+      : '',
+    ep?.logline ? `- 本集概要：${String(ep.logline).slice(0, 220)}` : '',
+    enabledSkills.length > 0 ? `- 已启用技能：${enabledSkills.slice(0, 8).join('、')}` : '',
+  ].filter(Boolean);
+
+  if (selectedNodes.length > 0) {
+    sections.push('', '## 用户当前选中的画布节点', ...selectedNodes.slice(0, 8).map(formatNodeLine));
+  }
+
+  if (allNodes.length > 0) {
+    sections.push(
+      '',
+      `## 画布节点摘要（共 ${allNodes.length} 个）`,
+      ...allNodes.slice(0, 14).map(formatNodeLine),
+    );
+  }
+
+  if (allShots.length > 0) {
+    sections.push(
+      '',
+      `## 分镜表摘要（共 ${allShots.length} 个）`,
+      ...allShots.slice(0, 10).map((s) => {
+        const vp = String(s.visualPrompt || s.videoPrompt || '').replace(/\s+/g, ' ').trim().slice(0, 100);
+        return `- ${s.code}《${s.title || ''}》(${s.shotSize || '中景'}/${s.cameraMove || '固定'}/${s.durationSec || 3}s/${s.ownership || 'ai_draft'})${vp ? `：${vp}` : ''}`;
+      }),
+    );
+  }
+
+  if (allAssets.length > 0) {
+    sections.push(
+      '',
+      `## 核心资产（共 ${allAssets.length} 项）`,
+      ...allAssets.slice(0, 10).map((a) => {
+        const anchor = String(a.visualAnchor || a.role || '').replace(/\s+/g, ' ').trim().slice(0, 80);
+        return `- [${a.kind}] ${a.name}${anchor ? `：${anchor}` : ''}`;
+      }),
+    );
+  }
+
+  const memorySnippet = String(state?.memoryMd || '').trim().slice(0, 420);
+  if (memorySnippet) {
+    sections.push('', '## 个人导演记忆 (memory.md)', memorySnippet);
+  }
+
+  const recentTurns = (Array.isArray(priorHistory) ? priorHistory : []).slice(-6);
+  if (recentTurns.length > 0) {
+    sections.push(
+      '',
+      '## 最近对话记录',
+      ...recentTurns.map((m) => {
+        const roleLabel = m.role === 'user' ? '导演' : 'AI 搭子';
+        const body = String(m.content || '').replace(/\s+/g, ' ').trim().slice(0, 220);
+        return `- ${roleLabel}：${body}`;
+      }),
+    );
+  }
+
+  sections.push('', '## 导演当前指令', rawPrompt);
+  return sections.join('\n');
+}
+
+const LOCAL_CLI_DIRECTOR_INSTRUCTIONS =
+  '你是 Auteur 4.0 Local Creative Cowork OS 的本地创作搭子与个人导演助手。你运行在当前项目工作目录中，可通过 Auteur MCP 双向联动读写画布、分镜、媒体池、审片批注、草稿预演与代码动效工具（Manual 模式下仅做只读建议）。请严格遵守 ownership=locked 锁定保护，不要编造不存在的节点，用简洁、专业、可直接落地的中文回复（合理使用 Markdown 列表与加粗）。';
+
+async function runLocalCliDirectorChat({
+  targetAgent,
+  rawPrompt,
+  selectedNodeIds = [],
+  priorHistory = [],
+  onProgress,
+}) {
+  const agentName = targetAgent?.name || targetAgent?.id || 'Local CLI';
+  const targetCliId = targetAgent?.id;
+
+  onProgress?.({
+    id: `local_cli_ctx_${Date.now()}`,
+    type: 'thinking',
+    phase: 'thinking',
+    round: 1,
+    visionCount: 0,
+    summary: `正在通过本机 ${agentName} Cowork 模式 ($0 · 双向联动 MCP/本地目录) 协作…`,
+    status: 'running',
+  });
+
+  const promptWithContext = buildLocalCliDirectorPrompt({
+    rawPrompt,
+    selectedNodeIds,
+    priorHistory,
+  });
+
+  const res = await runLocalCliCoworkTurn({
+    agentId: targetCliId,
+    prompt: promptWithContext,
+    instructions: LOCAL_CLI_DIRECTOR_INSTRUCTIONS,
+    workspaceDir: activeWorkspaceDir,
+    mcpUrl: `http://127.0.0.1:${PORT}/mcp`,
+    readOnly: state.project?.mode === 'manual',
+    timeoutMs: 95000,
+  });
+
+  if (!res?.ok) {
+    const errText = res?.error || `本机 ${agentName} 调用失败`;
+    onProgress?.({
+      id: `local_cli_err_${Date.now()}`,
+      type: 'error',
+      phase: 'error',
+      round: 1,
+      visionCount: 0,
+      summary: `本机 ${agentName} Cowork 协作失败：${errText.slice(0, 120)}`,
+      status: 'error',
+      error: errText,
+    });
+    return {
+      reply: `**本机 ${agentName} Cowork 模式 ($0) 响应失败**：${errText}\n\n请检查本机 CLI 登录状态，或在顶部切换其他已安装的本机 Coding Agent /「自定义 LLM API」。`,
+      traces: [
+        {
+          tool: `local_cli:${targetCliId}`,
+          summary: errText.slice(0, 160),
+          status: 'error',
+        },
+      ],
+      visionCount: 0,
+      providerUsed: `local-cli:${targetCliId}`,
+      modelUsed: `${agentName} (Cowork Agent · $0)`,
+      mutated: false,
+      usedLocalCli: true,
+    };
+  }
+
+  onProgress?.({
+    id: `local_cli_delta_${Date.now()}`,
+    type: 'delta',
+    phase: 'reply',
+    round: 1,
+    visionCount: 0,
+    summary: `已通过本机 ${agentName} Cowork 模式 ($0) 完成协作回复（${Math.round((res.latencyMs || 0) / 100) / 10}s）`,
+    status: 'ok',
+  });
+
+  return {
+    reply: res.text,
+    traces: [
+      {
+        tool: `local_cli:${targetCliId}`,
+        summary: `通过本机 ${agentName} Cowork 模式 ($0) 完成协作 · ${res.latencyMs || 0}ms${res.coworkFallback ? ' (只读回退)' : ''}`,
+        status: 'ok',
+      },
+    ],
+    visionCount: 0,
+    providerUsed: `local-cli:${targetCliId}`,
+    modelUsed: res.usedModel || `${agentName} (Cowork Agent · $0)`,
+    mutated: false,
+    usedLocalCli: true,
+  };
+}
+
+// Personal Director Agent (full 7-stage awareness + BYOK LLM + Local Tooling)
+async function runDirectorAgent(prompt) {
+  const now = new Date().toISOString();
+  pushUndo();
+  state.messages.push({
+    id: `msg_${Math.random().toString(36).slice(2, 10)}`,
+    role: 'user',
+    content: prompt,
+    traces: [],
+    createdAt: now,
+  });
+
+  const ep = getActiveEpisode();
+  const traces = [];
+  const actionsDone = [];
+
+  if (/(?<!未)(?:锁定|锁死)|\block\b/i.test(prompt) && !/解锁|unlock/i.test(prompt)) {
+    const matched = ep.shots.filter((s) => prompt.includes(s.code) || prompt.includes(s.title) || /全部|所有/.test(prompt));
+    const targets = matched.length ? matched : [ep.shots[0]].filter(Boolean);
+    for (const s of targets) {
+      s.ownership = 'locked';
+      const ln = (ep.canvasNodes || []).find((n) => n.refId === s.id);
+      if (ln) ln.ownership = 'locked';
+    }
+    traces.push({ tool: 'shot_set_ownership', summary: `已锁定 ${targets.map((t) => t.code).join('、')} 为定稿`, status: 'ok' });
+    actionsDone.push(`锁定了 ${targets.map((t) => t.code).join('、')}`);
+  } else if (/解锁|unlock/i.test(prompt)) {
+    const targets = ep.shots.filter((s) => s.ownership === 'locked');
+    for (const s of targets) s.ownership = 'user_edited';
+    traces.push({ tool: 'shot_set_ownership', summary: `已解除 ${targets.length} 个镜头锁定`, status: 'ok' });
+    actionsDone.push(`解锁了 ${targets.length} 个镜头`);
+  }
+
+  if (/拆解表|场次拆解|通告|breakdown/i.test(prompt)) {
+    const scenes = extractBreakdownFromScript(ep);
+    traces.push({ tool: 'breakdown_extract', summary: `已从 ${ep.code} 剧本提取 ${scenes.length} 场工业拆解通告表`, status: 'ok' });
+    actionsDone.push(`更新了 ${scenes.length} 场工业拆解表`);
+  }
+
+  if (/新一集|新建剧集|第二集|ep02|第2集/i.test(prompt)) {
+    const newEp = createEpisodeSkeleton(state.episodes.length + 1);
+    state.episodes.push(newEp);
+    state.project.activeEpisodeId = newEp.id;
+    traces.push({ tool: 'episode_create', summary: `已创建并切换至 ${newEp.title}，自动铺设画布节点与 5 轨音频`, status: 'ok' });
+    actionsDone.push(`创建了新剧集 ${newEp.title}`);
+  } else if (/comfyui|外部节点|自定义节点|挂载|重绘节点|加节点|openapi/i.test(prompt)) {
+    const targetShot = ep.shots.find((s) => prompt.includes(s.code)) || ep.shots.find((s) => s.ownership !== 'locked') || ep.shots[0];
+    const targetNode = (ep.canvasNodes || []).find((n) => n.refId === targetShot?.id);
+    const nodeId = `node_custom_${Date.now().toString(36)}`;
+    const maxYInCol = (ep.canvasNodes || [])
+      .filter((n) => Math.abs(n.x - (targetNode?.x ?? 710)) < 220)
+      .reduce((acc, n) => Math.max(acc, n.y), 0);
+    const newNode = {
+      id: nodeId,
+      type: 'custom_task',
+      title: `ComfyUI / OpenAPI 精修 · ${targetShot?.code || '自由节点'}`,
+      subtitle: '可自由接管的外部开放工作流节点',
+      x: targetNode?.x ?? 710,
+      y: maxYInCol + 280,
+      ownership: 'external_import',
+      status: 'waiting_external',
+    };
+    ep.canvasNodes.push(newNode);
+    if (targetNode) {
+      ep.canvasEdges.push({ id: `e_${Date.now().toString(36)}`, from: nodeId, to: targetNode.id, kind: 'task', label: '开放挂载' });
+    }
+    enqueueJob({
+      title: newNode.title,
+      kind: 'custom',
+      origin: 'external',
+      shotId: targetShot?.id || null,
+      nodeId,
+      model: 'OpenAPI / ComfyUI Plugin',
+      detail: '画布节点已连线，拖入精修文件或由外部 Agent 回填自动结单',
+      costUsd: 0,
+    });
+    traces.push({ tool: 'canvas_add_node', summary: `已在无限画布挂载「${newNode.title}」并连线至 ${targetShot?.code || '目标'}`, status: 'ok' });
+    actionsDone.push(`在画布挂载了开放任务节点并连线至 ${targetShot?.code || '目标镜头'}`);
+  }
+
+  if (/润色|优化|拉紧|重写|改写|悬疑|张力|运镜|polish/i.test(prompt)) {
+    let edited = 0;
+    const skipped = [];
+    for (const s of ep.shots) {
+      if (s.ownership === 'locked') {
+        skipped.push(s.code);
+        continue;
+      }
+      if (!s.videoPrompt.includes('tighter suspense pacing')) {
+        s.videoPrompt = `${s.videoPrompt} Enhanced cinematic micro-tension with tighter suspense pacing.`;
+      }
+      s.notes = `已按导演指令优化（${new Date().toLocaleTimeString('zh-CN', { hour12: false })}）`;
+      edited++;
+    }
+    if (skipped.length) {
+      traces.push({ tool: 'ownership_guard', summary: `跳过用户锁定的 ${skipped.join('、')}（零覆写）`, status: 'skipped_locked' });
+    }
+    traces.push({ tool: 'shot_batch_polish', summary: `已优化 ${edited} 个未锁定镜头提示词`, status: 'ok' });
+    actionsDone.push(`优化了 ${edited} 个未锁定镜头${skipped.length ? `（完整保护锁定项 ${skipped.join('、')}）` : ''}`);
+  }
+
+  if (/生成|生图|生视频|出片|渲染|render|generate/i.test(prompt)) {
+    const isImage = /生图|静帧|分镜图|image/i.test(prompt);
+    const kind = isImage ? 'image' : 'video';
+    const skipped = [];
+    let queued = 0;
+    for (const s of ep.shots) {
+      if (s.ownership === 'locked' && !prompt.includes(s.code)) {
+        skipped.push(s.code);
+        continue;
+      }
+      enqueueJob({
+        title: `${s.code} ${isImage ? '关键帧生图' : '镜头视频生成'}`,
+        kind,
+        origin: 'agent',
+        shotId: s.id,
+        model: s.model || state.providers.defaultVideoModel,
+        detail: isImage ? s.visualPrompt : s.videoPrompt,
+        costUsd: isImage ? 0.04 : 0.18,
+      });
+      queued++;
+    }
+    if (skipped.length) traces.push({ tool: 'ownership_guard', summary: `跳过锁定定稿 ${skipped.join('、')}`, status: 'skipped_locked' });
+    traces.push({ tool: 'job_bus_dispatch', summary: `已向统一任务总线派发 ${queued} 个任务`, status: 'queued' });
+    actionsDone.push(`派发了 ${queued} 个${isImage ? '生图' : '视频'}任务`);
+  }
+
+  if (/剪映|fcpxml|圣经|导出|export/i.test(prompt)) {
+    const fmt = /fcpxml/i.test(prompt) ? 'fcpxml' : /圣经|bible/i.test(prompt) ? 'bible_pack' : 'jianying';
+    const res = fmt === 'fcpxml' ? exportFcpxml(ep) : fmt === 'bible_pack' ? exportBiblePack(ep) : exportJianYing(ep);
+    traces.push({ tool: 'timeline_export', summary: `已导出至 ${path.basename(res.path)}`, status: 'ok' });
+    actionsDone.push(`导出了 ${fmt.toUpperCase()}`);
+  }
+
+  let replyContent = '';
+  if (state.providers.llmApiKey && state.providers.llmApiKey.trim()) {
+    try {
+      const res = await fetch(`${state.providers.llmBaseUrl.replace(/\/$/, '')}/chat/completions`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${state.providers.llmApiKey.trim()}`,
+        },
+        body: JSON.stringify({
+          model: state.providers.llmModel,
+          temperature: 0.7,
+          messages: [
+            {
+              role: 'system',
+              content: `你是接入 Auteur 2.0 开放制片工作台的导演 Agent（当前连接器：${state.project.activeAgentConnector}）。项目：《${state.project.title}》（${state.project.genre} / ${state.project.aspectRatio}）。个人记忆：\n${state.memoryMd}\n已执行本地动作：${actionsDone.join('；') || '咨询建议'}。严格保护 locked 镜头，给出简洁专业回应。`,
+            },
+            { role: 'user', content: prompt },
+          ],
+        }),
+      });
+      const data = await res.json();
+      replyContent = data?.choices?.[0]?.message?.content || '';
+    } catch (err) {
+      traces.push({ tool: 'llm_gateway', summary: `外部 LLM 网关异常，已回退本地导演引擎：${err.message}`, status: 'ok' });
+    }
+  }
+
+  if (!replyContent) {
+    replyContent = actionsDone.length
+      ? `已通过 **${state.project.activeAgentConnector.toUpperCase()}** 协议通道执行：**${actionsDone.join('；')}**。\n\n所有变更已落盘 \`workspaces/${activeProjectId}/\` 并保留 Undo 快照；你也可以在「连接应用」用 AGY / Claude Code / Codex 或自己的 OpenAPI 直接读写同一份工程。`
+      : `收到指令：「${prompt}」。\n\n当前项目《${state.project.title}》覆盖策划圣经、剧本拆解、三视图资产、2D 预演、无限画布与 5 轨成片。你可以直接指挥我：**「从剧本提取场次拆解表」**、**「在画布挂载 ComfyUI 节点」**、**「批量生成未锁定镜头的视频」** 或 **「导出制片圣经总包」**。`;
+  }
+
+  state.messages.push({
+    id: `msg_${Math.random().toString(36).slice(2, 10)}`,
+    role: 'assistant',
+    content: replyContent,
+    traces,
+    createdAt: new Date().toISOString(),
+  });
+  flushWorkspace();
+  broadcastState('agent_reply');
+  return state;
+}
+
+function readJsonBody(req) {
+  return new Promise((resolve, reject) => {
+    let raw = '';
+    req.on('data', (chunk) => {
+      raw += chunk;
+      if (raw.length > 40 * 1024 * 1024) reject(new Error('Payload too large'));
+    });
+    req.on('end', () => {
+      try {
+        resolve(raw ? JSON.parse(raw) : {});
+      } catch (e) {
+        reject(e);
+      }
+    });
+    req.on('error', reject);
+  });
+}
+
+const CORS_HEADERS = {
+  'Access-Control-Allow-Origin': '*',
+  'Access-Control-Allow-Methods': 'GET,POST,PATCH,DELETE,OPTIONS',
+  'Access-Control-Allow-Headers': 'Content-Type,Authorization,X-Auteur-Actor,Mcp-Session-Id',
+};
+
+function sendJson(res, status, data) {
+  res.writeHead(status, {
+    'Content-Type': 'application/json; charset=utf-8',
+    ...CORS_HEADERS,
+  });
+  res.end(JSON.stringify(data));
+}
+
+function serveMediaFile(req, res, baseDir, relName) {
+  const safeRel = path.normalize(relName).replace(/^(\.\.(\/|\\|$))+/, '');
+  const fullPath = path.join(baseDir, 'media', safeRel);
+  if (!fs.existsSync(fullPath)) {
+    res.writeHead(404);
+    res.end('Media not found');
+    return;
+  }
+  const ext = path.extname(fullPath).toLowerCase();
+  const mimeMap = {
+    '.svg': 'image/svg+xml', '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg',
+    '.webp': 'image/webp', '.mp4': 'video/mp4', '.mov': 'video/quicktime', '.webm': 'video/webm',
+    '.mp3': 'audio/mpeg', '.wav': 'audio/wav',
+  };
+  const contentType = mimeMap[ext] || 'application/octet-stream';
+  const stat = fs.statSync(fullPath);
+  if (req.headers.range) {
+    const m = req.headers.range.match(/bytes=(\d+)-(\d*)/);
+    const start = m ? Number(m[1]) : 0;
+    const end = m && m[2] ? Number(m[2]) : stat.size - 1;
+    res.writeHead(206, {
+      'Content-Range': `bytes ${start}-${end}/${stat.size}`,
+      'Accept-Ranges': 'bytes',
+      'Content-Length': end - start + 1,
+      'Content-Type': contentType,
+      'Access-Control-Allow-Origin': '*',
+    });
+    fs.createReadStream(fullPath, { start, end }).pipe(res);
+  } else {
+    res.writeHead(200, {
+      'Content-Length': stat.size,
+      'Accept-Ranges': 'bytes',
+      'Content-Type': contentType,
+      'Cache-Control': 'no-cache',
+      'Access-Control-Allow-Origin': '*',
+    });
+    fs.createReadStream(fullPath).pipe(res);
+  }
+}
+
+const server = http.createServer(async (req, res) => {
+  if (req.method === 'OPTIONS') {
+    res.writeHead(204, CORS_HEADERS);
+    res.end();
+    return;
+  }
+
+  const urlObj = new URL(req.url || '/', `http://127.0.0.1:${PORT}`);
+  const pathname = urlObj.pathname;
+
+  try {
+    if (pathname.startsWith('/media/')) {
+      serveMediaFile(req, res, activeWorkspaceDir, pathname.replace(/^\/media\//, ''));
+      return;
+    }
+
+    if (req.method === 'GET' && pathname.startsWith('/shared-assets-media/')) {
+      let rawName = '';
+      try {
+        rawName = decodeURIComponent(pathname.replace(/^\/shared-assets-media\//, ''));
+      } catch {
+        res.writeHead(400);
+        res.end('Invalid media path');
+        return;
+      }
+      const baseName = path.basename(rawName);
+      if (!baseName || baseName !== rawName || rawName.includes('/') || rawName.includes('\\') || rawName.includes('..')) {
+        res.writeHead(403);
+        res.end('Forbidden media path');
+        return;
+      }
+      const sharedDir = getSharedAssetsDir(WORKSPACES_BASE);
+      const sharedMediaRoot = path.resolve(sharedDir, 'media');
+      const fullPath = path.resolve(sharedMediaRoot, baseName);
+      const cmpFull = process.platform === 'win32' ? fullPath.toLowerCase() : fullPath;
+      const cmpRoot = process.platform === 'win32' ? sharedMediaRoot.toLowerCase() : sharedMediaRoot;
+      if (!cmpFull.startsWith(cmpRoot + path.sep) || !fs.existsSync(fullPath) || !fs.statSync(fullPath).isFile()) {
+        res.writeHead(404);
+        res.end('Shared asset media not found');
+        return;
+      }
+      serveMediaFile(req, res, sharedDir, baseName);
+      return;
+    }
+
+    if (pathname.startsWith('/exports/')) {
+      const rel = pathname.replace(/^\/exports\//, '');
+      const safeRel = path.normalize(rel).replace(/^(\.\.(\/|\\|$))+/, '');
+      const fullPath = path.join(activeWorkspaceDir, 'exports', safeRel);
+      if (!fs.existsSync(fullPath) || !fs.statSync(fullPath).isFile()) {
+        res.writeHead(404);
+        res.end('Export file not found');
+        return;
+      }
+      const ext = path.extname(fullPath).toLowerCase();
+      const mimeMap = {
+        '.mp4': 'video/mp4',
+        '.srt': 'text/plain; charset=utf-8',
+        '.fcpxml': 'application/xml; charset=utf-8',
+        '.md': 'text/markdown; charset=utf-8',
+        '.json': 'application/json; charset=utf-8',
+        '.mp3': 'audio/mpeg',
+        '.wav': 'audio/wav',
+        '.png': 'image/png',
+        '.jpg': 'image/jpeg',
+        '.jpeg': 'image/jpeg',
+        '.webp': 'image/webp',
+        '.svg': 'image/svg+xml',
+      };
+      const contentType = mimeMap[ext] || 'application/octet-stream';
+      const stat = fs.statSync(fullPath);
+      if (req.headers.range) {
+        const m = req.headers.range.match(/bytes=(\d+)-(\d*)/);
+        const start = m ? Number(m[1]) : 0;
+        const end = m && m[2] ? Number(m[2]) : stat.size - 1;
+        res.writeHead(206, {
+          'Content-Range': `bytes ${start}-${end}/${stat.size}`,
+          'Accept-Ranges': 'bytes',
+          'Content-Length': end - start + 1,
+          'Content-Type': contentType,
+          'Access-Control-Allow-Origin': '*',
+        });
+        fs.createReadStream(fullPath, { start, end }).pipe(res);
+      } else {
+        res.writeHead(200, {
+          'Content-Length': stat.size,
+          'Accept-Ranges': 'bytes',
+          'Content-Type': contentType,
+          'Cache-Control': 'no-cache',
+          'Access-Control-Allow-Origin': '*',
+        });
+        fs.createReadStream(fullPath).pipe(res);
+      }
+      return;
+    }
+
+    const projMediaMatch = pathname.match(/^\/project-media\/([^/]+)\/(.+)$/);
+    if (projMediaMatch) {
+      const safeId = decodeURIComponent(projMediaMatch[1]).replace(/[^a-zA-Z0-9._-]/g, '');
+      const rootDir = storage.getProjectRootDir(safeId) || path.join(WORKSPACES_BASE, safeId);
+      serveMediaFile(req, res, rootDir, projMediaMatch[2]);
+      return;
+    }
+
+    if (req.method === 'GET' && pathname === '/api/events') {
+      res.writeHead(200, {
+        'Content-Type': 'text/event-stream; charset=utf-8',
+        'Cache-Control': 'no-cache',
+        Connection: 'keep-alive',
+        'Access-Control-Allow-Origin': '*',
+      });
+      res.write(`event: connected\ndata: ${JSON.stringify({ ok: true, activeProjectId })}\n\n`);
+      sseClients.add(res);
+      req.on('close', () => sseClients.delete(res));
+      return;
+    }
+
+    // OpenAPI 3.1 & Model Capabilities Discovery
+    if (req.method === 'GET' && pathname === '/api/openapi.json') {
+      sendJson(res, 200, buildOpenApiSpec(PORT));
+      return;
+    }
+
+    if (req.method === 'GET' && pathname === '/api/models') {
+      sendJson(res, 200, getAllAvailableModels());
+      return;
+    }
+
+    // Local Coding Agent CLI Bridge ($0 Zero-Key Discovery / MCP Sync / Ping Test)
+    if (req.method === 'GET' && pathname === '/api/local-agents') {
+      const refreshParam = String(urlObj.searchParams.get('refresh') || '').toLowerCase();
+      const refresh = refreshParam === '1' || refreshParam === 'true';
+      sendJson(res, 200, {
+        ok: true,
+        agents: discoverLocalCliAgents({ refresh }),
+      });
+      return;
+    }
+
+    const localAgentMcpMatch = pathname.match(/^\/api\/local-agents\/([^/]+)\/mcp$/);
+    if (localAgentMcpMatch && req.method === 'POST') {
+      const id = decodeURIComponent(localAgentMcpMatch[1]);
+      const body = await readJsonBody(req);
+      const action = body?.action === 'disconnect' ? 'disconnect' : 'connect';
+      const result = syncLocalAgentMcpConfig(id, {
+        action,
+        serverUrl: `http://127.0.0.1:${PORT}/mcp`,
+      });
+      sendJson(res, 200, {
+        ...result,
+        ok: Boolean(result?.ok),
+        agents: discoverLocalCliAgents({ refresh: true }),
+      });
+      return;
+    }
+
+    const localAgentTestMatch = pathname.match(/^\/api\/local-agents\/([^/]+)\/test$/);
+    if (localAgentTestMatch && req.method === 'POST') {
+      const id = decodeURIComponent(localAgentTestMatch[1]);
+      const startedAt = Date.now();
+      const result = await runLocalCliAgentText({
+        agentId: id,
+        prompt: '请仅用一句话（不超过15字）回复：本机 AI 联通成功。',
+        timeoutMs: 45000,
+      });
+      sendJson(res, 200, {
+        ok: Boolean(result?.ok),
+        text: result?.text || '',
+        latencyMs: Number(result?.latencyMs ?? (Date.now() - startedAt)),
+        usedModel: result?.usedModel || '',
+        error: result?.ok ? undefined : result?.error || '本地 CLI 连通测试失败',
+      });
+      return;
+    }
+
+    // Universal Multi-Channel × Multi-Model × Multi-Category Registry (Connect Any Model)
+    if (req.method === 'GET' && pathname === '/api/model-registry') {
+      sendJson(res, 200, sanitizeModelRegistry(loadModelRegistry(WORKSPACES_BASE)));
+      return;
+    }
+
+    if (req.method === 'POST' && pathname === '/api/model-registry/channels/test') {
+      const body = await readJsonBody(req);
+      const result = await testChannel(WORKSPACES_BASE, body || {});
+      sendJson(res, 200, result);
+      return;
+    }
+
+    if (req.method === 'POST' && pathname === '/api/model-registry/channels') {
+      const body = await readJsonBody(req);
+      try {
+        const saved = upsertChannel(WORKSPACES_BASE, body || {});
+        sendJson(res, 200, sanitizeModelRegistry(saved.registry));
+      } catch (err) {
+        sendJson(res, 400, { ok: false, error: err?.message || String(err) });
+      }
+      return;
+    }
+
+    const delChannelMatch = pathname.match(/^\/api\/model-registry\/channels\/([^/]+)$/);
+    if (delChannelMatch && req.method === 'DELETE') {
+      try {
+        const removed = deleteChannel(WORKSPACES_BASE, decodeURIComponent(delChannelMatch[1]));
+        sendJson(res, 200, sanitizeModelRegistry(removed.registry));
+      } catch (err) {
+        sendJson(res, 400, { ok: false, error: err?.message || String(err) });
+      }
+      return;
+    }
+
+    if (req.method === 'POST' && pathname === '/api/model-registry/models/test') {
+      const body = await readJsonBody(req);
+      const result = await testCustomModel(WORKSPACES_BASE, body || {});
+      sendJson(res, 200, result);
+      return;
+    }
+
+    if (req.method === 'POST' && pathname === '/api/model-registry/models') {
+      const body = await readJsonBody(req);
+      try {
+        const saved = upsertCustomModel(WORKSPACES_BASE, body || {});
+        sendJson(res, 200, {
+          registry: sanitizeModelRegistry(saved.registry),
+          models: getAllAvailableModels(),
+        });
+      } catch (err) {
+        sendJson(res, 400, { ok: false, error: err?.message || String(err) });
+      }
+      return;
+    }
+
+    const delCustomModelMatch = pathname.match(/^\/api\/model-registry\/models\/([^/]+)$/);
+    if (delCustomModelMatch && req.method === 'DELETE') {
+      try {
+        const removed = deleteCustomModel(WORKSPACES_BASE, decodeURIComponent(delCustomModelMatch[1]));
+        sendJson(res, 200, {
+          registry: sanitizeModelRegistry(removed.registry),
+          models: getAllAvailableModels(),
+        });
+      } catch (err) {
+        sendJson(res, 400, { ok: false, error: err?.message || String(err) });
+      }
+      return;
+    }
+
+    if (req.method === 'POST' && pathname === '/api/model-registry/defaults') {
+      const { category, modelId } = await readJsonBody(req);
+      try {
+        const updated = setDefaultModel(WORKSPACES_BASE, category, modelId ?? '');
+        sendJson(res, 200, {
+          registry: sanitizeModelRegistry(updated.registry),
+          models: getAllAvailableModels(),
+        });
+      } catch (err) {
+        sendJson(res, 400, { ok: false, error: err?.message || String(err) });
+      }
+      return;
+    }
+
+    // 100-Episode Series Matrix & Stripboard
+    if (req.method === 'POST' && pathname === '/api/series/batch-episodes') {
+      const { targetCount } = await readJsonBody(req);
+      pushUndo();
+      state.episodes = generateBatchEpisodes(state.episodes, targetCount || 60, state.project.title, {
+        demoMode: Boolean(state.project?.isDemoTemplate),
+      });
+      if (state.bible) state.bible.episodePlanCount = state.episodes.length;
+      flushWorkspace();
+      broadcastState('series_batch_generated');
+      sendJson(res, 200, state);
+      return;
+    }
+
+    const seriesEpMatch = pathname.match(/^\/api\/series\/episodes\/([^/]+)$/);
+    if (seriesEpMatch && req.method === 'PATCH') {
+      const patch = await readJsonBody(req);
+      const target = state.episodes.find((e) => e.id === seriesEpMatch[1]);
+      if (target) {
+        Object.assign(target, patch);
+        flushWorkspace();
+        broadcastState('series_episode_updated');
+      }
+      sendJson(res, 200, state);
+      return;
+    }
+
+    if (req.method === 'GET' && pathname === '/api/series/stripboard') {
+      sendJson(res, 200, buildStripboard(state.episodes));
+      return;
+    }
+
+    // Adaptation Lab (拉片拆解 -> 编译画布)
+    if (req.method === 'POST' && pathname === '/api/adapt/analyze') {
+      const { sourceInput, sourceType } = await readJsonBody(req);
+      pushUndo();
+      const analysis = analyzeAdaptationReference(sourceInput, sourceType);
+      if (!state.adaptations) state.adaptations = [];
+      state.adaptations.unshift(analysis);
+      flushWorkspace();
+      broadcastState('adaptation_analyzed');
+      sendJson(res, 200, { analysis, state });
+      return;
+    }
+
+    if (req.method === 'POST' && pathname === '/api/adapt/build-canvas') {
+      const { analysisId, directionId } = await readJsonBody(req);
+      const analysis = (state.adaptations || []).find((a) => a.id === analysisId);
+      const dir = analysis?.directions.find((d) => d.id === directionId) || analysis?.directions[0];
+      if (!dir) {
+        sendJson(res, 404, { error: 'Adaptation direction not found' });
+        return;
+      }
+      pushUndo();
+      const ep = getActiveEpisode();
+      ep.title = `${ep.code} · 改编：${dir.title.slice(0, 14)}`;
+      ep.logline = `${dir.keptStructure} — ${dir.worldPivot}`;
+      ep.shots = [];
+      ep.canvasNodes = [];
+      ep.canvasEdges = [];
+      hydrateEpisodeIfEmpty(ep, state.providers.defaultVideoModel, { isDemoTemplate: true });
+      flushWorkspace();
+      broadcastState('adaptation_built');
+      sendJson(res, 200, state);
+      return;
+    }
+
+    // Auteur 4.0: Real FFmpeg Video Deconstruct, Fast Draft Animatic, Code-to-Video Motion & ReviewStudio
+    if (req.method === 'POST' && pathname === '/api/adapt/deconstruct') {
+      const body = await readJsonBody(req);
+      const cmdRes = await executeCommand('local_video_deconstruct', body || {}, buildCommandContext('human'));
+      sendJson(res, 200, { ...cmdRes, state });
+      return;
+    }
+
+    if (req.method === 'POST' && pathname === '/api/animatic/draft') {
+      await readJsonBody(req);
+      const cmdRes = await executeCommand('animatic_compile_draft', {}, buildCommandContext('human'));
+      sendJson(res, 200, { ...cmdRes, state });
+      return;
+    }
+
+    if (req.method === 'POST' && pathname === '/api/motion/render') {
+      const body = await readJsonBody(req);
+      const cmdRes = await executeCommand('code_motion_render', body || {}, buildCommandContext('human'));
+      sendJson(res, 200, { ...cmdRes, state });
+      return;
+    }
+
+    // OpenTV-grade Canvas Node Update, Single-Node Run (TakeHistory), A/B Branch, ConsistencyLock & 3D Capture
+    if (req.method === 'POST' && pathname === '/api/canvas/consistency-lock') {
+      const lock = await readJsonBody(req);
+      const ep = getActiveEpisode();
+      pushUndo();
+      ep.consistencyLock = lock;
+      flushWorkspace();
+      broadcastState('consistency_lock_updated');
+      sendJson(res, 200, state);
+      return;
+    }
+
+    const canvasNodePatchMatch = pathname.match(/^\/api\/canvas\/nodes\/([^/]+)$/);
+    if (canvasNodePatchMatch && req.method === 'PATCH') {
+      const patch = await readJsonBody(req);
+      const ep = getActiveEpisode();
+      const node = (ep.canvasNodes || []).find((n) => n.id === canvasNodePatchMatch[1]);
+      if (!node) {
+        sendJson(res, 404, { error: 'Node not found' });
+        return;
+      }
+      const isExplicitUnlock = patch.ownership !== undefined && patch.ownership !== 'locked';
+      if (node.ownership === 'locked' && !isExplicitUnlock) {
+        sendJson(res, 409, {
+          ok: false,
+          code: 'LOCKED_ENTITY',
+          error: `画布节点「${node.title}」已锁定 (locked)，请先解锁后再修改。`,
+          state,
+        });
+        return;
+      }
+      pushUndo();
+      if (patch.data) {
+        node.data = { ...(node.data || {}), ...patch.data };
+        delete patch.data;
+      }
+      Object.assign(node, patch);
+      bumpRevision();
+      flushWorkspace();
+      broadcastState('canvas_node_updated', {
+        actor: 'human',
+        touchedNodeIds: [node.id],
+        revision: state.revision,
+      });
+      sendJson(res, 200, state);
+      return;
+    }
+
+    const canvasNodeRunMatch = pathname.match(/^\/api\/canvas\/nodes\/([^/]+)\/run$/);
+    if (canvasNodeRunMatch && req.method === 'POST') {
+      const body = await readJsonBody(req);
+      const nodeId = decodeURIComponent(canvasNodeRunMatch[1]);
+      const cmdRes = await executeCommand(
+        'canvas_run_node',
+        { nodeId, idempotencyKey: body?.idempotencyKey },
+        buildCommandContext('human')
+      );
+      if (cmdRes.code === 'NOT_FOUND') {
+        sendJson(res, 404, { ...cmdRes, state });
+        return;
+      }
+      sendJson(res, 200, { ...cmdRes, state });
+      return;
+    }
+
+    if (req.method === 'POST' && pathname === '/api/canvas/ab-branch') {
+      const { sourceNodeId, modelA, modelB, nodeType } = await readJsonBody(req);
+      const cmdRes = await executeCommand(
+        'canvas_spawn_ab',
+        { sourceNodeId, modelA, modelB, nodeType },
+        buildCommandContext('human')
+      );
+      if (cmdRes.code === 'NOT_FOUND') {
+        sendJson(res, 404, { error: cmdRes.error || 'Source node not found' });
+        return;
+      }
+      sendJson(res, 200, state);
+      return;
+    }
+
+    if (req.method === 'POST' && pathname === '/api/stage3d/capture') {
+      const { name, angleLabel, dataBase64, wireToVideo } = await readJsonBody(req);
+      const ep = getActiveEpisode();
+      pushUndo();
+      const fileName = `stage3d_${Date.now().toString(36)}.png`;
+      const buf = Buffer.from(String(dataBase64 || '').replace(/^data:[^;]+;base64,/, ''), 'base64');
+      fs.writeFileSync(path.join(activeWorkspaceDir, 'media', fileName), buf);
+      const mediaUrl = `/media/${fileName}`;
+      const now = new Date().toISOString();
+      const imgNodeId = `n_3dcap_img_${Date.now().toString(36)}`;
+      const maxY = (ep.canvasNodes || []).reduce((m, n) => Math.max(m, n.y || 0), 0);
+      const y3d = maxY + 330;
+      ep.canvasNodes.push({
+        id: imgNodeId,
+        type: 'image',
+        title: `3D 截机位 · ${name || '白模构图'} (${angleLabel || 'Custom'})`,
+        subtitle: '3D 空间锁定参考帧 · Img2Img 风格化',
+        x: 400,
+        y: y3d,
+        ownership: 'external_import',
+        status: 'done',
+        data: {
+          model: 'Nano Banana 3 / Edit',
+          mode: 'multi_ref_i2i',
+          aspectRatio: state.project.aspectRatio,
+          previewUrl: mediaUrl,
+          prompt: `严格保持 3D 白模建筑透视与机位角度(${angleLabel || 'Custom'})，渲染为《${state.project.title}》写实电影光影。`,
+          activeTakeIndex: 0,
+          takeHistory: [{ id: 't3d1', label: `3D ${angleLabel || 'Angle'}`, previewUrl: mediaUrl, model: 'Three.js 3D Stage', costUsd: 0, createdAt: now }],
+        },
+      });
+      if (wireToVideo) {
+        const vidNodeId = `n_3dcap_vid_${Date.now().toString(36)}`;
+        ep.canvasNodes.push({
+          id: vidNodeId,
+          type: 'video',
+          title: `3D 空间锁定视频 · ${angleLabel || 'Shot'}`,
+          subtitle: 'image-to-video · 空间零漂移',
+          x: 780,
+          y: y3d,
+          ownership: 'agent_draft',
+          status: 'idle',
+          data: {
+            model: state.providers.defaultVideoModel,
+            mode: 'image-to-video',
+            durationSec: 4,
+            prompt: 'Slow cinematic camera move respecting exact 3D spatial geometry and sightlines.',
+            activeTakeIndex: 0,
+            takeHistory: [],
+          },
+        });
+        ep.canvasEdges.push({
+          id: `e_3d_wire_${Date.now().toString(36)}`,
+          from: imgNodeId,
+          to: vidNodeId,
+          targetHandle: 'first_frame',
+          kind: 'consistency',
+          label: '3D空间锁→生视频',
+        });
+      }
+      flushWorkspace();
+      broadcastState('stage3d_captured');
+      sendJson(res, 200, state);
+      return;
+    }
+
+    if (req.method === 'POST' && pathname === '/api/dailies/note') {
+      const { shotId, author, role, timecode, comment } = await readJsonBody(req);
+      const ep = getActiveEpisode();
+      const shot = ep.shots.find((s) => s.id === shotId);
+      if (shot) {
+        pushUndo();
+        if (!shot.dailiesNotes) shot.dailiesNotes = [];
+        shot.dailiesNotes.unshift({
+          id: `dn_${Date.now().toString(36)}`,
+          author: author || '导演审片',
+          role: role || 'director',
+          timecode: timecode || '00:01.2',
+          comment: comment || '局部节奏需返修',
+          resolved: false,
+          createdAt: new Date().toISOString(),
+        });
+        shot.qcStatus = 'needs_fix';
+        flushWorkspace();
+        broadcastState('dailies_note_added');
+      }
+      sendJson(res, 200, state);
+      return;
+    }
+
+    // Auteur 4.0 ReviewStudio: Frame Annotations, One-Click Digest & Diff Accept/Revert
+    if (req.method === 'POST' && pathname === '/api/review/annotations') {
+      const body = await readJsonBody(req);
+      const cmdRes = await executeCommand('review_add_annotation', body || {}, buildCommandContext('human'));
+      sendJson(res, 200, { ...cmdRes, state });
+      return;
+    }
+
+    const reviewAnnDelMatch = pathname.match(/^\/api\/review\/annotations\/([^/]+)$/);
+    if (reviewAnnDelMatch && req.method === 'DELETE') {
+      const annId = decodeURIComponent(reviewAnnDelMatch[1]);
+      const ep = getActiveEpisode();
+      pushUndo();
+      if (ep) {
+        ep.reviewAnnotations = (ep.reviewAnnotations || []).filter((a) => a.id !== annId);
+        for (const s of ep.shots || []) {
+          if (Array.isArray(s.dailiesNotes)) {
+            s.dailiesNotes = s.dailiesNotes.filter((n) => n.id !== annId);
+          }
+        }
+      }
+      bumpRevision();
+      flushWorkspace();
+      broadcastState('review_annotation_deleted', { actor: 'human', revision: state.revision });
+      sendJson(res, 200, { ok: true, state });
+      return;
+    }
+
+    if (req.method === 'POST' && pathname === '/api/review/digest') {
+      const body = await readJsonBody(req);
+      const cmdRes = await executeCommand('review_digest_annotations', body || {}, buildCommandContext('human'));
+      sendJson(res, 200, { ...cmdRes, state });
+      return;
+    }
+
+    const reviewDiffResolveMatch = pathname.match(/^\/api\/review\/diffs\/([^/]+)\/resolve$/);
+    if (reviewDiffResolveMatch && req.method === 'POST') {
+      const diffId = decodeURIComponent(reviewDiffResolveMatch[1]);
+      const body = await readJsonBody(req);
+      const action = body?.action;
+      if (action !== 'accept' && action !== 'revert') {
+        sendJson(res, 400, { ok: false, error: "action must be 'accept' or 'revert'" });
+        return;
+      }
+      const ep = getActiveEpisode();
+      const diff = (ep?.reviewDiffs || []).find((d) => d.id === diffId);
+      if (!diff) {
+        sendJson(res, 404, { ok: false, error: `Review diff not found: ${diffId}` });
+        return;
+      }
+
+      pushUndo();
+      const nowIso = new Date().toISOString();
+      const linkedAnn = diff.annotationId
+        ? (ep.reviewAnnotations || []).find((a) => a.id === diff.annotationId)
+        : null;
+
+      if (action === 'accept') {
+        diff.status = 'accepted';
+        diff.resolvedAt = nowIso;
+        if (linkedAnn) {
+          linkedAnn.status = 'accepted';
+          linkedAnn.resolvedAt = nowIso;
+        }
+      } else {
+        const snap = diff.beforeSnapshot || {};
+        const restoreVisualPrompt = diff.beforePrompt !== undefined ? diff.beforePrompt : snap.visualPrompt;
+        const restoreVideoPrompt = snap.videoPrompt !== undefined ? snap.videoPrompt : diff.beforePrompt;
+        const restorePreviewUrl = diff.beforePreviewUrl !== undefined ? diff.beforePreviewUrl : snap.previewUrl;
+        const restoreFraming = diff.beforeFraming !== undefined ? diff.beforeFraming : snap.framing;
+        const restoreCameraMove = diff.beforeCameraMove !== undefined ? diff.beforeCameraMove : snap.cameraMove;
+        const restoreDurationSec = diff.beforeDurationSec !== undefined ? diff.beforeDurationSec : snap.durationSec;
+
+        const shot = (diff.shotId || diff.shotCode)
+          ? (ep.shots || []).find((s) => (diff.shotId && s.id === diff.shotId) || (diff.shotCode && s.code === diff.shotCode))
+          : null;
+        if (shot) {
+          if (restoreVisualPrompt !== undefined) shot.visualPrompt = restoreVisualPrompt;
+          if (restoreVideoPrompt !== undefined) shot.videoPrompt = restoreVideoPrompt;
+          if (restorePreviewUrl !== undefined) shot.previewUrl = restorePreviewUrl;
+          if (restoreFraming !== undefined) shot.framing = restoreFraming;
+          if (restoreCameraMove !== undefined) shot.cameraMove = restoreCameraMove;
+          if (restoreDurationSec !== undefined && Number.isFinite(Number(restoreDurationSec))) {
+            shot.durationSec = Number(restoreDurationSec);
+          }
+          if (snap.notes !== undefined) shot.notes = snap.notes;
+          shot.updatedAt = nowIso;
+        }
+
+        const linkedNode =
+          (diff.nodeId ? (ep.canvasNodes || []).find((n) => n.id === diff.nodeId) : null) ||
+          (shot ? (ep.canvasNodes || []).find((n) => n.refId === shot.id) : null);
+        if (linkedNode) {
+          if (!linkedNode.data) linkedNode.data = {};
+          if (restoreVisualPrompt !== undefined) linkedNode.data.prompt = restoreVisualPrompt;
+          if (restorePreviewUrl !== undefined) linkedNode.data.previewUrl = restorePreviewUrl;
+          if (restoreDurationSec !== undefined && Number.isFinite(Number(restoreDurationSec))) {
+            linkedNode.data.durationSec = Number(restoreDurationSec);
+          }
+          linkedNode.subtitle = `${linkedNode.data.durationSec ?? shot?.durationSec ?? 3.5}s · ${restoreCameraMove || linkedNode.data.mode || '已回退'}`;
+        }
+
+        diff.status = 'reverted';
+        diff.resolvedAt = nowIso;
+        if (linkedAnn) {
+          linkedAnn.status = 'reverted';
+          linkedAnn.resolvedAt = nowIso;
+        }
+      }
+
+      bumpRevision();
+      flushWorkspace();
+      broadcastState('review_diff_resolved', { actor: 'human', revision: state.revision });
+      sendJson(res, 200, { ok: true, diff, state });
+      return;
+    }
+
+    // Multi-project Hub endpoints
+    if (req.method === 'GET' && pathname === '/api/projects') {
+      sendJson(res, 200, {
+        activeProjectId,
+        projects: listAllProjects(),
+        templates: PROJECT_TEMPLATES,
+        marketplaceSkills: SKILL_MARKETPLACE,
+      });
+      return;
+    }
+
+    if (req.method === 'POST' && pathname === '/api/projects') {
+      const body = await readJsonBody(req);
+      const createdRes = createProjectInternal(body);
+      broadcastState('project_created', { actor: 'human', revision: state.revision });
+      sendJson(res, 200, createdRes);
+      return;
+    }
+
+    if (req.method === 'POST' && pathname === '/api/projects/link') {
+      try {
+        const body = await readJsonBody(req);
+        const linked = storage.linkExternalFolder({
+          folderPath: body?.folderPath,
+          title: body?.title,
+          workspaceLens: body?.workspaceLens,
+          createBlankWorkspaceFn: createBlankWorkspace,
+        });
+        activeProjectId = linked.projectId;
+        activeWorkspaceDir = linked.rootDir;
+        state = normalizeState(linked.state, linked.rootDir);
+        if (state.project) {
+          state.project.id = linked.projectId;
+          state.project.workspaceDir = linked.rootDir;
+        }
+        applyHistoryCountsToState(state, linked.projectId);
+        broadcastState('project_linked', {
+          actor: 'human',
+          toolName: 'project_link_external',
+          summary: `链接本地文件夹「${state.project?.title || linked.projectId}」(${linked.rootDir})`,
+          revision: state.revision,
+        });
+        sendJson(res, 200, {
+          ok: true,
+          projectId: linked.projectId,
+          activeProjectId,
+          isLinked: true,
+          rootDir: linked.rootDir,
+          initialized: linked.initialized,
+          state,
+          projects: listAllProjects(),
+        });
+      } catch (err) {
+        sendJson(res, 400, { ok: false, error: err?.message || String(err) });
+      }
+      return;
+    }
+
+    // Local Media Pool Zero-Copy Streaming, Thumbnails & GB-Scale Binary Upload
+    const mpStreamMatch = pathname.match(/^\/api\/media-pool\/stream\/([^/]+)$/);
+    if (req.method === 'GET' && mpStreamMatch) {
+      mediaPool.streamMediaPoolItem(req, res, decodeURIComponent(mpStreamMatch[1]));
+      return;
+    }
+
+    const mpThumbMatch = pathname.match(/^\/api\/media-pool\/thumb\/(.+)$/);
+    if (req.method === 'GET' && mpThumbMatch) {
+      mediaPool.serveThumbnail(req, res, activeWorkspaceDir, decodeURIComponent(mpThumbMatch[1]));
+      return;
+    }
+
+    if (req.method === 'POST' && pathname === '/api/media/upload-stream') {
+      try {
+        const rawHeaderName = req.headers['x-file-name'] || urlObj.searchParams.get('fileName') || 'upload.bin';
+        let decodedName = String(rawHeaderName);
+        try {
+          decodedName = decodeURIComponent(decodedName);
+        } catch {
+          // keep raw name
+        }
+        const subDir = String(urlObj.searchParams.get('subDir') || 'media');
+        const uploaded = await mediaPool.handleBinaryStreamUpload(req, {
+          projectId: activeProjectId,
+          projectRootDir: activeWorkspaceDir,
+          fileName: decodedName,
+          subDir,
+        });
+        sendJson(res, 200, {
+          ok: true,
+          ...uploaded,
+          item: formatMediaPoolItemDto(uploaded.item),
+        });
+      } catch (err) {
+        sendJson(res, 400, { ok: false, error: err?.message || String(err) });
+      }
+      return;
+    }
+
+    if (req.method === 'GET' && pathname === '/api/media-pool') {
+      const folderId = urlObj.searchParams.get('folderId') || undefined;
+      const kind = urlObj.searchParams.get('kind') || undefined;
+      const q = urlObj.searchParams.get('q') || undefined;
+      const folders = storage.listMediaPoolFolders(activeProjectId).map(formatMediaPoolFolderDto);
+      const items = storage
+        .listMediaPoolItems(activeProjectId, { folderId, kind, q, limit: 2000 })
+        .map(formatMediaPoolItemDto);
+      sendJson(res, 200, { ok: true, folders, items });
+      return;
+    }
+
+    if (req.method === 'POST' && pathname === '/api/media-pool/folders/mount') {
+      try {
+        const body = await readJsonBody(req);
+        const mounted = await mediaPool.mountFolder({
+          projectId: activeProjectId,
+          projectRootDir: activeWorkspaceDir,
+          folderPath: body?.folderPath,
+          label: body?.label,
+        });
+        sendJson(res, 200, {
+          ok: true,
+          folder: formatMediaPoolFolderDto(mounted.folder),
+          items: (mounted.items || []).map(formatMediaPoolItemDto),
+          stats: mounted.stats,
+        });
+      } catch (err) {
+        sendJson(res, 400, { ok: false, error: err?.message || String(err) });
+      }
+      return;
+    }
+
+    if (req.method === 'POST' && pathname === '/api/media-pool/check-online') {
+      const statusRes = mediaPool.checkOnlineStatus(activeProjectId);
+      const folders = storage.listMediaPoolFolders(activeProjectId).map(formatMediaPoolFolderDto);
+      const items = storage.listMediaPoolItems(activeProjectId, { limit: 2000 }).map(formatMediaPoolItemDto);
+      sendJson(res, 200, { ok: true, ...statusRes, folders, items });
+      return;
+    }
+
+    const mpFolderMatch = pathname.match(/^\/api\/media-pool\/folders\/([^/]+)$/);
+    if (req.method === 'DELETE' && mpFolderMatch) {
+      const folderId = decodeURIComponent(mpFolderMatch[1]);
+      const result = mediaPool.unmountFolder(folderId);
+      sendJson(res, 200, result);
+      return;
+    }
+
+    const mpRescanMatch = pathname.match(/^\/api\/media-pool\/folders\/([^/]+)\/rescan$/);
+    if (req.method === 'POST' && mpRescanMatch) {
+      try {
+        const folderId = decodeURIComponent(mpRescanMatch[1]);
+        const scanned = await mediaPool.scanFolder({
+          projectId: activeProjectId,
+          projectRootDir: activeWorkspaceDir,
+          folderId,
+        });
+        sendJson(res, 200, {
+          ok: true,
+          folder: formatMediaPoolFolderDto(scanned.folder),
+          items: (scanned.items || []).map(formatMediaPoolItemDto),
+          stats: scanned.stats,
+        });
+      } catch (err) {
+        sendJson(res, 400, { ok: false, error: err?.message || String(err) });
+      }
+      return;
+    }
+
+    const mpRelinkMatch = pathname.match(/^\/api\/media-pool\/folders\/([^/]+)\/relink$/);
+    if (req.method === 'POST' && mpRelinkMatch) {
+      try {
+        const folderId = decodeURIComponent(mpRelinkMatch[1]);
+        const body = await readJsonBody(req);
+        const relinked = await mediaPool.relinkFolder({
+          projectId: activeProjectId,
+          projectRootDir: activeWorkspaceDir,
+          folderId,
+          newFolderPath: body?.newFolderPath,
+        });
+        sendJson(res, 200, {
+          ok: true,
+          ...relinked,
+          folder: formatMediaPoolFolderDto(relinked.folder),
+        });
+      } catch (err) {
+        sendJson(res, 400, { ok: false, error: err?.message || String(err) });
+      }
+      return;
+    }
+
+    if (req.method === 'POST' && pathname === '/api/media-pool/import-doc') {
+      try {
+        const body = await readJsonBody(req);
+        const item = storage.getMediaPoolItem(String(body?.itemId || ''));
+        if (!item) {
+          sendJson(res, 404, { ok: false, error: '未找到对应的本地媒体池文档条目' });
+          return;
+        }
+        const parsed = parseLocalDocumentFile(item.abs_path);
+        if (!parsed.ok) {
+          sendJson(res, 400, { ok: false, error: parsed.error || '文档解析失败' });
+          return;
+        }
+        const ep = getActiveEpisode();
+        pushUndo();
+        let summaryNote = `已解析并导入 ${item.name}`;
+
+        if (parsed.format === 'srt' || parsed.format === 'vtt' || parsed.format === 'ass') {
+          const cues = parsed.cues || [];
+          if (cues.length && ep) {
+            if (!Array.isArray(ep.audioClips)) ep.audioClips = [];
+            cues.slice(0, 60).forEach((c, idx) => {
+              const targetShot = (ep.shots || [])[idx];
+              if (targetShot && !targetShot.dialogue) {
+                targetShot.dialogue = c.text;
+              }
+            });
+            summaryNote = `已解析字幕 ${item.name}（共 ${cues.length} 条时间轴字幕）`;
+          }
+        } else if (parsed.format === 'xlsx' || parsed.format === 'csv' || parsed.format === 'tsv') {
+          const records = parsed.records || [];
+          if (records.length && ep) {
+            if (!Array.isArray(ep.shots)) ep.shots = [];
+            let added = 0;
+            for (const rec of records.slice(0, 80)) {
+              const vals = Object.values(rec).map((v) => String(v || '').trim()).filter(Boolean);
+              if (!vals.length) continue;
+              const shotIdx = ep.shots.length + 1;
+              const title = rec['镜头'] || rec['标题'] || rec['场次'] || rec.title || rec.scene || vals[0];
+              const prompt = rec['画面描述'] || rec['提示词'] || rec['内容'] || rec.prompt || rec.description || vals.slice(1).join(' · ') || title;
+              const dialogue = rec['台词'] || rec['对白'] || rec.dialogue || '';
+              const dur = Number(rec['时长'] || rec.duration || rec.durationSec || 4) || 4;
+              ep.shots.push({
+                id: `shot_imp_${Date.now().toString(36)}_${shotIdx}`,
+                code: `${ep.code}·${String(shotIdx).padStart(2, '0')}`,
+                scene: String(rec['场次'] || rec.scene || '表格导入场次').slice(0, 32),
+                title: String(title).slice(0, 40),
+                durationSec: Math.max(1, Math.min(30, dur)),
+                framing: String(rec['景别'] || rec.framing || '中景 Medium'),
+                cameraMove: String(rec['运镜'] || rec.camera || '固定 Fixed'),
+                visualPrompt: String(prompt),
+                dialogue: String(dialogue),
+                castIds: [],
+                ownership: 'user_edited',
+                previewUrl: '',
+                mediaType: 'image',
+                updatedAt: new Date().toISOString(),
+                notes: `导入自 ${item.name}`,
+                qcStatus: 'pending',
+              });
+              added++;
+            }
+            summaryNote = `已从表格 ${item.name} 批量导入 ${added} 条分镜镜头`;
+          }
+        } else {
+          // Script document (.docx / .fountain / .txt / .md)
+          const splits = parsed.episodeSplits || [];
+          if (splits.length > 1) {
+            for (let i = 0; i < splits.length; i++) {
+              const sp = splits[i];
+              const code = `EP${String(i + 1).padStart(2, '0')}`;
+              let targetEp = state.episodes.find((e) => e.code === code);
+              if (!targetEp) {
+                targetEp = {
+                  id: `ep_${String(i + 1).padStart(2, '0')}_${Date.now().toString(36)}`,
+                  code,
+                  title: sp.title || `第 ${i + 1} 集`,
+                  status: 'scripting',
+                  scriptMd: sp.text,
+                  breakdown: [],
+                  shots: [],
+                  canvasNodes: [],
+                  canvasEdges: [],
+                  audioClips: [],
+                  budgetUsd: 15,
+                  spentUsd: 0,
+                };
+                state.episodes.push(targetEp);
+              } else {
+                targetEp.scriptMd = sp.text;
+              }
+            }
+            state.project.targetEpisodes = Math.max(Number(state.project.targetEpisodes || 1), state.episodes.length);
+            summaryNote = `已解析 ${item.name} 并自动拆分为 ${splits.length} 集剧本入库`;
+          } else if (ep) {
+            ep.scriptMd = parsed.text || '';
+            summaryNote = `已解析 ${item.name}（${(parsed.text || '').length} 字）写入 ${ep.code} 剧本`;
+          }
+        }
+
+        flushWorkspace();
+        broadcastState('document_imported');
+        sendJson(res, 200, { ok: true, note: summaryNote, parsedSummary: parsed.summary, state });
+      } catch (err) {
+        sendJson(res, 400, { ok: false, error: err?.message || String(err) });
+      }
+      return;
+    }
+
+    // Storage Health, SQLite Index Rebuild & Cost/Audit Ledger APIs
+    if (req.method === 'GET' && pathname === '/api/storage/status') {
+      sendJson(res, 200, storage.getStorageStatus());
+      return;
+    }
+
+    if (req.method === 'POST' && pathname === '/api/storage/rebuild-index') {
+      const rebuilt = storage.rebuildIndexFromDisk(WORKSPACES_BASE);
+      storage.recordAudit({
+        projectId: activeProjectId,
+        actor: 'human',
+        toolName: 'storage_rebuild_index',
+        summary: `重建 SQLite WAL 索引（已索引 ${rebuilt.indexedCount} 个项目，含 ${rebuilt.linkedCount} 个外链目录）`,
+        status: 'ok',
+        revision: Number(state?.revision || 0),
+      });
+      sendJson(res, 200, {
+        ok: true,
+        rebuilt,
+        status: storage.getStorageStatus(),
+        projects: listAllProjects(),
+      });
+      return;
+    }
+
+    if (req.method === 'GET' && pathname === '/api/ledger/summary') {
+      const filterProjectId = urlObj.searchParams.get('projectId') || null;
+      sendJson(res, 200, storage.getCostSummary(filterProjectId));
+      return;
+    }
+
+    const openProjMatch = pathname.match(/^\/api\/projects\/([^/]+)\/open$/);
+    if (openProjMatch && req.method === 'POST') {
+      const next = switchActiveProject(decodeURIComponent(openProjMatch[1]));
+      sendJson(res, 200, { activeProjectId, state: next, projects: listAllProjects() });
+      return;
+    }
+
+    const delProjMatch = pathname.match(/^\/api\/projects\/([^/]+)$/);
+    if (delProjMatch && req.method === 'DELETE') {
+      const targetId = decodeURIComponent(delProjMatch[1]).replace(/[^a-zA-Z0-9._-]/g, '');
+      const all = listAllProjects();
+      if (all.length <= 1) {
+        sendJson(res, 400, { error: '至少保留一个本地项目' });
+        return;
+      }
+      const targetProj = all.find((p) => p.id === targetId);
+      if (!targetProj) {
+        sendJson(res, 404, { error: `项目不存在: ${targetId}` });
+        return;
+      }
+      const unlinkOnlyParam = urlObj.searchParams.get('unlinkOnly');
+      const unlinkOnly = unlinkOnlyParam === 'true' || unlinkOnlyParam === '1';
+      // Linked external folders default to unlinkOnly (never delete user's original external files)
+      const deleteFiles = !unlinkOnly && !targetProj.isLinked;
+      const removed = storage.removeProjectRecord(targetId, { deleteFiles });
+      storage.recordAudit({
+        projectId: targetId,
+        actor: 'human',
+        toolName: deleteFiles ? 'project_delete' : 'project_unlink',
+        summary: deleteFiles
+          ? `删除内置项目「${targetProj.title || targetId}」`
+          : `取消链接本地目录「${targetProj.title || targetId}」（磁盘原文件保留完好）`,
+        status: 'ok',
+        revision: Number(state?.revision || 0),
+      });
+      if (activeProjectId === targetId) {
+        const remaining = listAllProjects();
+        if (remaining.length > 0) {
+          switchActiveProject(remaining[0].id);
+        }
+      }
+      sendJson(res, 200, {
+        ok: true,
+        activeProjectId,
+        state,
+        projects: listAllProjects(),
+        unlinkedOnly: !deleteFiles,
+        filesDeleted: removed.filesDeleted,
+      });
+      return;
+    }
+
+    if (req.method === 'GET' && pathname === '/api/workspace') {
+      sendJson(res, 200, state);
+      return;
+    }
+
+    if (req.method === 'POST' && pathname === '/api/workspace/mode') {
+      const { mode } = await readJsonBody(req);
+      if (['auto', 'copilot', 'manual'].includes(mode)) {
+        state.project.mode = mode;
+        bumpRevision();
+        flushWorkspace();
+        broadcastState('mode_changed', { actor: 'human', revision: state.revision });
+      }
+      sendJson(res, 200, state);
+      return;
+    }
+
+    if (req.method === 'POST' && pathname === '/api/agent/connector') {
+      const { connector } = await readJsonBody(req);
+      if (connector) {
+        state.project.activeAgentConnector = connector;
+        flushWorkspace();
+        broadcastState('connector_changed');
+      }
+      sendJson(res, 200, state);
+      return;
+    }
+
+    if (req.method === 'POST' && pathname === '/api/workspace/project') {
+      const patch = await readJsonBody(req);
+      pushUndo();
+      if (patch && typeof patch === 'object') {
+        if (patch.workspaceLens) {
+          patch.workspaceLens = normalizeWorkspaceLens(patch.workspaceLens, state.project.workspaceLens || 'free_canvas');
+        }
+        Object.assign(state.project, patch);
+      }
+      flushWorkspace();
+      broadcastState('project_updated');
+      sendJson(res, 200, state);
+      return;
+    }
+
+    if (req.method === 'POST' && pathname === '/api/workspace/reset') {
+      pushUndo();
+      state = createSeedWorkspace(activeWorkspaceDir, { id: activeProjectId });
+      flushWorkspace();
+      broadcastState('workspace_reset');
+      sendJson(res, 200, state);
+      return;
+    }
+
+    if (req.method === 'POST' && pathname === '/api/workspace/undo') {
+      performUndo();
+      sendJson(res, 200, state);
+      return;
+    }
+
+    if (req.method === 'POST' && pathname === '/api/workspace/redo') {
+      performRedo();
+      sendJson(res, 200, state);
+      return;
+    }
+
+    // Unified Control Plane Command & Co-pilot Human Approval Resolution
+    if (req.method === 'POST' && pathname === '/api/command') {
+      const body = await readJsonBody(req);
+      const { tool, args, actor, expectedRevision } = body || {};
+      const headerActor = String(req.headers['x-auteur-actor'] || '').toLowerCase();
+      const resolvedActor = ['human', 'agent', 'mcp', 'cli'].includes(actor)
+        ? actor
+        : headerActor === 'cli'
+          ? 'cli'
+          : headerActor === 'mcp'
+            ? 'mcp'
+            : 'human';
+      const result = await executeCommand(tool, args || {}, {
+        ...buildCommandContext(resolvedActor),
+        expectedRevision,
+      });
+      syncApprovalFromCommandResult(result, resolvedActor);
+      sendJson(res, 200, result);
+      return;
+    }
+
+    const typedCmdMatch = pathname.match(/^\/api\/commands\/([^/]+)$/);
+    if (typedCmdMatch && req.method === 'POST') {
+      const toolName = decodeURIComponent(typedCmdMatch[1]);
+      const body = await readJsonBody(req);
+      const headerActor = String(req.headers['x-auteur-actor'] || '').toLowerCase();
+      const resolvedActor = ['human', 'agent', 'mcp', 'cli'].includes(headerActor) ? headerActor : 'human';
+      const result = await executeCommand(toolName, body || {}, {
+        ...buildCommandContext(resolvedActor),
+        expectedRevision: body?.expectedRevision,
+      });
+      syncApprovalFromCommandResult(result, resolvedActor);
+      sendJson(res, 200, result);
+      return;
+    }
+
+    const approvalResolveMatch = pathname.match(/^\/api\/approvals\/([^/]+)\/resolve$/);
+    if (approvalResolveMatch && req.method === 'POST') {
+      const approvalId = decodeURIComponent(approvalResolveMatch[1]);
+      const { approve, note } = await readJsonBody(req);
+      const result = await executeCommand(
+        'approval_resolve',
+        { approvalId, approve: Boolean(approve), note },
+        buildCommandContext('human')
+      );
+      syncApprovalFromCommandResult(result, 'human');
+      sendJson(res, 200, { result, state });
+      return;
+    }
+
+    // BYOK Multimodal Media Provider Gateway (image / video / audio / comfyui)
+    if (req.method === 'GET' && (pathname === '/api/providers/media' || pathname === '/api/media-providers')) {
+      const cfg = loadMediaProviderConfig(WORKSPACES_BASE);
+      sendJson(res, 200, sanitizeMediaProviderConfig(cfg));
+      return;
+    }
+
+    if (req.method === 'POST' && (pathname === '/api/providers/media' || pathname === '/api/media-providers')) {
+      const patch = await readJsonBody(req);
+      const saved = saveMediaProviderConfig(WORKSPACES_BASE, patch || {});
+      sendJson(res, 200, sanitizeMediaProviderConfig(saved));
+      return;
+    }
+
+    if (req.method === 'POST' && (pathname === '/api/providers/media/test' || pathname === '/api/media-providers/test')) {
+      const body = await readJsonBody(req);
+      const channel = body?.channel;
+      const config = body?.config !== undefined ? body.config : body;
+      const result = await testMediaProvider({
+        channel,
+        config,
+        workspacesBase: WORKSPACES_BASE,
+      });
+      sendJson(res, 200, result);
+      return;
+    }
+
+    // BYOA Real Agent LLM Configuration & Connection Test
+    if (req.method === 'GET' && pathname === '/api/agent/config') {
+      const cfg = loadAgentConfig(WORKSPACES_BASE);
+      sendJson(res, 200, sanitizeAgentConfig(cfg));
+      return;
+    }
+
+    if (req.method === 'POST' && pathname === '/api/agent/config') {
+      const patch = await readJsonBody(req);
+      const saved = saveAgentConfig(WORKSPACES_BASE, patch || {});
+      sendJson(res, 200, sanitizeAgentConfig(saved));
+      return;
+    }
+
+    if (req.method === 'POST' && pathname === '/api/agent/config/test') {
+      const body = await readJsonBody(req);
+      const saved = loadAgentConfig(WORKSPACES_BASE);
+      const merged = {
+        ...saved,
+        ...(body || {}),
+        apiKey: body?.apiKey ? body.apiKey : saved.apiKey,
+      };
+      const result = await testAgentConnection(merged);
+      sendJson(res, 200, result);
+      return;
+    }
+
+    // Stage 0 Development Bible
+    if (req.method === 'PATCH' && pathname === '/api/bible') {
+      const patch = await readJsonBody(req);
+      pushUndo();
+      state.bible = { ...(state.bible || {}), ...patch };
+      if (patch.visualBible) state.project.styleBible = patch.visualBible;
+      flushWorkspace();
+      broadcastState('bible_updated');
+      sendJson(res, 200, state);
+      return;
+    }
+
+    // Stage 1 Breakdown extraction
+    if (req.method === 'POST' && pathname === '/api/breakdown/extract') {
+      const ep = getActiveEpisode();
+      pushUndo();
+      extractBreakdownFromScript(ep);
+      flushWorkspace();
+      broadcastState('breakdown_extracted');
+      sendJson(res, 200, state);
+      return;
+    }
+
+    // Episodes
+    if (req.method === 'POST' && pathname === '/api/episodes') {
+      const { title, logline } = await readJsonBody(req);
+      pushUndo();
+      const newEp = createEpisodeSkeleton(state.episodes.length + 1, title, logline);
+      state.episodes.push(newEp);
+      state.project.activeEpisodeId = newEp.id;
+      flushWorkspace();
+      broadcastState('episode_created');
+      sendJson(res, 200, state);
+      return;
+    }
+
+    if (req.method === 'POST' && pathname === '/api/episodes/active') {
+      const { episodeId } = await readJsonBody(req);
+      const found = state.episodes.find((e) => e.id === episodeId);
+      if (found) {
+        state.project.activeEpisodeId = episodeId;
+        hydrateEpisodeIfEmpty(found, state.providers.defaultVideoModel, {
+          isDemoTemplate: Boolean(state.project?.isDemoTemplate),
+        });
+        flushWorkspace();
+        broadcastState('episode_switched');
+      }
+      sendJson(res, 200, state);
+      return;
+    }
+
+    if (req.method === 'PATCH' && pathname === '/api/episodes/meta') {
+      const patch = await readJsonBody(req);
+      const ep = getActiveEpisode();
+      if (ep) {
+        Object.assign(ep, patch);
+        flushWorkspace();
+        broadcastState('episode_meta_updated');
+      }
+      sendJson(res, 200, state);
+      return;
+    }
+
+    // Canvas Graph
+    if (req.method === 'POST' && pathname === '/api/canvas') {
+      const { canvasNodes, canvasEdges } = await readJsonBody(req);
+      const ep = getActiveEpisode();
+      pushUndo();
+      if (Array.isArray(canvasNodes)) {
+        const existingLocked = new Map(
+          (ep.canvasNodes || [])
+            .filter((n) => n.ownership === 'locked')
+            .map((n) => [n.id, n])
+        );
+        const mergedNodes = canvasNodes.map((incoming) => {
+          const lockedOrig = existingLocked.get(incoming.id);
+          if (!lockedOrig) return incoming;
+          // Preserve locked node's immutable content & ownership against bulk overwrites
+          existingLocked.delete(incoming.id);
+          return lockedOrig;
+        });
+        // Re-preserve any locked nodes that bulk payload attempted to drop
+        for (const preserved of existingLocked.values()) {
+          mergedNodes.push(preserved);
+        }
+        ep.canvasNodes = mergedNodes;
+      }
+      if (Array.isArray(canvasEdges)) {
+        ep.canvasEdges = canvasEdges;
+      }
+      bumpRevision();
+      flushWorkspace();
+      broadcastState('canvas_updated', { actor: 'human', revision: state.revision });
+      sendJson(res, 200, state);
+      return;
+    }
+
+    if (req.method === 'POST' && pathname === '/api/canvas/run-all') {
+      const body = await readJsonBody(req);
+      const cmdRes = await executeCommand(
+        'canvas_run_node',
+        { runAll: true, idempotencyKey: body?.idempotencyKey },
+        buildCommandContext('human')
+      );
+      sendJson(res, 200, {
+        ...cmdRes,
+        count: cmdRes.succeededCount || 0,
+        state,
+      });
+      return;
+    }
+
+    if (req.method === 'POST' && pathname === '/api/canvas/nodes') {
+      const body = await readJsonBody(req);
+      const ep = getActiveEpisode();
+      pushUndo();
+      if (!ep.canvasNodes) ep.canvasNodes = [];
+      const node = {
+        id: `node_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 5)}`,
+        type: body.type || 'image',
+        title: body.title || '图片节点',
+        subtitle: body.subtitle || '点击即可编辑提示词与参数',
+        x: Number(body.x ?? 420 + Math.round(Math.random() * 120)),
+        y: Number(body.y ?? 180 + Math.round(Math.random() * 120)),
+        refId: body.refId || null,
+        ownership: body.ownership || 'user_edited',
+        status: body.status || 'idle',
+        data: body.data || {
+          prompt: '',
+          model: isTextLikeNodeType(body.type)
+            ? ''
+            : body.type === 'video'
+              ? state.providers.defaultVideoModel
+              : state.providers.defaultImageModel,
+          mode:
+            body.type === 'text'
+              ? 'llm_polish'
+              : body.type === 'script'
+                ? 'script_breakdown'
+                : body.type === 'director'
+                  ? 'director_plan'
+                  : body.type === 'video'
+                    ? 'image-to-video'
+                    : body.type === 'audio'
+                      ? 'voiceover'
+                      : 'text-to-image',
+          aspectRatio: state.project.aspectRatio,
+          durationSec: 4,
+          takeHistory: [],
+          activeTakeIndex: 0,
+        },
+      };
+      ep.canvasNodes.push(node);
+      if (body.connectFrom) {
+        if (!ep.canvasEdges) ep.canvasEdges = [];
+        ep.canvasEdges.push({
+          id: `e_${Date.now().toString(36)}`,
+          from: body.connectFrom,
+          to: node.id,
+          sourceHandle: 'out',
+          targetHandle: 'in',
+          kind: node.type === 'audio' ? 'audio' : 'sequence',
+          label: body.edgeLabel || undefined,
+        });
+      } else if (body.connectTo) {
+        if (!ep.canvasEdges) ep.canvasEdges = [];
+        ep.canvasEdges.push({
+          id: `e_${Date.now().toString(36)}`,
+          from: node.id,
+          to: body.connectTo,
+          sourceHandle: 'out',
+          targetHandle: 'in',
+          kind: node.type === 'audio' ? 'audio' : 'sequence',
+          label: body.edgeLabel || undefined,
+        });
+      }
+      bumpRevision();
+      flushWorkspace();
+      broadcastState('canvas_node_added', { actor: 'human', touchedNodeIds: [node.id], revision: state.revision });
+      sendJson(res, 200, { node, state });
+      return;
+    }
+
+    const nodeMediaMatch = pathname.match(/^\/api\/canvas\/nodes\/([^/]+)\/media$/);
+    if (nodeMediaMatch && req.method === 'POST') {
+      const nodeId = nodeMediaMatch[1];
+      const { fileName, dataBase64 } = await readJsonBody(req);
+      const ep = getActiveEpisode();
+      const node = (ep.canvasNodes || []).find((n) => n.id === nodeId);
+      if (!node) {
+        sendJson(res, 404, { error: 'Node not found' });
+        return;
+      }
+      pushUndo();
+      const cleanName = `node_${nodeId}_${Date.now().toString(36)}_${String(fileName || 'upload.png').replace(/[^a-zA-Z0-9._-]/g, '_')}`;
+      const buf = Buffer.from(String(dataBase64 || '').replace(/^data:[^;]+;base64,/, ''), 'base64');
+      fs.writeFileSync(path.join(activeWorkspaceDir, 'media', cleanName), buf);
+      const url = `/media/${cleanName}`;
+      if (!node.data) node.data = {};
+      if (!node.data.takeHistory) node.data.takeHistory = [];
+      node.data.previewUrl = url;
+      node.data.takeHistory.push({
+        id: `up_${Date.now().toString(36)}`,
+        label: `导入 · ${fileName}`,
+        previewUrl: url,
+        model: 'Local Upload',
+        costUsd: 0,
+        createdAt: new Date().toISOString(),
+      });
+      node.data.activeTakeIndex = node.data.takeHistory.length - 1;
+      node.ownership = 'external_import';
+      node.status = 'done';
+      bumpRevision();
+      flushWorkspace();
+      broadcastState('canvas_node_media_uploaded', { actor: 'human', touchedNodeIds: [node.id], revision: state.revision });
+      sendJson(res, 200, state);
+      return;
+    }
+
+    if (req.method === 'POST' && pathname === '/api/canvas/auto-layout') {
+      const ep = getActiveEpisode();
+      pushUndo();
+      autoLayoutEpisodeCanvas(ep);
+      bumpRevision();
+      flushWorkspace();
+      broadcastState('canvas_auto_layout', { actor: 'human', revision: state.revision });
+      sendJson(res, 200, state);
+      return;
+    }
+
+    // Audio
+    if (req.method === 'POST' && pathname === '/api/audio/upload') {
+      const { track, fileName, dataBase64, title, startSec, durationSec, volume, shotId } = await readJsonBody(req);
+      const ep = getActiveEpisode();
+      if (!dataBase64) {
+        sendJson(res, 400, { error: 'dataBase64 is required' });
+        return;
+      }
+      pushUndo();
+      const rawName = String(fileName || 'audio.mp3').replace(/[^a-zA-Z0-9._-]/g, '_');
+      const cleanName = `audio_${Date.now().toString(36)}_${rawName}`;
+      const fullPath = path.join(activeWorkspaceDir, 'media', cleanName);
+      const buf = Buffer.from(String(dataBase64).replace(/^data:[^;]+;base64,/, ''), 'base64');
+      fs.writeFileSync(fullPath, buf);
+      const probedDur = probeAudioDurationSec(fullPath);
+      const resolvedTrack = ['dialogue', 'sfx', 'bgm'].includes(track) ? track : 'bgm';
+      const fileUrl = `/media/${cleanName}`;
+      if (!ep.audioClips) ep.audioClips = [];
+      const clip = {
+        id: `aud_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 5)}`,
+        track: resolvedTrack,
+        title: String(title || path.parse(rawName).name || '本地音频'),
+        shotId: shotId || null,
+        startSec: Number(startSec ?? 0),
+        durationSec: Number(durationSec || probedDur || 5),
+        volume: Number(volume ?? (resolvedTrack === 'bgm' ? 0.38 : 0.92)),
+        muted: false,
+        voiceOrSource: `Local Upload · ${fileName || rawName}`,
+        text: '',
+        fileUrl,
+      };
+      ep.audioClips.push(clip);
+      bumpRevision();
+      flushWorkspace();
+      broadcastState('audio_uploaded', { actor: 'human', revision: state.revision });
+      sendJson(res, 200, state);
+      return;
+    }
+
+    if (req.method === 'POST' && pathname === '/api/audio') {
+      const body = await readJsonBody(req);
+      const ep = getActiveEpisode();
+      pushUndo();
+      if (!ep.audioClips) ep.audioClips = [];
+      ep.audioClips.push({
+        id: `aud_${Date.now().toString(36)}`,
+        track: body.track || 'sfx',
+        title: body.title || '新增声效片段',
+        shotId: body.shotId || null,
+        startSec: Number(body.startSec ?? 0),
+        durationSec: Number(body.durationSec ?? 3.5),
+        volume: Number(body.volume ?? 0.75),
+        muted: false,
+        voiceOrSource: body.voiceOrSource || 'Custom Audio',
+        text: body.text || '',
+        ...(body.fileUrl ? { fileUrl: String(body.fileUrl) } : {}),
+      });
+      bumpRevision();
+      flushWorkspace();
+      broadcastState('audio_added', { actor: 'human', revision: state.revision });
+      sendJson(res, 200, state);
+      return;
+    }
+
+    const audioMatch = pathname.match(/^\/api\/audio\/([^/]+)$/);
+    if (audioMatch && req.method === 'PATCH') {
+      const body = await readJsonBody(req);
+      const ep = getActiveEpisode();
+      const clip = (ep.audioClips || []).find((a) => a.id === audioMatch[1]);
+      if (clip) {
+        Object.assign(clip, body);
+        flushWorkspace();
+        broadcastState('audio_updated');
+      }
+      sendJson(res, 200, state);
+      return;
+    }
+
+    // Script-to-Screen Production Pipeline REST APIs
+    if (req.method === 'POST' && pathname === '/api/pipeline/upload-script') {
+      const body = await readJsonBody(req);
+      const fileName = String(body?.fileName || 'script.txt').trim() || 'script.txt';
+      const rawText = String(body?.rawText || '');
+      let buffer = null;
+      if (body?.dataBase64) {
+        const cleaned = String(body.dataBase64).replace(/^data:[^;]+;base64,/i, '').trim();
+        if (cleaned) buffer = Buffer.from(cleaned, 'base64');
+      }
+      if (!buffer && !rawText.trim()) {
+        sendJson(res, 200, {
+          ok: false,
+          error: '剧本内容为空或无法解析该文件格式（请上传 .docx / .txt / .md / .fountain）',
+          state,
+          projects: listAllProjects(),
+        });
+        return;
+      }
+      pushUndo();
+      const result = await ingestAndSplitScript({
+        fileName,
+        buffer,
+        rawText,
+        state,
+        splitEpisodes: body?.splitEpisodes !== false,
+        autoUnderstand: body?.autoUnderstand !== false,
+        agentConfig: loadAgentConfig(WORKSPACES_BASE),
+        workspaceDir: activeWorkspaceDir,
+      });
+      if (!result.ok) {
+        sendJson(res, 200, { ...result, state, projects: listAllProjects() });
+        return;
+      }
+      bumpRevision();
+      flushWorkspace();
+      broadcastState('pipeline_script_uploaded', { actor: 'human', revision: state.revision });
+      sendJson(res, 200, { ...result, state, projects: listAllProjects() });
+      return;
+    }
+
+    if (req.method === 'POST' && pathname === '/api/pipeline/extract-assets') {
+      const body = await readJsonBody(req);
+      const cmdRes = await executeCommand(
+        'script_extract_assets',
+        { scope: body?.scope === 'all' ? 'all' : 'episode' },
+        buildCommandContext('human')
+      );
+      sendJson(res, 200, { ...cmdRes, state });
+      return;
+    }
+
+    if (req.method === 'POST' && pathname === '/api/pipeline/generate-storyboard') {
+      const body = await readJsonBody(req);
+      const cmdRes = await executeCommand(
+        'script_generate_storyboard',
+        {
+          targetShotCount: Number(body?.targetShotCount) || 0,
+          syncToCanvas: body?.syncToCanvas !== false,
+        },
+        buildCommandContext('human')
+      );
+      sendJson(res, 200, { ...cmdRes, state });
+      return;
+    }
+
+    if (req.method === 'POST' && pathname === '/api/pipeline/batch-generate-video') {
+      const body = await readJsonBody(req);
+      const summary = buildMediaProviderSummary();
+      let providerReady = Boolean(summary?.video?.ready || summary?.image?.ready);
+      if (!providerReady) {
+        try {
+          const reg = loadModelRegistry(WORKSPACES_BASE);
+          providerReady = (reg?.models || []).some(
+            (m) => (m.category === 'video' || m.category === 'image') && isCustomModelActive(reg, m)
+          );
+        } catch {
+          providerReady = false;
+        }
+      }
+      if (!providerReady) {
+        sendJson(res, 200, {
+          ok: false,
+          needsProviderConfig: true,
+          error: '尚未配置生视频/生图模型网关，请点击右上角「⚙️ 设置 → AI 大脑与模型」配置 API Key 或 ComfyUI 后即可批量出片。',
+          state,
+        });
+        return;
+      }
+
+      const ep = getActiveEpisode();
+      if (!ep) {
+        sendJson(res, 200, { ok: false, error: '当前没有活跃分集', state });
+        return;
+      }
+      if (!Array.isArray(ep.canvasNodes)) ep.canvasNodes = [];
+
+      const shotIdFilter = Array.isArray(body?.shotIds) && body.shotIds.length > 0 ? new Set(body.shotIds.map(String)) : null;
+      const nodeIdFilter = Array.isArray(body?.nodeIds) && body.nodeIds.length > 0 ? new Set(body.nodeIds.map(String)) : null;
+
+      let skippedLockedCount = 0;
+      const targetNodeIds = [];
+      const seenNodeIds = new Set();
+
+      if (nodeIdFilter) {
+        for (const n of ep.canvasNodes) {
+          if (!nodeIdFilter.has(n.id)) continue;
+          if (n.ownership === 'locked') {
+            skippedLockedCount += 1;
+            continue;
+          }
+          if (!seenNodeIds.has(n.id)) {
+            seenNodeIds.add(n.id);
+            targetNodeIds.push(n.id);
+          }
+        }
+      } else if (Array.isArray(ep.shots) && ep.shots.length > 0) {
+        let createdLinkedNodes = false;
+        for (let i = 0; i < ep.shots.length; i += 1) {
+          const shot = ep.shots[i];
+          if (shotIdFilter && !shotIdFilter.has(shot.id) && !shotIdFilter.has(shot.code)) continue;
+          if (shot.ownership === 'locked') {
+            skippedLockedCount += 1;
+            continue;
+          }
+          let linkedNode = ep.canvasNodes.find(
+            (n) => n.refId === shot.id && (n.type === 'video' || n.type === 'shot' || n.type === 'image')
+          );
+          if (linkedNode && linkedNode.ownership === 'locked') {
+            skippedLockedCount += 1;
+            continue;
+          }
+          if (!linkedNode) {
+            if (!createdLinkedNodes) {
+              pushUndo();
+              createdLinkedNodes = true;
+            }
+            linkedNode = {
+              id: `node_${shot.id}`,
+              type: 'shot',
+              title: `${shot.code} ${shot.title}`,
+              subtitle: `${shot.durationSec || 3.5}s · ${shot.cameraMove || ''}`,
+              x: 420,
+              y: 60 + i * 240,
+              refId: shot.id,
+              ownership: 'agent_draft',
+              status: 'idle',
+              data: {
+                prompt: shot.visualPrompt || shot.videoPrompt || shot.title,
+                videoPrompt: shot.videoPrompt || shot.visualPrompt || '',
+                model: shot.model || state.providers?.defaultVideoModel || 'Seedance 2.6 Pro',
+                mode: 'image-to-video',
+                channel: summary?.video?.ready ? 'video' : 'image',
+                aspectRatio: state.project?.aspectRatio || '16:9',
+                durationSec: Number(shot.durationSec || 3.5),
+              },
+            };
+            ep.canvasNodes.push(linkedNode);
+          }
+          if (!seenNodeIds.has(linkedNode.id)) {
+            seenNodeIds.add(linkedNode.id);
+            targetNodeIds.push(linkedNode.id);
+          }
+        }
+        if (createdLinkedNodes) {
+          bumpRevision();
+          flushWorkspace();
+        }
+      } else {
+        for (const n of ep.canvasNodes) {
+          if (!['video', 'shot', 'image'].includes(n.type)) continue;
+          if (n.ownership === 'locked') {
+            skippedLockedCount += 1;
+            continue;
+          }
+          if (!seenNodeIds.has(n.id)) {
+            seenNodeIds.add(n.id);
+            targetNodeIds.push(n.id);
+          }
+        }
+      }
+
+      if (targetNodeIds.length === 0) {
+        sendJson(res, 200, {
+          ok: false,
+          skippedLockedCount,
+          error: skippedLockedCount > 0
+            ? `当前分集目标镜头均已锁定 (${skippedLockedCount} 个 locked)，无未锁定镜头可批量生成。`
+            : '当前分集尚未生成分镜或可运行画布节点，请先执行剧本拆镜。',
+          state,
+        });
+        return;
+      }
+
+      const batchKey = String(body?.idempotencyKey || `batch_${Date.now().toString(36)}`);
+      const outcomes = [];
+      let succeededCount = 0;
+      let failedCount = 0;
+      let needsProviderConfig = false;
+
+      for (const nodeId of targetNodeIds) {
+        const cmdRes = await executeCommand(
+          'canvas_run_node',
+          { nodeId, idempotencyKey: `${batchKey}_${nodeId}` },
+          buildCommandContext('human')
+        );
+        if (cmdRes?.ok) {
+          succeededCount += 1;
+        } else {
+          failedCount += 1;
+          if (cmdRes?.needsProviderConfig) needsProviderConfig = true;
+        }
+        outcomes.push({
+          nodeId,
+          ok: Boolean(cmdRes?.ok),
+          error: cmdRes?.error,
+          needsProviderConfig: Boolean(cmdRes?.needsProviderConfig),
+          outcomes: cmdRes?.outcomes,
+        });
+      }
+
+      sendJson(res, 200, {
+        ok: succeededCount > 0,
+        total: targetNodeIds.length,
+        succeededCount,
+        failedCount,
+        skippedLockedCount,
+        needsProviderConfig,
+        outcomes,
+        state,
+      });
+      return;
+    }
+
+    // Script
+    if (req.method === 'POST' && pathname === '/api/script') {
+      const { scriptMd, syncShots } = await readJsonBody(req);
+      const ep = getActiveEpisode();
+      pushUndo();
+      ep.scriptMd = scriptMd;
+      extractBreakdownFromScript(ep);
+      if (syncShots) {
+        const headings = scriptMd.split('\n').filter((l) => /^##\s+/.test(l)).map((l) => l.replace(/^##\s+/, '').trim());
+        if (headings.length > ep.shots.length) {
+          for (let i = ep.shots.length; i < headings.length; i++) {
+            const num = String(i + 1).padStart(2, '0');
+            const newId = `shot_${Date.now().toString(36)}_${i}`;
+            const shot = {
+              id: newId,
+              code: `S01·${num}`,
+              scene: headings[i],
+              title: `${headings[i].slice(0, 14)} 镜头`,
+              durationSec: 3.5,
+              transition: 'cut',
+              framing: '中景',
+              cameraMove: '平稳推进',
+              speaker: '',
+              dialogue: '',
+              visualPrompt: `${headings[i]}，延续《${state.project.title}》光影圣经。`,
+              videoPrompt: `Cinematic shot for ${headings[i]}, smooth camera move.`,
+              audioNote: '自然环境底噪',
+              model: state.providers.defaultVideoModel,
+              castIds: [],
+              ownership: 'agent_draft',
+              previewUrl: '/media/shot_01.svg',
+              mediaType: 'image',
+              updatedAt: new Date().toISOString(),
+              notes: '从剧本场次自动补建',
+              qcStatus: 'pending',
+              lipSync: false,
+            };
+            ep.shots.push(shot);
+            ep.canvasNodes.push({
+              id: `node_${newId}`,
+              type: 'shot',
+              title: `${shot.code} ${shot.title}`,
+              subtitle: `${shot.durationSec}s · ${shot.cameraMove}`,
+              x: 720,
+              y: 48 + ep.shots.length * 80,
+              refId: newId,
+              ownership: shot.ownership,
+              status: 'idle',
+            });
+          }
+        }
+      }
+      flushWorkspace();
+      broadcastState('script_saved');
+      sendJson(res, 200, state);
+      return;
+    }
+
+    // Shots
+    if (req.method === 'POST' && pathname === '/api/shots') {
+      const body = await readJsonBody(req);
+      const ep = getActiveEpisode();
+      pushUndo();
+      const num = String(ep.shots.length + 1).padStart(2, '0');
+      const shot = {
+        id: `shot_${Date.now().toString(36)}`,
+        code: body.code || `S01·${num}`,
+        scene: body.scene || '新场次 · 夜',
+        title: body.title || '新建自由镜头',
+        durationSec: Number(body.durationSec || 3.5),
+        transition: 'cut',
+        framing: body.framing || '中近景',
+        cameraMove: body.cameraMove || '缓慢前推 Dolly In',
+        speaker: body.speaker || '',
+        dialogue: body.dialogue || '',
+        visualPrompt: body.visualPrompt || '自然电影光影，细腻材质层次，35mm 镜头透视。',
+        videoPrompt: body.videoPrompt || 'Controlled cinematic camera move with realistic lighting.',
+        audioNote: body.audioNote || '环境氛围音',
+        model: body.model || state.providers.defaultVideoModel,
+        castIds: body.castIds || [],
+        ownership: 'user_edited',
+        previewUrl: '/media/shot_06.svg',
+        mediaType: 'image',
+        updatedAt: new Date().toISOString(),
+        notes: body.notes || '',
+        qcStatus: 'pending',
+        lipSync: false,
+      };
+      ep.shots.push(shot);
+      ep.canvasNodes.push({
+        id: `node_${shot.id}`,
+        type: 'shot',
+        title: `${shot.code} ${shot.title}`,
+        subtitle: `${shot.durationSec}s · ${shot.cameraMove}`,
+        x: 720,
+        y: 120 + ep.shots.length * 70,
+        refId: shot.id,
+        ownership: shot.ownership,
+        status: 'idle',
+      });
+      flushWorkspace();
+      broadcastState('shot_created');
+      sendJson(res, 200, { shot, state });
+      return;
+    }
+
+    const shotMatch = pathname.match(/^\/api\/shots\/([^/]+)$/);
+    if (shotMatch && req.method === 'PATCH') {
+      const shotId = shotMatch[1];
+      const patch = await readJsonBody(req);
+      const ep = getActiveEpisode();
+      const shot = ep.shots.find((s) => s.id === shotId);
+      if (!shot) {
+        sendJson(res, 404, { error: 'Shot not found' });
+        return;
+      }
+      pushUndo();
+      const explicitOwnership = patch.ownership;
+      Object.assign(shot, patch);
+      if (!explicitOwnership && shot.ownership === 'agent_draft') shot.ownership = 'user_edited';
+      shot.updatedAt = new Date().toISOString();
+      const ln = (ep.canvasNodes || []).find((n) => n.refId === shot.id);
+      if (ln) {
+        ln.title = `${shot.code} ${shot.title}`;
+        ln.subtitle = `${shot.durationSec}s · ${shot.cameraMove}`;
+        ln.ownership = shot.ownership;
+      }
+      flushWorkspace();
+      broadcastState('shot_updated');
+      sendJson(res, 200, { shot, state });
+      return;
+    }
+
+    if (shotMatch && req.method === 'DELETE') {
+      const shotId = shotMatch[1];
+      const ep = getActiveEpisode();
+      pushUndo();
+      ep.shots = ep.shots.filter((s) => s.id !== shotId);
+      ep.canvasNodes = (ep.canvasNodes || []).filter((n) => n.refId !== shotId);
+      flushWorkspace();
+      broadcastState('shot_deleted');
+      sendJson(res, 200, state);
+      return;
+    }
+
+    const shotMediaMatch = pathname.match(/^\/api\/shots\/([^/]+)\/media$/);
+    if (shotMediaMatch && req.method === 'POST') {
+      const shotId = shotMediaMatch[1];
+      const { fileName, dataBase64, mediaType } = await readJsonBody(req);
+      const ep = getActiveEpisode();
+      const shot = ep.shots.find((s) => s.id === shotId);
+      if (!shot) {
+        sendJson(res, 404, { error: 'Shot not found' });
+        return;
+      }
+      pushUndo();
+      const cleanName = `${shotId}_${Date.now().toString(36)}_${String(fileName || 'import.png').replace(/[^a-zA-Z0-9._-]/g, '_')}`;
+      const buf = Buffer.from(String(dataBase64 || '').replace(/^data:[^;]+;base64,/, ''), 'base64');
+      fs.writeFileSync(path.join(activeWorkspaceDir, 'media', cleanName), buf);
+      shot.previewUrl = `/media/${cleanName}`;
+      shot.mediaType = mediaType || (/\.(mp4|mov|webm)$/i.test(cleanName) ? 'video' : 'image');
+      shot.ownership = 'external_import';
+      shot.notes = `已导入外部素材 ${fileName}（自动标记为 external_import）`;
+      shot.updatedAt = new Date().toISOString();
+      for (const j of state.jobs) {
+        if (j.shotId === shotId && j.status === 'waiting_external') {
+          j.status = 'done';
+          j.progress = 100;
+          j.detail = `已通过外部拖入素材 ${fileName} 自动结单`;
+        }
+      }
+      flushWorkspace();
+      broadcastState('shot_media_imported');
+      sendJson(res, 200, { shot, state });
+      return;
+    }
+
+    if (req.method === 'POST' && pathname === '/api/shots/reorder') {
+      const { orderedIds } = await readJsonBody(req);
+      const ep = getActiveEpisode();
+      pushUndo();
+      const byId = new Map(ep.shots.map((s) => [s.id, s]));
+      const next = [];
+      for (const id of orderedIds || []) if (byId.has(id)) next.push(byId.get(id));
+      for (const s of ep.shots) if (!next.includes(s)) next.push(s);
+      ep.shots = next;
+      flushWorkspace();
+      broadcastState('shots_reordered');
+      sendJson(res, 200, state);
+      return;
+    }
+
+    // Cross-Project Global Assets Library
+    if (req.method === 'GET' && pathname === '/api/assets/global') {
+      const q = urlObj.searchParams.get('q') || '';
+      const kind = urlObj.searchParams.get('kind') || '';
+      const limit = Number(urlObj.searchParams.get('limit') || 60);
+      const assets = storage.searchGlobalAssets({
+        q,
+        kind,
+        excludeProjectId: activeProjectId,
+        limit,
+      });
+      sendJson(res, 200, assets);
+      return;
+    }
+
+    if (req.method === 'POST' && pathname === '/api/assets/import-global') {
+      const { sourceProjectId, assetId } = await readJsonBody(req);
+      const srcProjId = String(sourceProjectId || '').trim();
+      const srcAssetId = String(assetId || '').trim();
+      if (!srcProjId || !srcAssetId) {
+        sendJson(res, 400, { ok: false, error: 'sourceProjectId 与 assetId 不能为空' });
+        return;
+      }
+
+      const srcRootDir = storage.getProjectRootDir(srcProjId);
+      if (!srcRootDir || !fs.existsSync(srcRootDir)) {
+        sendJson(res, 404, { ok: false, error: `源项目目录不存在: ${srcProjId}` });
+        return;
+      }
+
+      let sourceAssets = [];
+      const srcIndexFile = path.join(srcRootDir, 'assets', 'index.json');
+      const srcWsFile = path.join(srcRootDir, 'workspace.json');
+      try {
+        if (fs.existsSync(srcIndexFile)) {
+          const parsedIdx = JSON.parse(fs.readFileSync(srcIndexFile, 'utf8'));
+          if (Array.isArray(parsedIdx)) sourceAssets = parsedIdx;
+        }
+        if (sourceAssets.length === 0 && fs.existsSync(srcWsFile)) {
+          const parsedWs = JSON.parse(fs.readFileSync(srcWsFile, 'utf8'));
+          if (Array.isArray(parsedWs?.assets)) sourceAssets = parsedWs.assets;
+        }
+      } catch {
+        // fallback empty
+      }
+
+      const foundAsset = sourceAssets.find((a) => a && a.id === srcAssetId);
+      if (!foundAsset) {
+        sendJson(res, 404, { ok: false, error: `在源项目 ${srcProjId} 中未找到资产: ${srcAssetId}` });
+        return;
+      }
+
+      const cloned = structuredClone(foundAsset);
+      cloned.id = `asset_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 5)}`;
+      cloned.ownership = 'user_edited';
+      cloned.updatedAt = new Date().toISOString();
+      cloned.importedFrom = { projectId: srcProjId, assetId: srcAssetId };
+
+      // Copy real media file (if any) from source project to active workspace media/
+      const rawPreview = String(foundAsset.previewUrl || '').trim();
+      if (rawPreview && !/^https?:\/\//i.test(rawPreview) && !rawPreview.startsWith('data:')) {
+        const cleanUrl = rawPreview.split(/[?#]/)[0];
+        let srcCandidatePath = null;
+        const baseName = path.basename(cleanUrl);
+        if (baseName) {
+          const inSrcMedia = path.join(srcRootDir, 'media', baseName);
+          const inSrcDirect = path.resolve(srcRootDir, cleanUrl.replace(/^\/+/, ''));
+          if (fs.existsSync(inSrcMedia) && fs.statSync(inSrcMedia).isFile()) {
+            srcCandidatePath = inSrcMedia;
+          } else if (
+            inSrcDirect.startsWith(path.resolve(srcRootDir)) &&
+            fs.existsSync(inSrcDirect) &&
+            fs.statSync(inSrcDirect).isFile()
+          ) {
+            srcCandidatePath = inSrcDirect;
+          }
+        }
+        if (srcCandidatePath) {
+          const destMediaDir = path.join(activeWorkspaceDir, 'media');
+          fs.mkdirSync(destMediaDir, { recursive: true });
+          const safeBase = path.basename(srcCandidatePath).replace(/[^a-zA-Z0-9._-]/g, '_');
+          const destFileName = `imported_${Date.now().toString(36)}_${safeBase}`;
+          fs.copyFileSync(srcCandidatePath, path.join(destMediaDir, destFileName));
+          cloned.previewUrl = `/media/${destFileName}`;
+        }
+      }
+
+      pushUndo({ actor: 'human', reason: 'import_global_asset', revision: state.revision });
+      if (!Array.isArray(state.assets)) state.assets = [];
+      state.assets.push(cloned);
+      bumpRevision();
+      flushWorkspace();
+      broadcastState('global_asset_imported', {
+        actor: 'human',
+        toolName: 'asset_import_global',
+        summary: `从项目「${srcProjId}」复用资产「${cloned.name || cloned.id}」`,
+        revision: state.revision,
+      });
+      sendJson(res, 200, state);
+      return;
+    }
+
+    // Shared Assets Library (Cross-Project Reusable vs Project-Isolated)
+    if (req.method === 'GET' && pathname === '/api/assets/shared') {
+      const q = String(urlObj.searchParams.get('q') || '').trim().toLowerCase();
+      const kind = String(urlObj.searchParams.get('kind') || '').trim().toLowerCase();
+      let assets = loadSharedAssets(WORKSPACES_BASE);
+      if (kind && kind !== 'all') {
+        assets = assets.filter((a) => String(a.kind || '').toLowerCase() === kind);
+      }
+      if (q) {
+        assets = assets.filter((a) =>
+          [a.name, a.role, a.summary, a.visualAnchor, a.voiceProfile]
+            .some((field) => String(field || '').toLowerCase().includes(q))
+        );
+      }
+      sendJson(res, 200, { ok: true, assets });
+      return;
+    }
+
+    if (req.method === 'POST' && pathname === '/api/assets/shared') {
+      const body = await readJsonBody(req);
+      const saved = saveSharedAsset(WORKSPACES_BASE, body || {});
+      sendJson(res, 200, { ok: true, asset: saved.asset, assets: saved.assets });
+      return;
+    }
+
+    const sharedAssetDelMatch = pathname.match(/^\/api\/assets\/shared\/([^/]+)$/);
+    if (sharedAssetDelMatch && req.method === 'DELETE') {
+      const targetId = decodeURIComponent(sharedAssetDelMatch[1]);
+      const result = deleteSharedAsset(WORKSPACES_BASE, targetId);
+      sendJson(res, result.ok ? 200 : 404, result);
+      return;
+    }
+
+    if (req.method === 'POST' && pathname === '/api/assets/promote-shared') {
+      const { assetId } = await readJsonBody(req);
+      const targetId = String(assetId || '').trim();
+      const item = (state.assets || []).find((a) => a && a.id === targetId);
+      if (!item) {
+        sendJson(res, 404, { ok: false, error: `当前项目中未找到资产: ${targetId}` });
+        return;
+      }
+      const promoted = promoteAssetToShared(WORKSPACES_BASE, activeWorkspaceDir, item);
+      pushUndo({ actor: 'human', reason: 'asset_promoted_shared', revision: state.revision });
+      item.scope = 'shared';
+      item.sharedId = promoted.sharedAsset.id;
+      item.updatedAt = new Date().toISOString();
+      bumpRevision();
+      flushWorkspace();
+      broadcastState('asset_promoted_shared', {
+        actor: 'human',
+        toolName: 'asset_promote_shared',
+        summary: `已将资产「${item.name || item.id}」提升至跨项目共享库`,
+        revision: state.revision,
+      });
+      sendJson(res, 200, {
+        ok: true,
+        sharedAsset: promoted.sharedAsset,
+        state,
+        sharedAssets: promoted.assets,
+      });
+      return;
+    }
+
+    if (req.method === 'POST' && pathname === '/api/assets/use-shared') {
+      const { sharedId, mode } = await readJsonBody(req);
+      const targetSharedId = String(sharedId || '').trim();
+      const resolvedMode = mode === 'fork' ? 'fork' : 'reference';
+      const sharedAssets = loadSharedAssets(WORKSPACES_BASE);
+      const sharedAsset = sharedAssets.find((a) => a.id === targetSharedId);
+      if (!sharedAsset) {
+        sendJson(res, 404, { ok: false, error: `共享资产库中未找到: ${targetSharedId}` });
+        return;
+      }
+      if (!Array.isArray(state.assets)) state.assets = [];
+      const existing =
+        resolvedMode === 'reference'
+          ? state.assets.find((a) => a && a.sharedId === sharedAsset.id && a.scope === 'shared')
+          : null;
+      if (existing) {
+        sendJson(res, 200, { ok: true, asset: existing, state, alreadyPresent: true });
+        return;
+      }
+      const instantiated = instantiateSharedAsset(
+        WORKSPACES_BASE,
+        activeWorkspaceDir,
+        sharedAsset,
+        resolvedMode
+      );
+      pushUndo({ actor: 'human', reason: 'shared_asset_used', revision: state.revision });
+      state.assets.push(instantiated);
+      bumpRevision();
+      flushWorkspace();
+      broadcastState('shared_asset_used', {
+        actor: 'human',
+        toolName: 'asset_use_shared',
+        summary: `${resolvedMode === 'fork' ? '克隆独立副本' : '引用共享资产'}「${instantiated.name}」`,
+        revision: state.revision,
+      });
+      sendJson(res, 200, { ok: true, asset: instantiated, state });
+      return;
+    }
+
+    // Assets
+    if (req.method === 'POST' && pathname === '/api/assets') {
+      const body = await readJsonBody(req);
+      pushUndo();
+      state.assets.push({
+        id: `asset_${Date.now().toString(36)}`,
+        kind: body.kind || 'character',
+        name: body.name || '新资产',
+        role: body.role || '自定义角色 / 场景',
+        summary: body.summary || '',
+        visualAnchor: body.visualAnchor || '',
+        turnaroundSpec: body.turnaroundSpec || '正/侧/背三视图基准描述',
+        outfits: body.outfits || ['默认主装'],
+        consistencySeed: body.consistencySeed || `SEED-${Math.floor(10000 + Math.random() * 89999)}`,
+        voiceProfile: body.voiceProfile || '',
+        ownership: 'user_edited',
+        previewUrl: body.previewUrl || '',
+      });
+      flushWorkspace();
+      broadcastState('asset_created');
+      sendJson(res, 200, state);
+      return;
+    }
+
+    const assetMatch = pathname.match(/^\/api\/assets\/([^/]+)$/);
+    if (assetMatch && req.method === 'PATCH') {
+      const body = await readJsonBody(req);
+      const item = state.assets.find((a) => a.id === assetMatch[1]);
+      if (item) {
+        pushUndo();
+        Object.assign(item, body);
+        flushWorkspace();
+        broadcastState('asset_updated');
+      }
+      sendJson(res, 200, state);
+      return;
+    }
+
+    // Skills & Memory & Providers
+    if (req.method === 'POST' && pathname === '/api/skills') {
+      const body = await readJsonBody(req);
+      pushUndo();
+      const id = (body.id || body.name || `skill_${Date.now()}`).toLowerCase().replace(/[^a-z0-9_-]+/g, '-');
+      if (!state.skills.some((s) => s.id === id)) {
+        state.skills.push({
+          id,
+          name: body.name || '自定义导演技能',
+          scope: body.scope || 'global',
+          enabled: true,
+          description: body.description || '个人偏好规则',
+          content: body.content || `# Skill: ${body.name || '自定义'}\n\n- 写下你的专属分镜与创作规范。`,
+        });
+      }
+      flushWorkspace();
+      broadcastState('skill_created');
+      sendJson(res, 200, state);
+      return;
+    }
+
+    const skillMatch = pathname.match(/^\/api\/skills\/([^/]+)$/);
+    if (skillMatch && req.method === 'PATCH') {
+      const body = await readJsonBody(req);
+      const item = state.skills.find((s) => s.id === skillMatch[1]);
+      if (item) {
+        pushUndo();
+        Object.assign(item, body);
+        flushWorkspace();
+        broadcastState('skill_updated');
+      }
+      sendJson(res, 200, state);
+      return;
+    }
+
+    if (req.method === 'POST' && pathname === '/api/memory') {
+      const { memoryMd } = await readJsonBody(req);
+      pushUndo();
+      state.memoryMd = memoryMd;
+      flushWorkspace();
+      broadcastState('memory_updated');
+      sendJson(res, 200, state);
+      return;
+    }
+
+    if (req.method === 'POST' && pathname === '/api/providers') {
+      const patch = await readJsonBody(req);
+      Object.assign(state.providers, patch);
+      flushWorkspace();
+      broadcastState('providers_updated');
+      sendJson(res, 200, state);
+      return;
+    }
+
+    // Open Plugins & Custom OpenAPI Adapters
+    if (req.method === 'GET' && pathname === '/api/plugins') {
+      sendJson(res, 200, state.plugins || []);
+      return;
+    }
+
+    if (req.method === 'POST' && pathname === '/api/plugins') {
+      const body = await readJsonBody(req);
+      pushUndo();
+      if (!state.plugins) state.plugins = [];
+      state.plugins.push({
+        id: `plug_${Date.now().toString(36)}`,
+        name: body.name || '自定义 OpenAPI 适配器',
+        kind: body.kind || 'openapi_video',
+        method: body.method || 'POST',
+        endpoint: body.endpoint || 'https://api.example.com/v1/generate',
+        authHeader: body.authHeader || '',
+        enabled: true,
+        description: body.description || '用户接入的开放能力端点',
+      });
+      flushWorkspace();
+      broadcastState('plugin_created');
+      sendJson(res, 200, state);
+      return;
+    }
+
+    const plugDelMatch = pathname.match(/^\/api\/plugins\/([^/]+)$/);
+    if (plugDelMatch && req.method === 'DELETE') {
+      pushUndo();
+      state.plugins = (state.plugins || []).filter((p) => p.id !== plugDelMatch[1]);
+      flushWorkspace();
+      broadcastState('plugin_deleted');
+      sendJson(res, 200, state);
+      return;
+    }
+
+    const plugInvokeMatch = pathname.match(/^\/api\/plugins\/([^/]+)\/invoke$/);
+    if (plugInvokeMatch && req.method === 'POST') {
+      const plug = (state.plugins || []).find((p) => p.id === plugInvokeMatch[1]);
+      if (!plug) {
+        sendJson(res, 404, { error: 'Plugin not found' });
+        return;
+      }
+      const body = await readJsonBody(req);
+      const pluginResult = await invokeCustomPlugin({
+        plugin: plug,
+        payload: body?.payload !== undefined ? body.payload : body,
+        workspaceDir: activeWorkspaceDir,
+      });
+      const ep = getActiveEpisode();
+      pushUndo();
+      const nowIso = new Date().toISOString();
+      const nodeId = `node_plug_${Date.now().toString(36)}`;
+      const mediaPreview = pluginResult.previewUrl || null;
+      const nodeType =
+        pluginResult.mediaType === 'image'
+          ? 'image'
+          : pluginResult.mediaType === 'video'
+            ? 'video'
+            : pluginResult.mediaType === 'audio'
+              ? 'audio'
+              : 'custom_task';
+      if (!ep.canvasNodes) ep.canvasNodes = [];
+      ep.canvasNodes.push({
+        id: nodeId,
+        type: nodeType,
+        title: plug.name,
+        subtitle: pluginResult.ok
+          ? `${plug.method || 'POST'} ${pluginResult.status} · ${pluginResult.latencyMs}ms`
+          : `调用失败 · ${pluginResult.error || 'HTTP Error'}`,
+        x: 710,
+        y: 60 + ep.canvasNodes.length * 45,
+        ownership: 'external_import',
+        status: pluginResult.ok ? 'done' : 'idle',
+        data: {
+          model: plug.name,
+          previewUrl: mediaPreview || undefined,
+          fileUrl: pluginResult.mediaType === 'audio' ? mediaPreview || undefined : undefined,
+          activeTakeIndex: 0,
+          takeHistory: mediaPreview
+            ? [
+                {
+                  id: `take_plug_${Date.now().toString(36)}`,
+                  label: `Plugin · ${plug.name}`,
+                  previewUrl: mediaPreview,
+                  model: plug.endpoint,
+                  costUsd: 0,
+                  createdAt: nowIso,
+                },
+              ]
+            : [],
+        },
+      });
+      if (!Array.isArray(state.jobs)) state.jobs = [];
+      state.jobs.unshift({
+        id: `job_plug_${Date.now().toString(36)}`,
+        title: `调用插件 · ${plug.name}`,
+        kind: 'custom',
+        origin: 'manual',
+        shotId: null,
+        nodeId,
+        model: plug.endpoint,
+        status: pluginResult.ok ? 'done' : 'failed',
+        progress: pluginResult.ok ? 100 : 0,
+        costUsd: 0,
+        detail: pluginResult.ok
+          ? `真实调用完成 (HTTP ${pluginResult.status} · ${pluginResult.latencyMs}ms${mediaPreview ? ` · 已落盘 ${mediaPreview}` : ''})`
+          : pluginResult.error || '插件调用失败',
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      });
+      bumpRevision();
+      flushWorkspace();
+      broadcastState('plugin_invoked', { actor: 'human', touchedNodeIds: [nodeId], revision: state.revision });
+      sendJson(res, 200, { ok: pluginResult.ok, result: pluginResult, error: pluginResult.error, state });
+      return;
+    }
+
+    // Jobs
+    if (req.method === 'POST' && pathname === '/api/jobs') {
+      const body = await readJsonBody(req);
+      const job = enqueueJob(body);
+      sendJson(res, 200, { job, state });
+      return;
+    }
+
+    const jobActionMatch = pathname.match(/^\/api\/jobs\/([^/]+)\/action$/);
+    if (jobActionMatch && req.method === 'POST') {
+      const jobId = jobActionMatch[1];
+      const { action, model } = await readJsonBody(req);
+      const actRes = performJobAction({ jobId, action, model });
+      if (!actRes.ok && actRes.code === 'NOT_FOUND') {
+        sendJson(res, 404, { error: actRes.error });
+        return;
+      }
+      sendJson(res, 200, state);
+      return;
+    }
+
+    if (req.method === 'POST' && pathname === '/api/agent/chat/abort') {
+      let body = {};
+      try {
+        body = await readJsonBody(req);
+      } catch {
+        body = {};
+      }
+      const targetId = String(body?.turnId || latestStreamTurnId || '').trim();
+      const controller = targetId ? activeStreamTurns.get(targetId) : null;
+      if (controller && !controller.signal.aborted) {
+        controller.abort(new Error('Aborted by user'));
+        sendJson(res, 200, { ok: true, aborted: true, turnId: targetId });
+        return;
+      }
+      sendJson(res, 200, { ok: true, aborted: false, turnId: targetId || null });
+      return;
+    }
+
+    if (req.method === 'POST' && pathname === '/api/agent/chat/stream') {
+      const { prompt, selectedNodeIds, localAgentId } = await readJsonBody(req);
+      if (!prompt || !String(prompt).trim()) {
+        sendJson(res, 400, { error: 'Prompt is required' });
+        return;
+      }
+
+      const rawPrompt = String(prompt).trim();
+      const agentConfig = loadAgentConfig(WORKSPACES_BASE);
+      const localOnly = isAgentLocalOnly(agentConfig);
+      const targetCliAgent = resolveLocalCliChatTarget(localAgentId, localOnly);
+      const turnId = 'turn_' + Date.now().toString(36) + '_' + Math.random().toString(36).slice(2, 6);
+      const turnAbort = new AbortController();
+      activeStreamTurns.set(turnId, turnAbort);
+      latestStreamTurnId = turnId;
+
+      res.writeHead(200, {
+        'Content-Type': 'text/event-stream; charset=utf-8',
+        'Cache-Control': 'no-cache, no-transform',
+        Connection: 'keep-alive',
+        'X-Accel-Buffering': 'no',
+        ...CORS_HEADERS,
+      });
+
+      let closed = false;
+      req.on('close', () => {
+        closed = true;
+        if (!res.writableEnded && !turnAbort.signal.aborted) {
+          turnAbort.abort(new Error('Client disconnected'));
+        }
+      });
+      const sendSse = (eventName, payload) => {
+        if (closed || res.writableEnded) return;
+        try {
+          res.write(`event: ${eventName}\ndata: ${JSON.stringify(payload)}\n\n`);
+        } catch {
+          closed = true;
+        }
+      };
+      const sendProgress = (evt) => sendSse('progress', { turnId, ...evt });
+
+      sendSse('progress', {
+        id: 'turn_start',
+        type: 'turn_start',
+        phase: 'turn_start',
+        turnId,
+        round: 0,
+        summary: '导演会话已启动…',
+        status: 'running',
+      });
+
+      const now = new Date().toISOString();
+      const priorHistory = (state.messages || []).slice(-12);
+      state.messages.push({
+        id: `msg_${Math.random().toString(36).slice(2, 10)}`,
+        role: 'user',
+        content: rawPrompt,
+        traces: [],
+        createdAt: now,
+      });
+      flushWorkspace();
+      broadcastState('agent_user_msg', { actor: 'human', revision: state.revision });
+
+      try {
+        let turnResult;
+        if (targetCliAgent) {
+          turnResult = await runLocalCliDirectorChat({
+            targetAgent: targetCliAgent,
+            rawPrompt,
+            selectedNodeIds: selectedNodeIds || [],
+            priorHistory,
+            onProgress: sendProgress,
+          });
+        } else if (localOnly) {
+          turnResult = await runLocalSmartAgent({
+            rawPrompt,
+            selectedNodeIds: selectedNodeIds || [],
+            onProgress: sendProgress,
+          });
+        } else {
+          turnResult = await runDirectorAgentTurn({
+            prompt: rawPrompt,
+            selectedNodeIds: selectedNodeIds || [],
+            history: priorHistory,
+            config: agentConfig,
+            state,
+            getActiveEpisode,
+            commandCtx: buildCommandContext('agent'),
+            onProgress: sendProgress,
+            signal: turnAbort.signal,
+            suspendOnApproval: true,
+            helpers: {
+              pushUndo,
+              flushWorkspace,
+              broadcastState,
+              autoLayout: autoLayoutEpisodeCanvas,
+              createEpisodes: (targetCount) => {
+                state.episodes = generateBatchEpisodes(state.episodes, targetCount, state.project.title, {
+                  demoMode: Boolean(state.project?.isDemoTemplate),
+                });
+                if (state.bible) state.bible.episodePlanCount = state.episodes.length;
+              },
+              enqueueJob,
+            },
+            fallbackLocalHandler: async (p, sel, opts) =>
+              runLocalSmartAgent({
+                rawPrompt: p,
+                selectedNodeIds: sel || selectedNodeIds || [],
+                onProgress: opts?.onProgress || sendProgress,
+              }),
+          });
+        }
+
+        state.messages.push({
+          id: `msg_${Math.random().toString(36).slice(2, 10)}`,
+          role: 'assistant',
+          content: turnResult.reply || '已完成当前导演编排。',
+          ...(turnResult.reasoning ? { reasoning: turnResult.reasoning } : {}),
+          ...(typeof turnResult.audit?.score === 'number' ? { auditScore: turnResult.audit.score } : {}),
+          traces: turnResult.traces || [],
+          createdAt: new Date().toISOString(),
+        });
+        flushWorkspace();
+        broadcastState(turnResult.usedLocalCli ? 'agent_chat' : 'agent_reply', {
+          actor: 'agent',
+          revision: state.revision,
+        });
+
+        sendSse('done', {
+          state,
+          turnId,
+          visionCount: Number(turnResult.visionCount || 0),
+          providerUsed: turnResult.providerUsed || (localOnly ? 'local' : agentConfig.provider),
+          modelUsed: turnResult.modelUsed || (localOnly ? 'Auteur Local Smart Director' : agentConfig.model),
+          traces: turnResult.traces || [],
+          audit: turnResult.audit || null,
+          aborted: Boolean(turnResult.aborted),
+        });
+      } catch (streamErr) {
+        const errMsg = streamErr?.message || String(streamErr);
+        sendProgress({
+          id: 'stream_error',
+          type: 'error',
+          phase: 'error',
+          round: 0,
+          visionCount: 0,
+          summary: `流式执行异常：${errMsg.slice(0, 140)}`,
+          status: 'error',
+        });
+        state.messages.push({
+          id: `msg_${Math.random().toString(36).slice(2, 10)}`,
+          role: 'assistant',
+          content: `**导演流式编排中断**：${errMsg}`,
+          traces: [{ tool: 'agent_stream', summary: errMsg.slice(0, 140), status: 'error' }],
+          createdAt: new Date().toISOString(),
+        });
+        flushWorkspace();
+        broadcastState(targetCliAgent ? 'agent_chat' : 'agent_reply', {
+          actor: 'agent',
+          revision: state.revision,
+        });
+        sendSse('done', {
+          state,
+          turnId,
+          visionCount: 0,
+          providerUsed: targetCliAgent ? `local-cli:${targetCliAgent.id}` : localOnly ? 'local' : agentConfig.provider,
+          modelUsed: targetCliAgent ? `${targetCliAgent.name} (本地 Agent · $0)` : localOnly ? 'Auteur Local Smart Director' : agentConfig.model,
+          audit: null,
+          aborted: Boolean(turnAbort.signal.aborted),
+          error: errMsg,
+        });
+      } finally {
+        activeStreamTurns.delete(turnId);
+        if (latestStreamTurnId === turnId) {
+          latestStreamTurnId = null;
+        }
+        if (!res.writableEnded) res.end();
+      }
+      return;
+    }
+
+    if (req.method === 'POST' && pathname === '/api/agent/chat') {
+      const { prompt, selectedNodeIds, localAgentId } = await readJsonBody(req);
+      if (!prompt || !String(prompt).trim()) {
+        sendJson(res, 400, { error: 'Prompt is required' });
+        return;
+      }
+      const rawPrompt = String(prompt).trim();
+      const agentConfig = loadAgentConfig(WORKSPACES_BASE);
+      const localOnly = isAgentLocalOnly(agentConfig);
+      const targetCliAgent = resolveLocalCliChatTarget(localAgentId, localOnly);
+
+      const now = new Date().toISOString();
+      const priorHistory = (state.messages || []).slice(-12);
+      state.messages.push({
+        id: `msg_${Math.random().toString(36).slice(2, 10)}`,
+        role: 'user',
+        content: rawPrompt,
+        traces: [],
+        createdAt: now,
+      });
+      flushWorkspace();
+      broadcastState('agent_user_msg', { actor: 'human', revision: state.revision });
+
+      let turnResult;
+      if (targetCliAgent) {
+        turnResult = await runLocalCliDirectorChat({
+          targetAgent: targetCliAgent,
+          rawPrompt,
+          selectedNodeIds: selectedNodeIds || [],
+          priorHistory,
+        });
+      } else if (localOnly) {
+        turnResult = await runLocalSmartAgent({
+          rawPrompt,
+          selectedNodeIds: selectedNodeIds || [],
+        });
+      } else {
+        // Real BYOA Multi-Step Tool-Calling LLM Loop (routed through Unified Control Plane)
+        turnResult = await runDirectorAgentTurn({
+          prompt: rawPrompt,
+          selectedNodeIds: selectedNodeIds || [],
+          history: priorHistory,
+          config: agentConfig,
+          state,
+          getActiveEpisode,
+          commandCtx: buildCommandContext('agent'),
+          suspendOnApproval: false,
+          helpers: {
+            pushUndo,
+            flushWorkspace,
+            broadcastState,
+            autoLayout: autoLayoutEpisodeCanvas,
+            createEpisodes: (targetCount) => {
+              state.episodes = generateBatchEpisodes(state.episodes, targetCount, state.project.title, {
+                demoMode: Boolean(state.project?.isDemoTemplate),
+              });
+              if (state.bible) state.bible.episodePlanCount = state.episodes.length;
+            },
+            enqueueJob,
+          },
+          fallbackLocalHandler: async (p, sel) =>
+            runLocalSmartAgent({
+              rawPrompt: p,
+              selectedNodeIds: sel || selectedNodeIds || [],
+            }),
+        });
+      }
+
+      state.messages.push({
+        id: `msg_${Math.random().toString(36).slice(2, 10)}`,
+        role: 'assistant',
+        content: turnResult.reply,
+        ...(turnResult.reasoning ? { reasoning: turnResult.reasoning } : {}),
+        ...(typeof turnResult.audit?.score === 'number' ? { auditScore: turnResult.audit.score } : {}),
+        traces: turnResult.traces || [],
+        createdAt: new Date().toISOString(),
+      });
+      flushWorkspace();
+      broadcastState(turnResult.usedLocalCli ? 'agent_chat' : 'agent_reply', {
+        actor: 'agent',
+        revision: state.revision,
+      });
+      sendJson(res, 200, state);
+      return;
+    }
+
+    if (req.method === 'GET' && pathname === '/api/exports/history') {
+      const exportsDir = path.join(activeWorkspaceDir, 'exports');
+      const exportsList = listProjectExports(activeWorkspaceDir);
+      sendJson(res, 200, { ok: true, exports: exportsList, exportsDir });
+      return;
+    }
+
+    const exportDelMatch = pathname.match(/^\/api\/exports\/history\/([^/]+)$/);
+    if (exportDelMatch && req.method === 'DELETE') {
+      const exportId = decodeURIComponent(exportDelMatch[1]);
+      const removeFile = urlObj.searchParams.get('removeFile') !== 'false';
+      const delRes = deleteProjectExport(activeWorkspaceDir, exportId, removeFile);
+      sendJson(res, delRes.ok ? 200 : 404, delRes);
+      return;
+    }
+
+    if (req.method === 'POST' && pathname === '/api/exports/reveal') {
+      const { filePath } = await readJsonBody(req);
+      const revealRes = revealInOsExplorer(
+        filePath || path.join(activeWorkspaceDir, 'exports'),
+        activeWorkspaceDir
+      );
+      sendJson(res, revealRes.ok ? 200 : 400, revealRes);
+      return;
+    }
+
+    if (req.method === 'POST' && pathname === '/api/export') {
+      const { format, burnSubtitles } = await readJsonBody(req);
+      const ep = getActiveEpisode();
+      const fmt = String(format || 'jianying').toLowerCase();
+      const result = await performExportDeliverable({
+        format: fmt,
+        episode: ep,
+        project: state.project,
+        workspaceDir: activeWorkspaceDir,
+        burnSubtitles: Boolean(burnSubtitles),
+      });
+
+      if (result.ok !== false && (result.path || result.downloadUrl)) {
+        if (!Array.isArray(state.jobs)) state.jobs = [];
+        const nowIso = new Date().toISOString();
+        state.jobs.unshift({
+          id: `job_exp_${Date.now().toString(36)}`,
+          title: `导出 ${fmt.toUpperCase()} (${ep.code})`,
+          kind: 'export',
+          origin: 'manual',
+          shotId: null,
+          nodeId: null,
+          model: 'Auteur Local Delivery Engine',
+          status: 'done',
+          progress: 100,
+          costUsd: 0,
+          detail: result.note || result.downloadUrl || `已写入 ${result.path}`,
+          createdAt: nowIso,
+          updatedAt: nowIso,
+        });
+        bumpRevision();
+        flushWorkspace();
+        broadcastState('export_done', { actor: 'human', revision: state.revision });
+      }
+      sendJson(res, 200, { result, state });
+      return;
+    }
+
+    // Standard MCP 2025-03-26 Streamable HTTP Endpoint & Manifest
+    if (req.method === 'GET' && pathname === '/api/mcp/manifest') {
+      sendJson(res, 200, buildMcpManifest(PORT, PROJECT_ROOT));
+      return;
+    }
+
+    if (req.method === 'POST' && (pathname === '/mcp' || pathname === '/api/mcp/rpc')) {
+      let body;
+      try {
+        body = await readJsonBody(req);
+      } catch (parseErr) {
+        sendJson(res, 400, {
+          jsonrpc: '2.0',
+          id: null,
+          error: { code: -32700, message: `Parse error: ${parseErr?.message || 'invalid JSON'}` },
+        });
+        return;
+      }
+      const headerActor = String(req.headers['x-auteur-actor'] || '').toLowerCase();
+      const actor = headerActor === 'cli' ? 'cli' : 'mcp';
+      const rpcRes = await handleMcpHttpRequest(body, buildCommandContext(actor));
+      if (rpcRes === null) {
+        res.writeHead(202, CORS_HEADERS);
+        res.end();
+        return;
+      }
+      sendJson(res, 200, rpcRes);
+      return;
+    }
+
+    sendJson(res, 404, { error: `Unknown route: ${req.method} ${pathname}` });
+  } catch (err) {
+    sendJson(res, 500, { error: err?.message || 'Internal error' });
+  }
+});
+
+server.listen(PORT, '127.0.0.1', () => {
+  console.log(`[Auteur 2.0 Open Studio Core] listening on http://127.0.0.1:${PORT}`);
+  console.log(`[Auteur Workspaces Base]      ${WORKSPACES_BASE}`);
+});
+
+let isShuttingDown = false;
+function gracefulShutdown() {
+  if (isShuttingDown) return;
+  isShuttingDown = true;
+  try {
+    storage.close();
+  } catch {
+    // ignore storage close error
+  }
+  try {
+    server.close(() => process.exit(0));
+    setTimeout(() => process.exit(0), 1000).unref();
+  } catch {
+    process.exit(0);
+  }
+}
+
+process.on('SIGINT', gracefulShutdown);
+process.on('SIGTERM', gracefulShutdown);
+process.on('exit', () => {
+  try {
+    storage.close();
+  } catch {
+    // ignore
+  }
+});

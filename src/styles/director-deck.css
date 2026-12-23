@@ -1,0 +1,1636 @@
+/* ============================================================================
+   Auteur Director Deck — Apple FCP / Linear / Frame.io Restrained Craft
+   100% Adaptive Light & Dark Theme via apple.css Design Tokens
+   ============================================================================ */
+
+.dd-root {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+  background: var(--bg-canvas);
+  color: var(--ink-primary);
+  position: relative;
+  overflow: hidden;
+}
+
+/* ── 1. Top Minimalist Workflow Bar ─────────────────────────────────────── */
+.dd-topbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+  padding: 10px 18px;
+  border-bottom: 1px solid var(--border-hairline);
+  background: var(--bg-surface-2);
+  flex-shrink: 0;
+  min-height: 50px;
+  flex-wrap: wrap;
+}
+
+.dd-topbar-left {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  flex: 1 1 180px;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+.dd-topbar-left::-webkit-scrollbar {
+  display: none;
+}
+
+.dd-scene-strip {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  flex: 1 1 auto;
+  max-width: 100%;
+  overflow-x: auto;
+  padding: 2px 4px 2px 0;
+  scrollbar-width: none;
+}
+.dd-scene-strip::-webkit-scrollbar {
+  display: none;
+}
+
+.dd-scene-pill-label {
+  max-width: 132px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.dd-scene-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 27px;
+  padding: 0 10px;
+  border-radius: 999px;
+  border: 1px solid var(--border-hairline);
+  background: var(--bg-surface);
+  color: var(--ink-secondary);
+  font-size: 11.5px;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+  flex-shrink: 0;
+  transition: background 140ms ease, color 140ms ease, border-color 140ms ease, box-shadow 140ms ease;
+}
+.dd-scene-pill:hover {
+  color: var(--ink-primary);
+  border-color: var(--border-strong);
+  background: var(--bg-subtle-hover);
+}
+.dd-scene-pill.active {
+  background: var(--accent-soft);
+  color: var(--accent);
+  border-color: var(--accent);
+  font-weight: 600;
+}
+.dd-scene-pill-count {
+  font-size: 10.5px;
+  opacity: 0.72;
+}
+
+.dd-topbar-center {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.dd-topbar-right {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+  flex-wrap: wrap;
+}
+
+/* Status toast banner */
+.dd-notice-bar {
+  position: absolute;
+  top: 58px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 65;
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  padding: 7px 14px;
+  border-radius: 999px;
+  background: var(--bg-glass-strong);
+  backdrop-filter: blur(22px) saturate(180%);
+  border: 1px solid var(--accent);
+  box-shadow: var(--shadow-float);
+  color: var(--ink-primary);
+  font-size: 12px;
+  font-weight: 500;
+  max-width: min(540px, calc(100% - 32px));
+}
+
+/* ── 2. Main Split Stage (54% Compiler / 46% Cinema Monitor) ────────────── */
+.dd-main {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  overflow: hidden;
+  position: relative;
+}
+
+.dd-compiler-col {
+  width: 54%;
+  min-width: 380px;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  border-right: 1px solid var(--border-hairline);
+  background: var(--bg-canvas);
+}
+
+.dd-compiler-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 14px 18px 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 13px;
+}
+
+.dd-monitor-col {
+  width: 46%;
+  min-width: 320px;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  background: var(--bg-surface-2);
+}
+
+@container (max-width: 760px) {
+  .dd-main {
+    flex-direction: column;
+    overflow-y: auto;
+  }
+  .dd-compiler-col,
+  .dd-monitor-col {
+    width: 100%;
+    flex: 0 0 auto;
+    height: auto;
+    min-width: 0;
+    overflow: visible;
+    border-right: none;
+  }
+  .dd-compiler-col {
+    border-bottom: 1px solid var(--border-hairline);
+  }
+  .dd-compiler-scroll {
+    flex: 0 0 auto;
+    height: auto;
+    min-width: 0;
+    overflow: visible;
+  }
+}
+
+/* Shot Header Strip inside Compiler */
+.dd-shot-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px 10px;
+  padding: 10px 14px;
+  border-radius: 14px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-hairline);
+  box-shadow: var(--shadow-card);
+}
+
+.dd-shot-header-main {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  flex: 1 1 280px;
+  overflow: hidden;
+}
+
+.dd-code-badge {
+  display: inline-flex;
+  align-items: center;
+  height: 24px;
+  padding: 0 8px;
+  border-radius: 7px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-size: 11.5px;
+  font-weight: 700;
+  letter-spacing: 0.01em;
+  flex-shrink: 0;
+}
+
+.dd-title-input {
+  flex: 1 1 auto;
+  min-width: 0;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--ink-primary);
+  font-family: inherit;
+  font-size: 14px;
+  font-weight: 650;
+  letter-spacing: -0.015em;
+  padding: 3px 6px;
+  border-radius: 7px;
+  outline: none;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  transition: border-color 140ms ease, background 140ms ease;
+}
+.dd-title-input:hover {
+  background: var(--bg-subtle);
+}
+.dd-title-input:focus {
+  background: var(--bg-canvas);
+  border-color: var(--accent);
+  box-shadow: 0 0 0 2.5px var(--accent-soft);
+}
+
+.dd-scene-input {
+  width: 82px;
+  min-width: 56px;
+  border: 1px solid var(--border-hairline);
+  background: var(--bg-subtle);
+  color: var(--ink-secondary);
+  font-size: 11px;
+  font-weight: 500;
+  padding: 3px 7px;
+  border-radius: 7px;
+  outline: none;
+  flex-shrink: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.dd-scene-input:focus {
+  border-color: var(--accent);
+  color: var(--ink-primary);
+  background: var(--bg-surface);
+}
+
+/* Section Card Shell (Modules A, B, C) */
+.dd-section {
+  border-radius: 15px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-hairline);
+  box-shadow: var(--shadow-card);
+  padding: 12px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.dd-section-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.dd-section-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 12.5px;
+  font-weight: 650;
+  color: var(--ink-primary);
+  letter-spacing: -0.01em;
+}
+
+.dd-section-meta {
+  font-size: 11px;
+  color: var(--ink-tertiary);
+  font-weight: 500;
+}
+
+.dd-section-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+/* ── Module A: Ingredients Tray ─────────────────────────────────────────── */
+.dd-quota-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  height: 24px;
+  padding: 0 9px;
+  border-radius: 999px;
+  background: var(--bg-subtle);
+  border: 1px solid var(--border-hairline);
+  font-size: 10.5px;
+  color: var(--ink-secondary);
+  white-space: nowrap;
+}
+.dd-quota-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+}
+.dd-quota-item.is-warn {
+  color: var(--status-locked);
+  font-weight: 600;
+}
+.dd-quota-item.is-over {
+  color: var(--danger);
+  font-weight: 700;
+}
+.dd-quota-dot {
+  opacity: 0.35;
+}
+
+.dd-ingredients-strip {
+  display: flex;
+  align-items: stretch;
+  gap: 9px;
+  overflow-x: auto;
+  padding: 2px 1px 4px;
+}
+
+.dd-ing-card {
+  position: relative;
+  width: 138px;
+  flex-shrink: 0;
+  border-radius: 12px;
+  background: var(--bg-surface-2);
+  border: 1px solid var(--border-hairline);
+  padding: 7px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  transition: border-color 140ms ease, box-shadow 140ms ease, transform 140ms ease;
+}
+.dd-ing-card:hover {
+  border-color: var(--border-strong);
+  transform: translateY(-1px);
+}
+.dd-ing-card.kind-anchor {
+  border-style: dashed;
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+
+.dd-ing-remove {
+  position: absolute;
+  top: 5px;
+  right: 5px;
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  border: 1px solid var(--border-hairline);
+  background: var(--bg-glass-strong);
+  color: var(--ink-secondary);
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+  opacity: 0;
+  transition: opacity 130ms ease, background 130ms ease, color 130ms ease;
+  z-index: 2;
+}
+.dd-ing-card:hover .dd-ing-remove,
+.dd-ing-remove:focus-visible {
+  opacity: 1;
+}
+.dd-ing-remove:hover {
+  background: var(--danger);
+  color: #fff;
+  border-color: transparent;
+}
+
+.dd-ing-thumb {
+  position: relative;
+  width: 100%;
+  height: 68px;
+  border-radius: 8px;
+  overflow: hidden;
+  background: var(--bg-subtle);
+  border: 1px solid var(--border-hairline);
+  display: grid;
+  place-items: center;
+  color: var(--ink-tertiary);
+}
+.dd-ing-thumb img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.dd-ing-kind-tag {
+  position: absolute;
+  left: 5px;
+  bottom: 5px;
+  font-size: 9.5px;
+  font-weight: 600;
+  padding: 1px 6px;
+  border-radius: 99px;
+  background: rgba(15, 16, 20, 0.72);
+  color: #f5f5f7;
+  backdrop-filter: blur(8px);
+}
+
+.dd-ing-name {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--ink-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.dd-ing-variant {
+  width: 100%;
+  border: 1px solid transparent;
+  background: var(--bg-subtle);
+  color: var(--ink-secondary);
+  font-size: 10.5px;
+  padding: 2px 5px;
+  border-radius: 5px;
+  outline: none;
+  font-family: inherit;
+}
+.dd-ing-variant:focus {
+  border-color: var(--accent);
+  background: var(--bg-surface);
+  color: var(--ink-primary);
+}
+
+.dd-ing-switches {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 4px;
+  margin-top: auto;
+}
+
+.dd-micro-toggle {
+  height: 22px;
+  border-radius: 6px;
+  border: 1px solid var(--border-hairline);
+  background: var(--bg-surface);
+  color: var(--ink-tertiary);
+  font-size: 10.5px;
+  font-weight: 600;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  cursor: pointer;
+  transition: all 140ms ease;
+  padding: 0 4px;
+}
+.dd-micro-toggle:hover {
+  border-color: var(--border-strong);
+  color: var(--ink-secondary);
+}
+.dd-micro-toggle.active-screen {
+  background: var(--accent-soft);
+  border-color: var(--accent);
+  color: var(--accent);
+}
+.dd-micro-toggle.active-speak {
+  background: var(--status-locked-bg);
+  border-color: var(--status-locked);
+  color: var(--status-locked);
+}
+
+.dd-ing-empty {
+  flex: 1;
+  min-height: 76px;
+  border-radius: 12px;
+  border: 1px dashed var(--border-strong);
+  background: var(--bg-surface-2);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  padding: 12px 16px;
+  color: var(--ink-tertiary);
+  font-size: 12px;
+}
+
+/* Popover Menu (+ 添加配方 & @ 插入器) */
+.dd-popover-anchor {
+  position: relative;
+  display: inline-flex;
+}
+
+.dd-popover {
+  position: absolute;
+  top: calc(100% + 6px);
+  right: 0;
+  width: 286px;
+  max-height: 360px;
+  overflow-y: auto;
+  border-radius: 14px;
+  background: var(--bg-glass-strong);
+  backdrop-filter: blur(28px) saturate(180%);
+  border: 1px solid var(--border-strong);
+  box-shadow: var(--shadow-float);
+  padding: 8px;
+  z-index: 55;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.dd-popover.align-left {
+  right: auto;
+  left: 0;
+}
+
+.dd-popover-group-label {
+  font-size: 10px;
+  font-weight: 650;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--ink-tertiary);
+  padding: 4px 6px 2px;
+}
+
+.dd-popover-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+  padding: 6px 8px;
+  border-radius: 9px;
+  border: none;
+  background: transparent;
+  color: var(--ink-primary);
+  font-size: 12px;
+  cursor: pointer;
+  text-align: left;
+  transition: background 120ms ease;
+}
+.dd-popover-item:hover {
+  background: var(--bg-subtle-hover);
+}
+.dd-popover-item.is-active {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.dd-popover-thumb {
+  width: 24px;
+  height: 24px;
+  border-radius: 6px;
+  overflow: hidden;
+  background: var(--bg-subtle);
+  border: 1px solid var(--border-hairline);
+  display: grid;
+  place-items: center;
+  flex-shrink: 0;
+}
+.dd-popover-thumb img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+/* ── Runway-style Inline @ Asset Visual Chips ───────────────────────────── */
+.dd-at-strip {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.dd-at-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 23px;
+  padding: 0 8px 0 3px;
+  border-radius: 999px;
+  background: var(--accent-soft);
+  border: 1px solid rgba(10, 132, 255, 0.25);
+  color: var(--accent);
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: transform 120ms ease, background 120ms ease;
+}
+.dd-at-chip:hover {
+  transform: translateY(-0.5px);
+}
+.dd-at-chip-avatar {
+  width: 17px;
+  height: 17px;
+  border-radius: 50%;
+  overflow: hidden;
+  background: var(--bg-surface);
+  display: grid;
+  place-items: center;
+  flex-shrink: 0;
+  font-size: 9px;
+}
+.dd-at-chip-avatar img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.dd-at-chip.is-voice {
+  background: var(--status-locked-bg);
+  border-color: rgba(245, 158, 11, 0.3);
+  color: var(--status-locked);
+}
+
+/* ── Switch Pill (Inline Boolean Toggle) ────────────────────────────────── */
+.dd-switch-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 25px;
+  padding: 0 9px;
+  border-radius: 999px;
+  border: 1px solid var(--border-hairline);
+  background: var(--bg-subtle);
+  color: var(--ink-secondary);
+  font-size: 11px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: all 140ms ease;
+}
+.dd-switch-pill.on {
+  background: var(--accent-soft);
+  border-color: var(--accent);
+  color: var(--accent);
+  font-weight: 600;
+}
+.dd-switch-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--ink-tertiary);
+  transition: background 140ms ease;
+}
+.dd-switch-pill.on .dd-switch-dot {
+  background: var(--accent);
+}
+
+/* ── Module B: 2D Spatial Blocking Board (DirectorDeckBlocking) ─────────── */
+.dd-blocking-shell {
+  border-radius: 13px;
+  background: var(--bg-surface-2);
+  border: 1px solid var(--border-hairline);
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+}
+
+.dd-blocking-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.dd-blocking-stage {
+  position: relative;
+  width: 100%;
+  aspect-ratio: 16 / 9;
+  min-height: 220px;
+  max-height: 310px;
+  border-radius: 12px;
+  overflow: hidden;
+  border: 1px solid var(--border-strong);
+  background: var(--bg-canvas);
+  user-select: none;
+  touch-action: none;
+  cursor: crosshair;
+}
+
+.dd-blocking-zone {
+  position: absolute;
+  left: 0;
+  right: 0;
+  pointer-events: none;
+  display: flex;
+  align-items: flex-start;
+  justify-content: flex-end;
+  padding: 4px 8px;
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.03em;
+  color: var(--ink-tertiary);
+}
+.dd-blocking-zone.zone-bg {
+  top: 0;
+  height: 33.33%;
+  background: rgba(91, 91, 214, 0.04);
+  border-bottom: 1px dashed var(--border-hairline);
+}
+.dd-blocking-zone.zone-mid {
+  top: 33.33%;
+  height: 33.34%;
+  background: rgba(0, 113, 227, 0.03);
+  border-bottom: 1px dashed var(--border-hairline);
+}
+.dd-blocking-zone.zone-fg {
+  top: 66.67%;
+  height: 33.33%;
+  background: rgba(245, 158, 11, 0.04);
+}
+
+.dd-blocking-grid-cols {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  grid-template-columns: 1fr 1fr 1fr;
+  pointer-events: none;
+}
+.dd-blocking-grid-col {
+  border-right: 1px dotted var(--border-hairline);
+  display: flex;
+  align-items: flex-end;
+  justify-content: center;
+  padding-bottom: 4px;
+  font-size: 9.5px;
+  color: var(--ink-tertiary);
+  opacity: 0.72;
+}
+.dd-blocking-grid-col:last-child {
+  border-right: none;
+}
+
+.dd-blocking-actor {
+  position: absolute;
+  transform: translate(-50%, -50%);
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 9px 4px 5px;
+  border-radius: 999px;
+  color: #fff;
+  font-size: 11px;
+  font-weight: 650;
+  box-shadow: 0 3px 10px rgba(0, 0, 0, 0.22);
+  border: 1.5px solid rgba(255, 255, 255, 0.85);
+  cursor: grab;
+  z-index: 4;
+  white-space: nowrap;
+  transition: box-shadow 120ms ease;
+}
+.dd-blocking-actor:active {
+  cursor: grabbing;
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.3);
+}
+.dd-blocking-actor.selected {
+  box-shadow: 0 0 0 3px var(--accent-soft), 0 4px 12px rgba(0, 0, 0, 0.25);
+}
+
+.dd-blocking-actor-dot {
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  overflow: hidden;
+  background: rgba(255, 255, 255, 0.22);
+  display: grid;
+  place-items: center;
+  font-size: 10px;
+  flex-shrink: 0;
+}
+.dd-blocking-actor-dot img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.dd-blocking-cam {
+  position: absolute;
+  transform: translate(-50%, -50%);
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 5px 10px;
+  border-radius: 10px;
+  background: #18181b;
+  color: #f5f5f7;
+  border: 1.5px solid var(--accent);
+  font-size: 11px;
+  font-weight: 650;
+  box-shadow: 0 4px 14px rgba(0, 113, 227, 0.3);
+  cursor: grab;
+  z-index: 5;
+  white-space: nowrap;
+}
+.dd-blocking-cam:active {
+  cursor: grabbing;
+}
+
+.dd-blocking-controls {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.dd-blocking-slider-group {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: 1;
+  min-width: 180px;
+  font-size: 11px;
+  color: var(--ink-secondary);
+}
+
+.dd-blocking-actor-pills {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: wrap;
+}
+
+.dd-blocking-actor-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 7px;
+  border-radius: 8px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-hairline);
+  font-size: 11px;
+  color: var(--ink-primary);
+}
+.dd-blocking-actor-chip.selected {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+
+/* ── Module C: Multi-Cut Sequence ───────────────────────────────────────── */
+.dd-cut-list {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+}
+
+.dd-cut-card {
+  border-radius: 12px;
+  background: var(--bg-surface-2);
+  border: 1px solid var(--border-hairline);
+  padding: 10px 11px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  transition: border-color 140ms ease;
+}
+.dd-cut-card:focus-within {
+  border-color: var(--accent);
+}
+
+.dd-cut-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.dd-cut-controls {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: wrap;
+}
+
+.dd-cut-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 22px;
+  padding: 0 7px;
+  border-radius: 6px;
+  background: var(--bg-subtle);
+  color: var(--ink-primary);
+  font-size: 11px;
+  font-weight: 700;
+}
+
+.dd-mini-select,
+.dd-mini-number {
+  height: 25px;
+  border-radius: 7px;
+  border: 1px solid var(--border-hairline);
+  background: var(--bg-surface);
+  color: var(--ink-primary);
+  font-size: 11.5px;
+  font-family: inherit;
+  padding: 0 7px;
+  outline: none;
+  transition: border-color 140ms ease;
+}
+.dd-mini-select:focus,
+.dd-mini-number:focus {
+  border-color: var(--accent);
+}
+.dd-mini-number {
+  width: 56px;
+  text-align: center;
+}
+
+.dd-cut-textarea {
+  width: 100%;
+  border-radius: 9px;
+  border: 1px solid var(--border-hairline);
+  background: var(--bg-surface);
+  color: var(--ink-primary);
+  padding: 7px 9px;
+  font-family: inherit;
+  font-size: 12.5px;
+  line-height: 1.5;
+  resize: vertical;
+  min-height: 52px;
+  outline: none;
+  transition: border-color 140ms ease, box-shadow 140ms ease;
+}
+.dd-cut-textarea:focus {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 2.5px var(--accent-soft);
+}
+
+.dd-dialogue-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 8px;
+  border-radius: 9px;
+  background: var(--bg-subtle);
+  border: 1px solid var(--border-hairline);
+  flex-wrap: wrap;
+}
+
+.dd-dialogue-speaker {
+  width: 90px;
+  height: 26px;
+  border-radius: 6px;
+  border: 1px solid var(--border-hairline);
+  background: var(--bg-surface);
+  color: var(--ink-primary);
+  font-size: 11.5px;
+  font-weight: 600;
+  padding: 0 7px;
+  outline: none;
+}
+
+.dd-dialogue-emotion {
+  width: 88px;
+  height: 26px;
+  border-radius: 6px;
+  border: 1px solid var(--border-hairline);
+  background: var(--bg-surface);
+  color: var(--status-locked);
+  font-size: 11px;
+  padding: 0 7px;
+  outline: none;
+}
+
+.dd-dialogue-text {
+  flex: 1;
+  min-width: 150px;
+  height: 26px;
+  border-radius: 6px;
+  border: 1px solid var(--border-hairline);
+  background: var(--bg-surface);
+  color: var(--ink-primary);
+  font-size: 12px;
+  padding: 0 8px;
+  outline: none;
+}
+
+/* ── Module D: Bottom Unified Launchpad ─────────────────────────────────── */
+.dd-launchpad {
+  flex-shrink: 0;
+  padding: 9px 14px 10px;
+  border-top: 1px solid var(--border-hairline);
+  background: var(--bg-glass-strong);
+  backdrop-filter: blur(22px);
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.dd-launchpad-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 7px;
+  flex-wrap: wrap;
+}
+
+.dd-launchpad-bar {
+  flex-wrap: nowrap;
+}
+
+.dd-launchpad-controls {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: nowrap;
+  flex: 1;
+  min-width: 0;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+.dd-launchpad-controls::-webkit-scrollbar {
+  display: none;
+}
+
+.dd-launch-select {
+  height: 27px;
+  border-radius: 8px;
+  border: 1px solid var(--border-hairline);
+  background: var(--bg-surface);
+  color: var(--ink-primary);
+  font-size: 11px;
+  font-family: inherit;
+  padding: 0 7px;
+  outline: none;
+  min-width: 0;
+}
+.dd-launch-select:focus {
+  border-color: var(--accent);
+}
+
+.dd-launchpad-controls .as-trigger.dd-launch-select {
+  height: 27px;
+  padding: 0 6px 0 8px;
+  font-size: 11px;
+  min-width: 0;
+}
+
+.dd-launchpad-controls .as-trigger.dd-launch-select--style {
+  flex: 1 1 104px;
+  min-width: 84px;
+  max-width: 146px;
+}
+
+.dd-launchpad-controls .as-trigger.dd-launch-select--model {
+  flex: 1.4 1 124px;
+  min-width: 96px;
+  max-width: 190px;
+}
+
+.dd-launchpad-controls .as-trigger.dd-launch-select--ratio {
+  flex: 0 0 66px;
+  width: 66px;
+  min-width: 62px;
+}
+
+.dd-launchpad-controls .as-trigger.dd-launch-select--mode {
+  flex: 0 1 86px;
+  min-width: 74px;
+  max-width: 100px;
+}
+
+.dd-launchpad-controls .dd-switch-pill {
+  flex: 0 0 auto;
+  height: 27px;
+  padding: 0 8px;
+  white-space: nowrap;
+}
+
+/* ── 3. Right Cinema Monitor & Take Shelf ───────────────────────────────── */
+.dd-monitor-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 10px 14px;
+  border-bottom: 1px solid var(--border-hairline);
+  background: var(--bg-surface);
+  flex-shrink: 0;
+  flex-wrap: wrap;
+}
+
+.dd-monitor-body {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  overflow: hidden;
+  position: relative;
+}
+
+.dd-viewport-wrap {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  padding: 14px;
+  gap: 10px;
+  overflow-y: auto;
+}
+
+.dd-cinema-frame {
+  position: relative;
+  width: 100%;
+  flex: 1;
+  min-height: 230px;
+  border-radius: 16px;
+  overflow: hidden;
+  background: #0b0c10;
+  border: 1px solid var(--border-strong);
+  box-shadow: var(--shadow-card);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  transition: border-color 140ms ease, box-shadow 140ms ease;
+}
+.dd-cinema-frame.drag-over {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px var(--accent-soft);
+}
+
+.dd-cinema-media {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  display: block;
+  background: #0b0c10;
+}
+
+.dd-cinema-compare {
+  width: 100%;
+  height: 100%;
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 2px;
+  background: rgba(255, 255, 255, 0.14);
+}
+.dd-cinema-compare-pane {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  background: #0b0c10;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+}
+.dd-cinema-compare-pane img,
+.dd-cinema-compare-pane video {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+}
+.dd-cinema-compare-label {
+  position: absolute;
+  top: 10px;
+  left: 10px;
+  padding: 3px 9px;
+  border-radius: 999px;
+  background: rgba(14, 15, 20, 0.78);
+  backdrop-filter: blur(10px);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  color: #f5f5f7;
+  font-size: 10.5px;
+  font-weight: 600;
+}
+
+.dd-cinema-hud-top {
+  position: absolute;
+  top: 10px;
+  left: 10px;
+  right: 10px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  pointer-events: none;
+  z-index: 3;
+}
+
+.dd-hud-pill {
+  pointer-events: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 9px;
+  border-radius: 999px;
+  background: rgba(14, 15, 20, 0.72);
+  backdrop-filter: blur(12px);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  color: #f5f5f7;
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.dd-cinema-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  padding: 24px;
+  text-align: center;
+  color: #a1a1aa;
+}
+
+.dd-monitor-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding: 8px 11px;
+  border-radius: 12px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-hairline);
+}
+
+.dd-compiled-preview {
+  padding: 9px 11px;
+  border-radius: 11px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-hairline);
+  font-size: 11px;
+  line-height: 1.5;
+  color: var(--ink-secondary);
+  max-height: 120px;
+  overflow-y: auto;
+  white-space: pre-wrap;
+}
+
+/* Dailies Drawer inside Monitor */
+.dd-dailies-drawer {
+  border-radius: 12px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-strong);
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  box-shadow: var(--shadow-card);
+}
+
+.dd-dailies-item {
+  font-size: 11.5px;
+  padding: 6px 9px;
+  border-radius: 8px;
+  background: var(--status-locked-bg);
+  color: var(--status-locked);
+  line-height: 1.45;
+}
+
+/* Right Vertical Take History Rail (V1 / V2 / V3) */
+.dd-take-rail {
+  width: 82px;
+  flex-shrink: 0;
+  border-left: 1px solid var(--border-hairline);
+  background: var(--bg-surface);
+  padding: 10px 7px;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  overflow-y: auto;
+}
+
+.dd-take-rail-title {
+  font-size: 10px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--ink-tertiary);
+  text-align: center;
+}
+
+.dd-take-card {
+  position: relative;
+  border-radius: 10px;
+  border: 1.5px solid var(--border-hairline);
+  background: var(--bg-surface-2);
+  padding: 4px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  cursor: pointer;
+  text-align: left;
+  transition: border-color 140ms ease, transform 120ms ease, background 140ms ease;
+}
+.dd-take-card:hover {
+  border-color: var(--border-strong);
+  transform: translateY(-1px);
+}
+.dd-take-card.active {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+
+.dd-take-thumb {
+  position: relative;
+  width: 100%;
+  aspect-ratio: 16 / 10;
+  border-radius: 6px;
+  overflow: hidden;
+  background: #0b0c10;
+  display: grid;
+  place-items: center;
+  color: #71717a;
+}
+.dd-take-thumb img,
+.dd-take-thumb video {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.dd-take-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 10px;
+  font-weight: 700;
+  color: var(--ink-primary);
+  padding: 0 2px;
+}
+
+.dd-take-selected-tag {
+  font-size: 9px;
+  font-weight: 650;
+  color: var(--status-edited);
+  text-align: center;
+  background: var(--status-edited-bg);
+  border-radius: 4px;
+  padding: 1px 4px;
+}
+
+/* ── 4. Bottom Grouped Filmstrip ────────────────────────────────────────── */
+.dd-filmstrip-bar {
+  flex-shrink: 0;
+  border-top: 1px solid var(--border-hairline);
+  background: var(--bg-glass);
+  backdrop-filter: blur(20px);
+  padding: 8px 16px;
+  display: flex;
+  align-items: stretch;
+  gap: 12px;
+  min-height: 102px;
+}
+
+.dd-filmstrip-scroll {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: stretch;
+  gap: 12px;
+  overflow-x: auto;
+  padding-bottom: 2px;
+}
+
+.dd-film-group {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding-right: 12px;
+  border-right: 1px solid var(--border-hairline);
+  flex-shrink: 0;
+}
+.dd-film-group:last-child {
+  border-right: none;
+  padding-right: 0;
+}
+
+.dd-film-group-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 10.5px;
+  font-weight: 650;
+  color: var(--ink-secondary);
+  white-space: nowrap;
+}
+.dd-film-group-meta {
+  font-size: 10px;
+  color: var(--ink-tertiary);
+  font-weight: 500;
+}
+
+.dd-film-cards {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+
+.dd-film-card {
+  position: relative;
+  width: 112px;
+  border-radius: 10px;
+  border: 1.5px solid var(--border-hairline);
+  background: var(--bg-surface);
+  padding: 4px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  cursor: pointer;
+  flex-shrink: 0;
+  text-align: left;
+  transition: border-color 140ms ease, transform 120ms ease, box-shadow 140ms ease;
+}
+.dd-film-card:hover {
+  border-color: var(--border-strong);
+  transform: translateY(-1px);
+}
+.dd-film-card.selected {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 2.5px var(--accent-soft);
+}
+.dd-film-card.drag-over {
+  border-color: var(--accent);
+  transform: scale(1.03);
+}
+
+.dd-film-thumb {
+  position: relative;
+  width: 100%;
+  height: 48px;
+  border-radius: 6px;
+  overflow: hidden;
+  background: #0b0c10;
+  display: grid;
+  place-items: center;
+  color: #71717a;
+}
+.dd-film-thumb img,
+.dd-film-thumb video {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.dd-film-status-dot {
+  position: absolute;
+  top: 4px;
+  left: 4px;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  border: 1px solid rgba(0, 0, 0, 0.35);
+}
+.dd-film-status-dot.ready {
+  background: #34d399;
+}
+.dd-film-status-dot.pending {
+  background: rgba(255, 255, 255, 0.38);
+}
+
+.dd-film-take-badge {
+  position: absolute;
+  bottom: 3px;
+  right: 3px;
+  font-size: 9px;
+  font-weight: 700;
+  padding: 0 4px;
+  border-radius: 4px;
+  background: rgba(14, 15, 20, 0.78);
+  color: #f5f5f7;
+}
+
+.dd-film-info {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
+  font-size: 10.5px;
+  color: var(--ink-primary);
+  padding: 0 2px;
+}
+
+.dd-filmstrip-dock {
+  flex-shrink: 0;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  align-items: flex-end;
+  gap: 6px;
+  padding-left: 12px;
+  border-left: 1px solid var(--border-hairline);
+}
+
+.dd-dock-stats {
+  font-size: 11.5px;
+  color: var(--ink-secondary);
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.dd-dock-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+/* ── 5. Script Reference Slide-over Drawer ──────────────────────────────── */
+.dd-script-drawer {
+  position: absolute;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  width: min(380px, 86%);
+  background: var(--bg-glass-strong);
+  backdrop-filter: blur(28px) saturate(180%);
+  border-left: 1px solid var(--border-strong);
+  box-shadow: var(--shadow-float);
+  z-index: 48;
+  display: flex;
+  flex-direction: column;
+}
+
+.dd-script-drawer-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 12px 14px;
+  border-bottom: 1px solid var(--border-hairline);
+}
+
+.dd-script-drawer-body {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 14px 16px;
+  font-size: 12.5px;
+  line-height: 1.7;
+  color: var(--ink-primary);
+  white-space: pre-wrap;
+}
+
+/* ── 6. List Outline View ───────────────────────────────────────────────── */
+.dd-list-wrap {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 16px 20px;
+}
+
+.dd-list-thumb {
+  width: 64px;
+  height: 38px;
+  border-radius: 7px;
+  overflow: hidden;
+  background: #0b0c10;
+  border: 1px solid var(--border-hairline);
+  display: grid;
+  place-items: center;
+  color: #71717a;
+}
+.dd-list-thumb img,
+.dd-list-thumb video {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+/* ── 7. Empty State ─────────────────────────────────────────────────────── */
+.dd-empty-stage {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 28px;
+}
+
+.dd-empty-card {
+  max-width: 560px;
+  width: 100%;
+  border-radius: 20px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-hairline);
+  box-shadow: var(--shadow-card);
+  padding: 34px 28px;
+  text-align: center;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 14px;
+}
+
+.dd-empty-icon {
+  width: 52px;
+  height: 52px;
+  border-radius: 16px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  display: grid;
+  place-items: center;
+}

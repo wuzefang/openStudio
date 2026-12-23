@@ -1,0 +1,41 @@
+{
+  "name": "auteur",
+  "private": true,
+  "version": "0.1.0",
+  "description": "Auteur — Personal AI-Native Short Drama Director Studio (Tauri v2 + Rust + Apple-crafted Desktop UI)",
+  "type": "module",
+  "bin": {
+    "auteur": "./server/cli.mjs",
+    "auteur-mcp": "./server/mcp-stdio.mjs"
+  },
+  "scripts": {
+    "dev": "concurrently -n API,UI -c cyan,blue \"node server/index.mjs\" \"vite\"",
+    "dev:ui": "vite",
+    "dev:server": "node server/index.mjs",
+    "mcp:stdio": "node server/mcp-stdio.mjs",
+    "cli": "node server/cli.mjs",
+    "build": "tsc --noEmit && vite build",
+    "preview": "vite preview",
+    "tauri": "tauri",
+    "tauri:dev": "tauri dev",
+    "tauri:build": "tauri build"
+  },
+  "dependencies": {
+    "@xyflow/react": "^13.1.0",
+    "lucide-react": "^0.469.0",
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1",
+    "three": "^0.188.0"
+  },
+  "devDependencies": {
+    "@tauri-apps/api": "^2.2.0",
+    "@tauri-apps/cli": "^2.2.0",
+    "@types/react": "^18.3.18",
+    "@types/react-dom": "^18.3.5",
+    "@types/three": "^0.188.0",
+    "@vitejs/plugin-react": "^4.3.4",
+    "concurrently": "^9.1.2",
+    "typescript": "^5.7.2",
+    "vite": "^6.0.7"
+  }
+}

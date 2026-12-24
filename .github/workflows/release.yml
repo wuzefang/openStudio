@@ -134,8 +134,14 @@ jobs:
       - name: Download all release artifacts
         uses: actions/download-artifact@v4
         with:
-          path: dist-release
+          path: dist-raw
           merge-multiple: true
+
+      - name: Flatten release installers into dist-release
+        run: |
+          mkdir -p dist-release
+          find dist-raw -type f \( -name '*.dmg' -o -name '*.exe' -o -name '*.msi' \) -exec cp -f {} dist-release/ \;
+          ls -lh dist-release
 
       - name: Determine release tag
         id: meta

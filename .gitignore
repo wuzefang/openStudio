@@ -5,8 +5,10 @@ node_modules/
 # Build outputs
 dist/
 dist-ssr/
+release/
 src-tauri/target/
 src-tauri/gen/
+src-tauri/resources/
 
 # User workspaces, local DBs, secrets & runtime state (NEVER commit)
 workspaces/

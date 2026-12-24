@@ -1,0 +1,169 @@
+name: Build & Publish OpenStudio Desktop Releases
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag (e.g. v0.1.0)'
+        required: false
+        default: 'v0.1.0'
+
+permissions:
+  contents: write
+
+env:
+  NODE_BUNDLE_VERSION: '22.14.0'
+
+jobs:
+  build-macos:
+    name: macOS (${{ matrix.arch }})
+    runs-on: macos-14
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: arm64
+            node_arch: arm64
+          - arch: x64
+            node_arch: x64
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 12
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: 'pnpm'
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile || pnpm install
+
+      - name: Download Node.js ${{ env.NODE_BUNDLE_VERSION }} runtime (${{ matrix.node_arch }})
+        run: |
+          curl -fsSL "https://nodejs.org/dist/v${NODE_BUNDLE_VERSION}/node-v${NODE_BUNDLE_VERSION}-darwin-${{ matrix.node_arch }}.tar.gz" -o /tmp/node-bundle.tar.gz
+          mkdir -p /tmp/node-bundle
+          tar -xzf /tmp/node-bundle.tar.gz -C /tmp/node-bundle --strip-components=1
+
+      - name: Build OpenStudio macOS .app & .dmg (${{ matrix.arch }})
+        env:
+          OPENSTUDIO_ARCH: ${{ matrix.arch }}
+          OPENSTUDIO_NODE_BIN: /tmp/node-bundle/bin/node
+        run: bash scripts/build-mac-app.sh
+
+      - name: Upload macOS DMG artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: openstudio-macos-${{ matrix.arch }}
+          path: release/*.dmg
+
+  build-windows:
+    name: Windows (x64)
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 12
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: 'pnpm'
+
+      - name: Setup Rust stable
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile || pnpm install
+
+      - name: Build frontend & icons
+        run: |
+          pnpm build
+          node scripts/generate-icons.mjs
+
+      - name: Stage bundled Node 22 + server + dist into src-tauri/resources
+        shell: pwsh
+        run: |
+          $nodeZip = "$env:TEMP\node-win-x64.zip"
+          Invoke-WebRequest -Uri "https://nodejs.org/dist/v$($env:NODE_BUNDLE_VERSION)/node-v$($env:NODE_BUNDLE_VERSION)-win-x64.zip" -OutFile $nodeZip
+          Expand-Archive -Path $nodeZip -DestinationPath "$env:TEMP\node-win" -Force
+          $nodeDir = Get-ChildItem "$env:TEMP\node-win" -Directory | Select-Object -First 1
+          New-Item -ItemType Directory -Force -Path "src-tauri\resources\node" | Out-Null
+          New-Item -ItemType Directory -Force -Path "src-tauri\resources\app" | Out-Null
+          Copy-Item "$($nodeDir.FullName)\node.exe" "src-tauri\resources\node\node.exe" -Force
+          Copy-Item "server" "src-tauri\resources\app\server" -Recurse -Force
+          Copy-Item "dist" "src-tauri\resources\app\dist" -Recurse -Force
+          Copy-Item "package.json" "src-tauri\resources\app\package.json" -Force
+
+      - name: Build Tauri Windows installers (.exe / .msi)
+        run: pnpm tauri build
+
+      - name: Upload Windows installer artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: openstudio-windows-x64
+          path: |
+            src-tauri/target/release/bundle/nsis/*.exe
+            src-tauri/target/release/bundle/msi/*.msi
+
+  publish-release:
+    name: Publish GitHub Release
+    needs: [build-macos, build-windows]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download all release artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: dist-release
+          merge-multiple: true
+
+      - name: Determine release tag
+        id: meta
+        run: |
+          if [[ "${GITHUB_REF}" == refs/tags/* ]]; then
+            TAG="${GITHUB_REF#refs/tags/}"
+          else
+            TAG="${{ github.event.inputs.tag || 'v0.1.0' }}"
+          fi
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.meta.outputs.tag }}
+          name: OpenStudio ${{ steps.meta.outputs.tag }}
+          draft: false
+          prerelease: false
+          generate_release_notes: true
+          body: |
+            ## OpenStudio ${{ steps.meta.outputs.tag }} 桌面版发布
+
+            **开箱即用的本地优先 AI 影视 / 短剧 / 无限画布创作工作室**（内置 Node 22 运行时，无需安装任何命令行环境）。
+
+            ### 安装包下载
+            - **macOS (Apple Silicon M1/M2/M3/M4)**：`OpenStudio-*-macos-arm64.dmg`
+            - **macOS (Intel)**：`OpenStudio-*-macos-x64.dmg`
+            - **Windows (64-bit)**：`OpenStudio_*_x64-setup.exe` 或 `.msi`
+
+            > **macOS 首次打开提示**：开源免费版暂未附带 Apple Developer 付费公证签名。如果双击提示“无法验证开发者”，右键应用选择「打开」或在终端执行 `xattr -cr /Applications/OpenStudio.app` 即可正常启动。
+
+            ### 核心特性
+            - **Cinema Studio 导演光学栈 + 12 张 DoP 视觉运镜卡**：机身/胶片、焦段、光圈、布光与模型方言自动编译
+            - **Popcorn 两阶段并发出片**：批量出关键帧（自动注入 `@资产` 多图参考）→ 锁定定稿 → 批量转视频
+            - **通用 Agent 控制面（51 个 MCP 工具）**：支持 Claude Code / Codex / Antigravity (AGY) / Cursor 零摩擦协同，严格守护 `locked` 定稿红线
+            - **1 分钟快速接入 6 大模型厂商**：火山方舟 / Gemini / 可灵 / OpenAI 中转 / Fal.ai / 本机 ComfyUI
+            - **自包含剪映专业版草稿导出**：输出 `draft_content.json` + `draft_meta_info.json` + `Resources/`（含 PNG 占位卡）
+          files: dist-release/*

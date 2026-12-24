@@ -1,10 +1,12 @@
 {
-  "name": "auteur",
+  "name": "openstudio",
   "private": true,
   "version": "0.1.0",
-  "description": "Auteur — Personal AI-Native Short Drama Director Studio (Tauri v2 + Rust + Apple-crafted Desktop UI)",
+  "description": "OpenStudio — Local-first AI-Native Desktop Creative Workstation for Short Dramas, Film/TV & Infinite Canvas Workflows",
   "type": "module",
   "bin": {
+    "openstudio": "./server/cli.mjs",
+    "openstudio-mcp": "./server/mcp-stdio.mjs",
     "auteur": "./server/cli.mjs",
     "auteur-mcp": "./server/mcp-stdio.mjs"
   },
@@ -12,9 +14,11 @@
     "dev": "concurrently -n API,UI -c cyan,blue \"node server/index.mjs\" \"vite\"",
     "dev:ui": "vite",
     "dev:server": "node server/index.mjs",
+    "start": "node server/index.mjs",
     "mcp:stdio": "node server/mcp-stdio.mjs",
     "cli": "node server/cli.mjs",
     "build": "tsc --noEmit && vite build",
+    "build:mac": "bash scripts/build-mac-app.sh",
     "preview": "vite preview",
     "tauri": "tauri",
     "tauri:dev": "tauri dev",

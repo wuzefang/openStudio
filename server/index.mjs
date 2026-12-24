@@ -99,8 +99,13 @@ import {
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const PROJECT_ROOT = path.resolve(__dirname, '..');
-const WORKSPACES_BASE = path.join(PROJECT_ROOT, 'workspaces');
-const PORT = Number(process.env.AUTEUR_PORT || 4789);
+const WORKSPACES_BASE = path.resolve(
+  process.env.OPENSTUDIO_DATA_DIR ||
+    process.env.AUTEUR_WORKSPACES_BASE ||
+    path.join(PROJECT_ROOT, 'workspaces')
+);
+const DIST_DIR = path.resolve(process.env.OPENSTUDIO_DIST_DIR || path.join(PROJECT_ROOT, 'dist'));
+const PORT = Number(process.env.OPENSTUDIO_PORT || process.env.AUTEUR_PORT || 4789);
 
 fs.mkdirSync(WORKSPACES_BASE, { recursive: true });
 let studioAuth = loadOrCreateAuthToken(WORKSPACES_BASE);
@@ -2847,6 +2852,66 @@ function serveMediaFile(req, res, baseDir, relName) {
   }
 }
 
+const STATIC_SPA_MIME = {
+  '.html': 'text/html; charset=utf-8',
+  '.js': 'application/javascript; charset=utf-8',
+  '.mjs': 'application/javascript; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.json': 'application/json; charset=utf-8',
+  '.svg': 'image/svg+xml',
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.webp': 'image/webp',
+  '.ico': 'image/x-icon',
+  '.woff': 'font/woff',
+  '.woff2': 'font/woff2',
+  '.ttf': 'font/ttf',
+};
+
+function tryServeBuiltSpa(req, res, pathname) {
+  if (req.method !== 'GET' && req.method !== 'HEAD') return false;
+  if (
+    pathname.startsWith('/api/') ||
+    pathname === '/mcp' ||
+    pathname.startsWith('/media/') ||
+    pathname.startsWith('/shared-assets-media/') ||
+    pathname.startsWith('/exports/') ||
+    pathname.startsWith('/project-media/')
+  ) {
+    return false;
+  }
+  const indexHtml = path.join(DIST_DIR, 'index.html');
+  if (!fs.existsSync(indexHtml)) return false;
+
+  const relPath = pathname === '/' ? 'index.html' : pathname.replace(/^\/+/, '');
+  const candidate = resolveContainedFile(DIST_DIR, relPath);
+  const filePath =
+    candidate && fs.existsSync(candidate) && fs.statSync(candidate).isFile()
+      ? candidate
+      : !path.extname(relPath)
+        ? indexHtml
+        : null;
+
+  if (!filePath) return false;
+  const ext = path.extname(filePath).toLowerCase();
+  const contentType = STATIC_SPA_MIME[ext] || 'application/octet-stream';
+  const isHashedAsset = filePath.includes(`${path.sep}assets${path.sep}`);
+  const stat = fs.statSync(filePath);
+  res.writeHead(200, {
+    'Content-Type': contentType,
+    'Content-Length': stat.size,
+    'Cache-Control': isHashedAsset ? 'public, max-age=31536000, immutable' : 'no-cache',
+    ...getCorsHeadersForRes(res),
+  });
+  if (req.method === 'HEAD') {
+    res.end();
+  } else {
+    fs.createReadStream(filePath).pipe(res);
+  }
+  return true;
+}
+
 const server = http.createServer(async (req, res) => {
   if (!isAllowedHostHeader(req.headers.host)) {
     res.writeHead(403, { 'Content-Type': 'application/json; charset=utf-8' });
@@ -2873,6 +2938,21 @@ const server = http.createServer(async (req, res) => {
   const pathname = urlObj.pathname;
 
   try {
+    if (req.method === 'GET' && pathname === '/api/health') {
+      sendJson(res, 200, {
+        ok: true,
+        name: 'OpenStudio',
+        version: '0.1.0',
+        port: PORT,
+        hasDist: fs.existsSync(path.join(DIST_DIR, 'index.html')),
+      });
+      return;
+    }
+
+    if (tryServeBuiltSpa(req, res, pathname)) {
+      return;
+    }
+
     if (req.method === 'GET' && pathname === '/api/auth/bootstrap') {
       if (!canBootstrapLocalSession(req, PORT)) {
         sendJson(res, 403, { ok: false, error: 'Forbidden bootstrap origin' });

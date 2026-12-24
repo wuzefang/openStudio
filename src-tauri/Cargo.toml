@@ -1,12 +1,12 @@
 [package]
-name = "auteur"
+name = "openstudio"
 version = "0.1.0"
-description = "Auteur — Personal AI-Native Short Drama Director Desktop App"
-authors = ["Auteur Studio"]
+description = "OpenStudio — Local-first AI-Native Desktop Creative Workstation"
+authors = ["OpenStudio"]
 edition = "2021"
 
 [lib]
-name = "auteur_lib"
+name = "openstudio_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
 
 [build-dependencies]
@@ -16,10 +16,3 @@ tauri-build = { version = "2", features = [] }
 tauri = { version = "2", features = [] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-tokio = { version = "1", features = ["full"] }
-uuid = { version = "1", features = ["v4"] }
-chrono = { version = "0.4", features = ["serde"] }
-notify = "7"
-reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
-thiserror = "2"
-base64 = "0.22"

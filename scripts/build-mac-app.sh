@@ -24,21 +24,29 @@ esac
 RELEASE_DIR="$ROOT_DIR/release"
 APP_DIR="$RELEASE_DIR/OpenStudio.app"
 DMG_STAGING="$RELEASE_DIR/dmg-staging-$ARCH"
+DMG_RAW="$RELEASE_DIR/openstudio-raw-$ARCH"
 DMG_PATH="$RELEASE_DIR/OpenStudio-${VERSION}-macos-${ARCH}.dmg"
+MACOS_SDK="$(xcrun --show-sdk-path)"
 
-echo "==> [1/6] Building frontend production bundle..."
 cd "$ROOT_DIR"
-pnpm build
+if [ "${OPENSTUDIO_SKIP_FRONTEND_BUILD:-0}" != "1" ]; then
+  echo "==> [1/6] Building frontend production bundle..."
+  pnpm build
 
-echo "==> [2/6] Generating OpenStudio app icons..."
-node "$ROOT_DIR/scripts/generate-icons.mjs"
+  echo "==> [2/6] Generating OpenStudio app icons..."
+  node "$ROOT_DIR/scripts/generate-icons.mjs"
+else
+  echo "==> [1-2/6] Reusing prebuilt dist/ and icons..."
+fi
 
 echo "==> [3/6] Compiling native macOS launcher ($SWIFT_TARGET)..."
-rm -rf "$APP_DIR" "$DMG_STAGING" "$DMG_PATH"
+rm -rf "$APP_DIR" "$DMG_STAGING" "${DMG_RAW}.dmg" "$DMG_PATH"
 mkdir -p "$APP_DIR/Contents/MacOS" "$APP_DIR/Contents/Resources/node/bin" "$APP_DIR/Contents/Resources/app"
 
 swiftc \
   -O \
+  -swift-version 5 \
+  -sdk "$MACOS_SDK" \
   -target "$SWIFT_TARGET" \
   -framework Cocoa \
   -framework WebKit \
@@ -105,13 +113,20 @@ mkdir -p "$DMG_STAGING"
 cp -R "$APP_DIR" "$DMG_STAGING/OpenStudio.app"
 ln -s /Applications "$DMG_STAGING/Applications"
 
-hdiutil create \
-  -volname "OpenStudio ${VERSION}" \
-  -srcfolder "$DMG_STAGING" \
-  -ov \
-  -format UDZO \
-  "$DMG_PATH" >/dev/null
+# Use mountless hdiutil makehybrid + convert so CI runners (macOS 15+) never hit
+# Spotlight/XProtect "hdiutil: create failed - Resource busy" mount locks.
+hdiutil makehybrid \
+  -hfs \
+  -hfs-volume-name "OpenStudio ${VERSION}" \
+  -o "$DMG_RAW" \
+  "$DMG_STAGING"
 
-rm -rf "$DMG_STAGING"
+hdiutil convert \
+  "${DMG_RAW}.dmg" \
+  -format UDZO \
+  -ov \
+  -o "$DMG_PATH"
+
+rm -rf "$DMG_STAGING" "${DMG_RAW}.dmg"
 ls -lh "$DMG_PATH"
 echo "SUCCESS: $DMG_PATH"

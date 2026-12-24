@@ -19,16 +19,8 @@ env:
 
 jobs:
   build-macos:
-    name: macOS (${{ matrix.arch }})
+    name: macOS (arm64 + x64)
     runs-on: macos-latest
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - arch: arm64
-            node_arch: arm64
-          - arch: x64
-            node_arch: x64
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -47,22 +39,37 @@ jobs:
       - name: Install dependencies
         run: pnpm install --frozen-lockfile || pnpm install
 
-      - name: Download Node.js ${{ env.NODE_BUNDLE_VERSION }} runtime (${{ matrix.node_arch }})
+      - name: Build frontend & app icons
         run: |
-          curl -fsSL "https://nodejs.org/dist/v${NODE_BUNDLE_VERSION}/node-v${NODE_BUNDLE_VERSION}-darwin-${{ matrix.node_arch }}.tar.gz" -o /tmp/node-bundle.tar.gz
-          mkdir -p /tmp/node-bundle
-          tar -xzf /tmp/node-bundle.tar.gz -C /tmp/node-bundle --strip-components=1
+          pnpm build
+          node scripts/generate-icons.mjs
 
-      - name: Build OpenStudio macOS .app & .dmg (${{ matrix.arch }})
+      - name: Download Node.js ${{ env.NODE_BUNDLE_VERSION }} macOS runtimes (arm64 & x64)
+        run: |
+          for arch in arm64 x64; do
+            curl -fsSL "https://nodejs.org/dist/v${NODE_BUNDLE_VERSION}/node-v${NODE_BUNDLE_VERSION}-darwin-${arch}.tar.gz" -o "/tmp/node-${arch}.tar.gz"
+            mkdir -p "/tmp/node-${arch}"
+            tar -xzf "/tmp/node-${arch}.tar.gz" -C "/tmp/node-${arch}" --strip-components=1
+          done
+
+      - name: Build OpenStudio macOS DMG (arm64)
         env:
-          OPENSTUDIO_ARCH: ${{ matrix.arch }}
-          OPENSTUDIO_NODE_BIN: /tmp/node-bundle/bin/node
+          OPENSTUDIO_ARCH: arm64
+          OPENSTUDIO_NODE_BIN: /tmp/node-arm64/bin/node
+          OPENSTUDIO_SKIP_FRONTEND_BUILD: '1'
         run: bash scripts/build-mac-app.sh
 
-      - name: Upload macOS DMG artifact
+      - name: Build OpenStudio macOS DMG (x64)
+        env:
+          OPENSTUDIO_ARCH: x64
+          OPENSTUDIO_NODE_BIN: /tmp/node-x64/bin/node
+          OPENSTUDIO_SKIP_FRONTEND_BUILD: '1'
+        run: bash scripts/build-mac-app.sh
+
+      - name: Upload macOS DMG artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: openstudio-macos-${{ matrix.arch }}
+          name: openstudio-macos
           path: release/*.dmg
 
   build-windows:

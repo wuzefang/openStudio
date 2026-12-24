@@ -6,15 +6,19 @@ import {
   ChevronUp,
   Coins,
   Film,
+  Image as ImageIcon,
   Layers,
   Loader2,
   Mic,
+  Palette,
   Route,
   Sparkles,
+  Video,
   Volume2,
 } from 'lucide-react';
 import { api } from '../api';
 import type { CanvasNode, Shot, WorkspaceState } from '../types';
+import { triggerBatchJobsRefresh } from './BatchQueueDrawer';
 import { TakeCompareModal } from './TakeCompareModal';
 
 interface ProductionIntelligenceBarProps {
@@ -42,7 +46,14 @@ export const ProductionIntelligenceBar: React.FC<ProductionIntelligenceBarProps>
   const [preferLocal, setPreferLocal] = useState(false);
   const [routing, setRouting] = useState(false);
   const [ttsBusy, setTtsBusy] = useState(false);
+  const [batchTtsBusy, setBatchTtsBusy] = useState(false);
+  const [queueBusy, setQueueBusy] = useState<'image' | 'video' | null>(null);
   const [lipBusy, setLipBusy] = useState(false);
+  const [stylePresets, setStylePresets] = useState<
+    Array<{ id: string; name: string; category: string; accent: string; stylePrompt: string }>
+  >([]);
+  const [activeStyleId, setActiveStyleId] = useState<string>('');
+  const [applyingStyle, setApplyingStyle] = useState(false);
   const [summary, setSummary] = useState<{
     budgetCapUsd: number;
     actualSpentUsd: number;
@@ -64,6 +75,16 @@ export const ProductionIntelligenceBar: React.FC<ProductionIntelligenceBarProps>
   useEffect(() => {
     void refreshBudget();
   }, [refreshBudget, shots.length, selectedShot?.updatedAt, selectedShot?.costUsd]);
+
+  useEffect(() => {
+    if (!expanded || stylePresets.length > 0) return;
+    api
+      .getStylePresets()
+      .then((res) => {
+        if (res?.ok && Array.isArray(res.presets)) setStylePresets(res.presets);
+      })
+      .catch(() => {});
+  }, [expanded, stylePresets.length]);
 
   const linkedNode = useMemo(
     () => (selectedShot ? canvasNodes.find((n) => n.refId === selectedShot.id) || null : null),
@@ -106,6 +127,46 @@ export const ProductionIntelligenceBar: React.FC<ProductionIntelligenceBarProps>
     }
   };
 
+  const handleBatchTts = async () => {
+    setBatchTtsBusy(true);
+    try {
+      const res = await api.enqueueBatchTts({ episodeId });
+      triggerBatchJobsRefresh();
+      onToast?.(`全集配音已入队（${res.job?.total || 0} 镜）`);
+    } catch (err) {
+      onToast?.(`全集配音失败：${(err as Error).message}`);
+    } finally {
+      setBatchTtsBusy(false);
+    }
+  };
+
+  const handleEnqueueBatch = async (kind: 'image' | 'video') => {
+    setQueueBusy(kind);
+    try {
+      const res = await api.enqueueBatchShots({ episodeId, kind });
+      triggerBatchJobsRefresh();
+      onToast?.(`已入队并发生成 ${res.job?.total || 0} 个${kind === 'image' ? '关键帧' : '视频'}`);
+    } catch (err) {
+      onToast?.(`入队失败：${(err as Error).message}`);
+    } finally {
+      setQueueBusy(null);
+    }
+  };
+
+  const handleApplyStyle = async (presetId: string, name: string) => {
+    setApplyingStyle(true);
+    try {
+      const res = await api.applyStylePreset({ presetId, applyAll: true });
+      if (res.state) onWorkspaceUpdated?.(res.state);
+      setActiveStyleId(presetId);
+      onToast?.(`已锁定画风：${name}`);
+    } catch (err) {
+      onToast?.(`画风锁定失败：${(err as Error).message}`);
+    } finally {
+      setApplyingStyle(false);
+    }
+  };
+
   const handleRunLipSync = async () => {
     if (!selectedShot) return;
     setLipBusy(true);
@@ -128,6 +189,7 @@ export const ProductionIntelligenceBar: React.FC<ProductionIntelligenceBarProps>
   };
 
   const dirtyCount = shots.filter((s) => Boolean(s.dirtyReason)).length;
+  const dialogueShotsCount = shots.filter((s) => Boolean(s.dialogue?.trim())).length;
 
   return (
     <>
@@ -147,11 +209,18 @@ export const ProductionIntelligenceBar: React.FC<ProductionIntelligenceBarProps>
             {summary && (
               <span
                 className="runtime-pill mono"
-                style={summary.overBudget ? { color: 'var(--danger)', borderColor: 'var(--danger)' } : undefined}
+                style={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: 5,
+                  ...(summary.overBudget ? { color: 'var(--danger)', borderColor: 'var(--danger)' } : {}),
+                }}
                 title={`已花 $${summary.actualSpentUsd.toFixed(2)} · 返工 $${summary.rerollCostUsd.toFixed(2)} · 预算 $${summary.budgetCapUsd}`}
               >
-                <Coins size={11} />
-                ${summary.actualSpentUsd.toFixed(2)} / ${summary.projectedTotalUsd.toFixed(2)}
+                <Coins size={11} style={{ flexShrink: 0 }} />
+                <span>
+                  ${summary.actualSpentUsd.toFixed(2)} / ${summary.projectedTotalUsd.toFixed(2)}
+                </span>
               </span>
             )}
             {dirtyCount > 0 && (
@@ -203,6 +272,17 @@ export const ProductionIntelligenceBar: React.FC<ProductionIntelligenceBarProps>
 
             <button
               type="button"
+              className="btn btn-secondary btn-sm"
+              disabled={batchTtsBusy || dialogueShotsCount === 0}
+              onClick={() => void handleBatchTts()}
+              title="按角色声线并发生成本集全部对白配音"
+            >
+              {batchTtsBusy ? <Loader2 size={12} className="studio-spin" /> : <Mic size={12} />}
+              全集配音
+            </button>
+
+            <button
+              type="button"
               className="btn btn-primary btn-sm"
               disabled={routing || shots.length === 0}
               onClick={() => void handleSmartRouteEpisode()}
@@ -216,7 +296,7 @@ export const ProductionIntelligenceBar: React.FC<ProductionIntelligenceBarProps>
               type="button"
               className="btn btn-ghost btn-sm"
               onClick={() => setExpanded((v) => !v)}
-              title="展开档位策略、首尾帧与原生音画设置"
+              title="展开画风锁、并发队列、档位策略与首尾帧设置"
             >
               {expanded ? <ChevronUp size={13} /> : <ChevronDown size={13} />}
             </button>
@@ -257,72 +337,126 @@ export const ProductionIntelligenceBar: React.FC<ProductionIntelligenceBarProps>
           <div
             style={{
               display: 'flex',
-              alignItems: 'center',
-              gap: 10,
-              flexWrap: 'wrap',
+              flexDirection: 'column',
+              gap: 8,
               paddingTop: 6,
               borderTop: '1px solid var(--border-hairline)',
             }}
           >
-            <div style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
-              <Route size={12} color="var(--ink-tertiary)" />
-              {(['draft', 'balanced', 'cinema'] as const).map((m) => (
+            <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+              <div style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+                <Route size={12} color="var(--ink-tertiary)" />
+                {(['draft', 'balanced', 'cinema'] as const).map((m) => (
+                  <button
+                    key={m}
+                    type="button"
+                    className={`btn btn-sm ${!preferLocal && budgetMode === m ? 'btn-primary' : 'btn-ghost'}`}
+                    onClick={() => {
+                      setPreferLocal(false);
+                      setBudgetMode(m);
+                    }}
+                  >
+                    {m === 'draft' ? '草稿' : m === 'balanced' ? '均衡' : '旗舰'}
+                  </button>
+                ))}
                 <button
-                  key={m}
                   type="button"
-                  className={`btn btn-sm ${!preferLocal && budgetMode === m ? 'btn-primary' : 'btn-ghost'}`}
-                  onClick={() => {
-                    setPreferLocal(false);
-                    setBudgetMode(m);
-                  }}
+                  className={`btn btn-sm ${preferLocal ? 'btn-primary' : 'btn-ghost'}`}
+                  onClick={() => setPreferLocal((v) => !v)}
                 >
-                  {m === 'draft' ? '草稿' : m === 'balanced' ? '均衡' : '旗舰'}
+                  本机 $0
                 </button>
-              ))}
-              <button
-                type="button"
-                className={`btn btn-sm ${preferLocal ? 'btn-primary' : 'btn-ghost'}`}
-                onClick={() => setPreferLocal((v) => !v)}
-              >
-                本机 $0
-              </button>
+              </div>
+
+              <div style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+                <button
+                  type="button"
+                  className="btn btn-secondary btn-sm"
+                  disabled={queueBusy !== null || shots.length === 0}
+                  onClick={() => void handleEnqueueBatch('image')}
+                  title="将本集未锁定分镜送入后台并发队列出关键帧"
+                >
+                  {queueBusy === 'image' ? <Loader2 size={11} className="studio-spin" /> : <ImageIcon size={11} />}
+                  队列出图
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-secondary btn-sm"
+                  disabled={queueBusy !== null || shots.length === 0}
+                  onClick={() => void handleEnqueueBatch('video')}
+                  title="将本集未锁定分镜送入后台并发队列转视频"
+                >
+                  {queueBusy === 'video' ? <Loader2 size={11} className="studio-spin" /> : <Video size={11} />}
+                  队列转视频
+                </button>
+              </div>
+
+              {selectedShot && (
+                <>
+                  <label
+                    style={{
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      gap: 5,
+                      fontSize: 12,
+                      cursor: 'pointer',
+                      padding: '3px 8px',
+                      borderRadius: 8,
+                      background: selectedShot.generateAudio ? 'var(--accent-soft)' : 'var(--bg-subtle)',
+                    }}
+                  >
+                    <input
+                      type="checkbox"
+                      checked={Boolean(selectedShot.generateAudio)}
+                      onChange={(e) => void onPatchShot(selectedShot.id, { generateAudio: e.target.checked })}
+                    />
+                    <Volume2 size={12} />
+                    原生音画
+                  </label>
+
+                  <div style={{ display: 'inline-flex', alignItems: 'center', gap: 6, flex: '1 1 180px' }}>
+                    <Film size={12} color="var(--ink-tertiary)" />
+                    <input
+                      type="text"
+                      className="apple-input mono"
+                      style={{ height: 28, fontSize: 11.5 }}
+                      placeholder="尾帧图 URL"
+                      value={selectedShot.endFrameUrl || ''}
+                      onChange={(e) => void onPatchShot(selectedShot.id, { endFrameUrl: e.target.value })}
+                    />
+                  </div>
+                </>
+              )}
             </div>
 
-            {selectedShot && (
-              <>
-                <label
-                  style={{
-                    display: 'inline-flex',
-                    alignItems: 'center',
-                    gap: 5,
-                    fontSize: 12,
-                    cursor: 'pointer',
-                    padding: '3px 8px',
-                    borderRadius: 8,
-                    background: selectedShot.generateAudio ? 'var(--accent-soft)' : 'var(--bg-subtle)',
-                  }}
-                >
-                  <input
-                    type="checkbox"
-                    checked={Boolean(selectedShot.generateAudio)}
-                    onChange={(e) => void onPatchShot(selectedShot.id, { generateAudio: e.target.checked })}
-                  />
-                  <Volume2 size={12} />
-                  原生音画
-                </label>
-
-                <div style={{ display: 'inline-flex', alignItems: 'center', gap: 6, flex: '1 1 200px' }}>
-                  <Film size={12} color="var(--ink-tertiary)" />
-                  <input
-                    type="text"
-                    className="apple-input mono"
-                    style={{ height: 28, fontSize: 11.5 }}
-                    placeholder="尾帧图 URL"
-                    value={selectedShot.endFrameUrl || ''}
-                    onChange={(e) => void onPatchShot(selectedShot.id, { endFrameUrl: e.target.value })}
-                  />
-                </div>
-              </>
+            {stylePresets.length > 0 && (
+              <div style={{ display: 'flex', alignItems: 'center', gap: 5, flexWrap: 'wrap' }}>
+                <Palette size={12} color="var(--ink-tertiary)" />
+                {stylePresets.map((preset) => (
+                  <button
+                    key={preset.id}
+                    type="button"
+                    disabled={applyingStyle}
+                    className={`btn btn-sm ${activeStyleId === preset.id ? 'btn-primary' : 'btn-ghost'}`}
+                    style={{ gap: 5, padding: '2px 8px', fontSize: 11.5 }}
+                    title={preset.stylePrompt}
+                    onClick={() => void handleApplyStyle(preset.id, preset.name)}
+                  >
+                    <span
+                      style={{
+                        width: 6,
+                        height: 6,
+                        borderRadius: 99,
+                        background: preset.accent,
+                        border: activeStyleId === preset.id ? '1.5px solid rgba(255,255,255,0.9)' : 'none',
+                        display: 'inline-block',
+                        flexShrink: 0,
+                      }}
+                    />
+                    {preset.name}
+                  </button>
+                ))}
+              </div>
             )}
           </div>
         )}

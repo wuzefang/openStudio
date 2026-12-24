@@ -44,6 +44,7 @@ import type {
   Ownership,
   PrevizBlocking,
   Shot,
+  WorkspaceState,
 } from '../types';
 import {
   DirectorDeckBlocking,
@@ -650,6 +651,8 @@ interface Props {
   onOpenTimeline?: () => void;
   onGenerateFromScript?: () => Promise<void>;
   onBatchRunPipeline?: (kind: 'image' | 'video', shotIds: string[]) => Promise<void>;
+  onWorkspaceUpdated?: (next: WorkspaceState) => void;
+  onToast?: (msg: string) => void;
 }
 
 /* ============================================================================
@@ -678,6 +681,8 @@ export const StoryboardStudio: React.FC<Props> = ({
   onOpenTimeline,
   onGenerateFromScript,
   onBatchRunPipeline,
+  onWorkspaceUpdated,
+  onToast,
 }) => {
   const [viewMode, setViewMode] = useState<'deck' | 'list'>('deck');
   const [activeSceneFilter, setActiveSceneFilter] = useState<string>('ALL');
@@ -2340,6 +2345,8 @@ export const StoryboardStudio: React.FC<Props> = ({
                 canvasNodes={episode.canvasNodes}
                 selectedShot={selectedShot}
                 onPatchShot={onUpdateShot}
+                onWorkspaceUpdated={onWorkspaceUpdated}
+                onToast={onToast}
               />
 
               {/* ── MODULE B2: Cinema Studio Optical Stack & DoP Visual Motion Cards ── */}

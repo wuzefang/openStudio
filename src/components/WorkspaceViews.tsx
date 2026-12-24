@@ -31,6 +31,7 @@ import {
 } from 'lucide-react';
 import { AppleSelect } from './AppleSelect';
 import { MediaPoolPanel, type MediaPoolPanelProps } from './MediaPoolPanel';
+import { NovelSplitterModal } from './NovelSplitterModal';
 import { SkillPackPanel } from './SkillPackPanel';
 import type {
   AssetCard,
@@ -139,6 +140,8 @@ export const ScriptView: React.FC<{
   onSaveBible?: (patch: Partial<WorkspaceState['bible']>) => Promise<void>;
   onNavigateStage?: (stage: 'assets' | 'matrix' | 'studio' | 'canvas' | 'review') => void;
   onAskAgent?: (prefillPrompt: string) => void;
+  onWorkspaceUpdated?: (next: WorkspaceState) => void;
+  onToast?: (msg: string) => void;
 }> = ({
   episode,
   workspaceDir,
@@ -156,6 +159,8 @@ export const ScriptView: React.FC<{
   onSaveBible,
   onNavigateStage,
   onAskAgent,
+  onWorkspaceUpdated,
+  onToast,
 }) => {
   const [draft, setDraft] = useState(episode.scriptMd);
   const [dirty, setDirty] = useState(false);
@@ -165,6 +170,7 @@ export const ScriptView: React.FC<{
   const [uploadingScript, setUploadingScript] = useState(false);
   const [understanding, setUnderstanding] = useState(false);
   const [dragOverScript, setDragOverScript] = useState(false);
+  const [novelModalOpen, setNovelModalOpen] = useState(false);
   const [pipelineNotice, setPipelineNotice] = useState<{
     tone: 'info' | 'error';
     text: string;
@@ -350,11 +356,18 @@ export const ScriptView: React.FC<{
       <div className="stage-header">
         <div>
           <h1 className="stage-title">剧本正文 ({episode.code})</h1>
-          <p className="stage-subtitle">
-            上传或直接编写剧本，自动提取场次与顺场表 · 完成后点左侧或右上角进入「资产库」
-          </p>
         </div>
         <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
+          <button
+            type="button"
+            className="btn btn-secondary"
+            data-testid="open-novel-splitter"
+            onClick={() => setNovelModalOpen(true)}
+            title="粘贴小说章节或大纲，一键拆分多集、角色与分镜"
+          >
+            <BookOpen size={13} color="var(--accent)" />
+            小说拆剧
+          </button>
           {onAskAgent && (
             <button
               type="button"
@@ -377,6 +390,21 @@ export const ScriptView: React.FC<{
           </button>
         </div>
       </div>
+
+      <NovelSplitterModal
+        open={novelModalOpen}
+        onClose={() => setNovelModalOpen(false)}
+        onSuccess={(nextState, summary) => {
+          onWorkspaceUpdated?.(nextState);
+          onToast?.(summary);
+          setPipelineNotice({
+            tone: 'info',
+            text: summary,
+            jumpStage: onNavigateStage ? 'matrix' : undefined,
+            jumpLabel: '查看分集表',
+          });
+        }}
+      />
 
       <div className="stage-scroll" style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
         <input
@@ -447,10 +475,6 @@ export const ScriptView: React.FC<{
                 {understanding || extracting ? <Loader2 size={13} /> : <Wand2 size={13} />}
                 {understanding ? '解析拆场中…' : isEpisodic ? 'AI 理解并分集拆场' : 'AI 理解并拆场'}
               </button>
-
-              <span style={{ fontSize: 12, color: 'var(--ink-tertiary)' }}>
-                也可直接拖拽文件到此处，或在下方粘贴编写
-              </span>
             </div>
 
             {isEpisodic && (

@@ -42,6 +42,7 @@ import {
   TheatreModal,
   type PaletteCommand,
 } from './components/TheatreAndPalette';
+import { BatchQueueDrawer } from './components/BatchQueueDrawer';
 import { UpdateBanner } from './components/UpdateBanner';
 import type {
   AgentConnector,
@@ -2199,6 +2200,12 @@ export default function App() {
                 },
                 onNavigateStage: (stage) => setSection(stage),
                 onAskAgent: handleAskAgentWithPrompt,
+                onWorkspaceUpdated: (next) => {
+                  setState(next);
+                  void refreshStripboard();
+                  void refreshCatalog();
+                },
+                onToast: showToast,
               }}
               matrixProps={{
                 project: state.project,
@@ -2535,6 +2542,8 @@ export default function App() {
               onOpenTimeline={() => setSection('timeline')}
               onGenerateFromScript={() => handleGenerateStoryboardPipeline({ syncToCanvas: true })}
               onQuickExport={(fmt) => handleExport(fmt)}
+              onWorkspaceUpdated={setState}
+              onToast={showToast}
             />
           )}
 
@@ -2791,6 +2800,14 @@ export default function App() {
       />
 
       {toast && <div className="toast">{toast}</div>}
+      {section !== 'home' && (
+        <BatchQueueDrawer
+          onWorkspaceRefresh={() => {
+            api.getWorkspace().then(setState).catch(() => {});
+          }}
+          onToast={showToast}
+        />
+      )}
       <UpdateBanner />
     </div>
   );

@@ -9,7 +9,7 @@ import {
   summarizeEpisodeBudget,
   markDependentShotsDirty,
 } from '../server/costTracker.mjs';
-import { buildVideoGenerationPayload } from '../server/mediaProvider.mjs';
+import { buildVideoGenerationPayload, signKlingJwtToken } from '../server/mediaProvider.mjs';
 import {
   resolveCharacterVoiceBinding,
   probeLocalOnboardingEnv,
@@ -21,6 +21,10 @@ import {
   validateAndNormalizeSkillPack,
   mergeSkillsIntoList,
 } from '../server/skillPackService.mjs';
+import { resolveMediaBinary } from '../server/ffmpegBinary.mjs';
+import { createBatchJobQueue } from '../server/jobQueue.mjs';
+import { VISUAL_STYLE_PRESETS, findStylePreset } from '../server/stylePresets.mjs';
+import { splitNovelDeterministically } from '../server/novelSplitter.mjs';
 
 describe('2026 Smart Shot Router (server/smartRouter.mjs)', () => {
   it('returns model-aware reference limits up to 12 for Seedance 2.x and 10 for Kling 4.0', () => {
@@ -32,14 +36,14 @@ describe('2026 Smart Shot Router (server/smartRouter.mjs)', () => {
     assert.equal(getMaxReferenceImagesForModel('unknown-legacy-model'), 4);
   });
 
-  it('routes dialogue closeup / lipSync shots to Veo 3.1', () => {
+  it('routes dialogue closeup / lipSync shots to Veo 3.1 GA', () => {
     const route = resolveSmartModelRoute({
       framing: '特写',
       dialogue: '你早就知道真相，对不对？',
       lipSync: true,
       durationSec: 5,
     });
-    assert.equal(route.recommendedModel, 'veo-3.1-generate-preview');
+    assert.equal(route.recommendedModel, 'veo-3.1-generate-001');
     assert.equal(route.supportsNativeAudio, true);
     assert.equal(route.needsLipSync, true);
   });
@@ -71,7 +75,7 @@ describe('2026 Smart Shot Router (server/smartRouter.mjs)', () => {
   });
 });
 
-describe('2026 Video Payload Builder (server/mediaProvider.mjs)', () => {
+describe('2026 Video Payload Builder & Kling JWT (server/mediaProvider.mjs)', () => {
   it('uses explicit endFrameBase64 without hijacking referenceImages[1] and sets native audio + multi-shot', () => {
     const payload = buildVideoGenerationPayload({
       chCfg: { provider: 'kling_compat' },
@@ -94,6 +98,7 @@ describe('2026 Video Payload Builder (server/mediaProvider.mjs)', () => {
     assert.equal(payload.last_frame_image, 'data:image/png;base64,EXPLICIT_END');
     assert.equal(payload.generate_audio, true);
     assert.equal(payload.with_audio, true);
+    assert.equal(payload.sound, 'on');
     assert.equal(payload.multi_shot, true);
     assert.equal(payload.shot_count, 3);
     assert.deepEqual(payload.reference_images, ['data:image/png;base64,REF1', 'data:image/png;base64,REF2']);
@@ -114,6 +119,78 @@ describe('2026 Video Payload Builder (server/mediaProvider.mjs)', () => {
     assert.equal(payload.image_tail, undefined);
     assert.equal(payload.reference_images.length, 2);
   });
+
+  it('builds Volcengine Ark Seedance native content[] payload for first/last frame vs reference_image modes', () => {
+    const firstLast = buildVideoGenerationPayload({
+      chCfg: { provider: 'volc_ark' },
+      usedModel: 'doubao-seedance-2-6-pro',
+      ctx: {
+        prompt: '雨夜霓虹街景推镜',
+        durationSec: 5,
+        aspectRatio: '9:16',
+        referenceImageBase64: 'data:image/png;base64,FIRST',
+        endFrameBase64: 'data:image/png;base64,LAST',
+        generateAudio: true,
+      },
+    });
+    assert.equal(firstLast.model, 'doubao-seedance-2-6-pro');
+    assert.equal(firstLast.ratio, '9:16');
+    assert.equal(firstLast.generate_audio, true);
+    assert.equal(firstLast.watermark, false);
+    assert.ok(Array.isArray(firstLast.content));
+    assert.equal(firstLast.content.find((c) => c.role === 'first_frame')?.image_url?.url, 'data:image/png;base64,FIRST');
+    assert.equal(firstLast.content.find((c) => c.role === 'last_frame')?.image_url?.url, 'data:image/png;base64,LAST');
+    assert.equal(firstLast.content.filter((c) => c.role === 'reference_image').length, 0);
+
+    const multiRef = buildVideoGenerationPayload({
+      chCfg: { provider: 'volc_ark' },
+      usedModel: 'doubao-seedance-2-6-pro',
+      ctx: {
+        prompt: '角色同框对话',
+        referenceImages: [
+          { dataUrl: 'data:image/png;base64,C1' },
+          { dataUrl: 'data:image/png;base64,C2' },
+        ],
+      },
+    });
+    assert.equal(multiRef.content.filter((c) => c.role === 'reference_image').length, 2);
+    assert.equal(multiRef.content.filter((c) => c.role === 'first_frame').length, 0);
+  });
+
+  it('builds Google Veo native instances[]/parameters payload without unsupported generateAudio', () => {
+    const payload = buildVideoGenerationPayload({
+      chCfg: { provider: 'veo' },
+      usedModel: 'veo-3.1-generate-001',
+      ctx: {
+        prompt: 'Cinematic sunrise over mountains',
+        durationSec: 8,
+        aspectRatio: '16:9',
+        referenceImageBase64: 'data:image/png;base64,STARTIMG',
+        endFrameBase64: 'data:image/jpeg;base64,ENDIMG',
+        generateAudio: true,
+      },
+    });
+    assert.equal(payload.instances.length, 1);
+    assert.equal(payload.instances[0].prompt, 'Cinematic sunrise over mountains');
+    assert.equal(payload.instances[0].image.bytesBase64Encoded, 'STARTIMG');
+    assert.equal(payload.instances[0].lastFrame.bytesBase64Encoded, 'ENDIMG');
+    assert.equal(payload.parameters.aspectRatio, '16:9');
+    assert.equal(payload.parameters.durationSeconds, 8);
+    assert.equal(payload.parameters.generateAudio, undefined);
+  });
+
+  it('signs valid HS256 JWT token for Kling AccessKey:SecretKey credentials', () => {
+    const token = signKlingJwtToken('ak_test_123', 'sk_secret_456', 1700000000);
+    const parts = token.split('.');
+    assert.equal(parts.length, 3);
+    const header = JSON.parse(Buffer.from(parts[0], 'base64url').toString('utf8'));
+    const body = JSON.parse(Buffer.from(parts[1], 'base64url').toString('utf8'));
+    assert.equal(header.alg, 'HS256');
+    assert.equal(header.typ, 'JWT');
+    assert.equal(body.iss, 'ak_test_123');
+    assert.equal(body.nbf, 1700000000 - 5);
+    assert.equal(body.exp, 1700000000 + 1800);
+  });
 });
 
 describe('Cost Tracker & Asset Dirty Propagation (server/costTracker.mjs)', () => {
@@ -122,7 +199,7 @@ describe('Cost Tracker & Asset Dirty Propagation (server/costTracker.mjs)', () =
       budgetCapUsd: 10,
       shots: [
         { id: 's1', code: 'S01', title: '开场', model: 'doubao-seedance-2-0-pro', durationSec: 5, mediaType: 'video', previewUrl: '/media/s1.mp4', costUsd: 1.1 },
-        { id: 's2', code: 'S02', title: '对白', model: 'veo-3.1-generate-preview', durationSec: 5, mediaType: 'image', previewUrl: '/media/s2.png', lipSync: true },
+        { id: 's2', code: 'S02', title: '对白', model: 'veo-3.1-generate-001', durationSec: 5, mediaType: 'image', previewUrl: '/media/s2.png', lipSync: true },
       ],
       canvasNodes: [
         {
@@ -202,6 +279,73 @@ describe('Voice Binding, Skill Packs & Local Probe', () => {
     assert.equal(typeof probe.ffmpeg.available, 'boolean');
     assert.equal(typeof probe.comfyui.available, 'boolean');
     assert.equal(typeof probe.ollama.available, 'boolean');
+  });
+});
+
+describe('Bundled FFmpeg Resolver, Batch Job Queue, Style Presets & Novel Splitter', () => {
+  it('resolves media binary gracefully to string path or PATH name', () => {
+    const ffmpegBin = resolveMediaBinary('ffmpeg');
+    const ffprobeBin = resolveMediaBinary('ffprobe');
+    assert.equal(typeof ffmpegBin, 'string');
+    assert.ok(ffmpegBin.includes('ffmpeg'));
+    assert.ok(ffprobeBin.includes('ffprobe'));
+  });
+
+  it('runs concurrent batch queue items, tracks failures, and supports retryFailed', async () => {
+    const queue = createBatchJobQueue({ concurrency: 2 });
+    let failOnce = true;
+    const job = queue.enqueue({
+      title: '测试并发批次',
+      kind: 'image',
+      episodeId: 'ep1',
+      items: [
+        { id: 's1', label: 'S01' },
+        { id: 's2', label: 'S02' },
+        { id: 's3', label: 'S03' },
+      ],
+      runner: async (item) => {
+        if (item.id === 's2' && failOnce) {
+          failOnce = false;
+          throw new Error('simulated transient error');
+        }
+        return { previewUrl: `/media/${item.id}.png` };
+      },
+    });
+    await new Promise((r) => setTimeout(r, 80));
+    const snap1 = queue.get(job.id);
+    assert.equal(snap1.doneCount, 2);
+    assert.equal(snap1.errorCount, 1);
+    assert.equal(snap1.status, 'partial');
+
+    queue.retryFailed(job.id, 's2');
+    await new Promise((r) => setTimeout(r, 80));
+    const snap2 = queue.get(job.id);
+    assert.equal(snap2.doneCount, 3);
+    assert.equal(snap2.errorCount, 0);
+    assert.equal(snap2.status, 'done');
+  });
+
+  it('provides curated visual style presets with lookup', () => {
+    assert.ok(VISUAL_STYLE_PRESETS.length >= 8);
+    const preset = findStylePreset('guoman_thick');
+    assert.ok(preset);
+    assert.ok(preset.stylePrompt.length > 10);
+  });
+
+  it('splits novel prose deterministically into episodes and dialogue-aware shots', () => {
+    const result = splitNovelDeterministically({
+      sourceText:
+        '第一章 雨夜归来\n林晚推开霓虹酒馆的木门，雨滴顺着风衣滑落。\n林晚：“顾沉，你藏了三年的钥匙在哪？”\n顾沉冷笑一声，将一枚铜徽章拍在吧台上。\n\n第二章 地下金库\n两人穿过潮湿的隧道，警报灯突然闪烁。\n顾沉：“没时间了，快走！”',
+      episodeCount: 2,
+      shotsPerEpisode: 4,
+      stylePresetId: 'guoman_thick',
+    });
+    assert.equal(result.mode, 'deterministic');
+    assert.equal(result.episodes.length, 2);
+    assert.equal(result.stylePreset?.id, 'guoman_thick');
+    assert.equal(result.episodes[0].shots.length, 4);
+    assert.ok(result.episodes[0].shots.some((s) => s.dialogue.includes('钥匙')));
+    assert.ok(result.episodes[0].scriptMd.length > 10);
   });
 });
 

@@ -52,10 +52,21 @@ jobs:
             tar -xzf "/tmp/node-${arch}.tar.gz" -C "/tmp/node-${arch}" --strip-components=1
           done
 
+      - name: Download static FFmpeg & FFprobe (macOS arm64 & x64)
+        run: |
+          mkdir -p /tmp/ffmpeg-arm64 /tmp/ffmpeg-x64
+          for arch in arm64 x64; do
+            curl -fsSL "https://github.com/eugeneware/ffmpeg-static/releases/download/b6.1.1/ffmpeg-darwin-${arch}" -o "/tmp/ffmpeg-${arch}/ffmpeg"
+            curl -fsSL "https://github.com/eugeneware/ffmpeg-static/releases/download/b6.1.1/ffprobe-darwin-${arch}" -o "/tmp/ffmpeg-${arch}/ffprobe"
+            chmod +x "/tmp/ffmpeg-${arch}/ffmpeg" "/tmp/ffmpeg-${arch}/ffprobe"
+          done
+
       - name: Build OpenStudio macOS DMG (arm64)
         env:
           OPENSTUDIO_ARCH: arm64
           OPENSTUDIO_NODE_BIN: /tmp/node-arm64/bin/node
+          OPENSTUDIO_FFMPEG_BIN: /tmp/ffmpeg-arm64/ffmpeg
+          OPENSTUDIO_FFPROBE_BIN: /tmp/ffmpeg-arm64/ffprobe
           OPENSTUDIO_SKIP_FRONTEND_BUILD: '1'
         run: bash scripts/build-mac-app.sh
 
@@ -63,6 +74,8 @@ jobs:
         env:
           OPENSTUDIO_ARCH: x64
           OPENSTUDIO_NODE_BIN: /tmp/node-x64/bin/node
+          OPENSTUDIO_FFMPEG_BIN: /tmp/ffmpeg-x64/ffmpeg
+          OPENSTUDIO_FFPROBE_BIN: /tmp/ffmpeg-x64/ffprobe
           OPENSTUDIO_SKIP_FRONTEND_BUILD: '1'
         run: bash scripts/build-mac-app.sh
 
@@ -101,7 +114,7 @@ jobs:
           pnpm build
           node scripts/generate-icons.mjs
 
-      - name: Stage bundled Node 22 + server + dist into src-tauri/resources
+      - name: Stage bundled Node 24 LTS + FFmpeg + server + dist into src-tauri/resources
         shell: pwsh
         run: |
           $nodeZip = "$env:TEMP\node-win-x64.zip"
@@ -109,8 +122,11 @@ jobs:
           Expand-Archive -Path $nodeZip -DestinationPath "$env:TEMP\node-win" -Force
           $nodeDir = Get-ChildItem "$env:TEMP\node-win" -Directory | Select-Object -First 1
           New-Item -ItemType Directory -Force -Path "src-tauri\resources\node" | Out-Null
+          New-Item -ItemType Directory -Force -Path "src-tauri\resources\ffmpeg" | Out-Null
           New-Item -ItemType Directory -Force -Path "src-tauri\resources\app" | Out-Null
           Copy-Item "$($nodeDir.FullName)\node.exe" "src-tauri\resources\node\node.exe" -Force
+          Invoke-WebRequest -Uri "https://github.com/eugeneware/ffmpeg-static/releases/download/b6.1.1/ffmpeg-win32-x64" -OutFile "src-tauri\resources\ffmpeg\ffmpeg.exe"
+          Invoke-WebRequest -Uri "https://github.com/eugeneware/ffmpeg-static/releases/download/b6.1.1/ffprobe-win32-x64" -OutFile "src-tauri\resources\ffmpeg\ffprobe.exe"
           Copy-Item "server" "src-tauri\resources\app\server" -Recurse -Force
           Copy-Item "dist" "src-tauri\resources\app\dist" -Recurse -Force
           Copy-Item "package.json" "src-tauri\resources\app\package.json" -Force

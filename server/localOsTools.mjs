@@ -16,6 +16,7 @@ import crypto from 'node:crypto';
 import zlib from 'node:zlib';
 import { execFile, execFileSync, spawn } from 'node:child_process';
 import { promisify } from 'node:util';
+import { getFfmpegBin, getFfprobeBin } from './ffmpegBinary.mjs';
 
 const execFileAsync = promisify(execFile);
 const IS_WIN = process.platform === 'win32';
@@ -304,7 +305,7 @@ function getNodeBestPreviewUrl(node) {
 function hasAudioStreamSync(filePath) {
   try {
     const out = execFileSync(
-      'ffprobe',
+      getFfprobeBin(),
       [
         '-v',
         'error',
@@ -451,7 +452,7 @@ export async function probeLocalMediaFile(absPath) {
 
   try {
     const { stdout } = await execFileAsync(
-      'ffprobe',
+      getFfprobeBin(),
       [
         '-v',
         'quiet',
@@ -631,7 +632,7 @@ export async function deconstructLocalVideo({
         'scale=640:-2:force_original_aspect_ratio=decrease',
         pngPath,
       ];
-      await execFileAsync('ffmpeg', args, { timeout: 25000, windowsHide: true });
+      await execFileAsync(getFfmpegBin(), args, { timeout: 25000, windowsHide: true });
       return fs.existsSync(pngPath) && fs.statSync(pngPath).size > 0;
     };
 
@@ -886,7 +887,7 @@ export async function compileFastDraftAnimatic({ episode, project, workspaceDir 
               '-shortest',
               segPath,
             ];
-        await execFileAsync('ffmpeg', args, { timeout: 30000, windowsHide: true });
+        await execFileAsync(getFfmpegBin(), args, { timeout: 30000, windowsHide: true });
       } else if (clip.kind === 'image') {
         const vf = [
           `scale=${width}:${height}:force_original_aspect_ratio=decrease`,
@@ -909,7 +910,7 @@ export async function compileFastDraftAnimatic({ episode, project, workspaceDir 
           '-shortest',
           segPath,
         ];
-        await execFileAsync('ffmpeg', args, { timeout: 30000, windowsHide: true });
+        await execFileAsync(getFfmpegBin(), args, { timeout: 30000, windowsHide: true });
       } else {
         // Fast solid-color slate + text label for unrendered shots
         const slateColor = SLATE_PALETTE[i % SLATE_PALETTE.length];
@@ -1027,7 +1028,7 @@ export async function compileFastDraftAnimatic({ episode, project, workspaceDir 
         outPath
       );
 
-      await execFileAsync('ffmpeg', postArgs, { timeout: 60000, windowsHide: true });
+      await execFileAsync(getFfmpegBin(), postArgs, { timeout: 60000, windowsHide: true });
     }
 
     const stat = fs.statSync(outPath);

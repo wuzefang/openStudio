@@ -73,6 +73,10 @@ import {
   mergeSkillsIntoList,
 } from './skillPackService.mjs';
 import { checkAppUpdate, getLocalAppVersion } from './appUpdater.mjs';
+import { createBatchJobQueue } from './jobQueue.mjs';
+import { VISUAL_STYLE_PRESETS, findStylePreset } from './stylePresets.mjs';
+import { splitNovelWithLlm } from './novelSplitter.mjs';
+import { getFfmpegBin } from './ffmpegBinary.mjs';
 import { parseLocalDocumentFile } from './docParser.mjs';
 import {
   extractIndustrialBreakdown,
@@ -1374,17 +1378,28 @@ function exportFfmpegAnimatic(ep) {
       '-f', 'lavfi', '-i', `sine=frequency=110:duration=${totalSec}:sample_rate=44100`,
       '-af', 'volume=0.05', '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-shortest', outMp4,
     ];
-    execFile('ffmpeg', args, { timeout: 25000 }, (err) => {
+    execFile(getFfmpegBin(), args, { timeout: 25000 }, (err) => {
       if (err) {
         const fb = path.join(outDir, `${state.project.id}_${ep.code}_render.txt`);
         fs.writeFileSync(fb, `ffmpeg ${args.join(' ')}\nError: ${err.message}`, 'utf8');
         resolve({ path: fb, format: 'ffmpeg', shotCount: ep.shots.length, note: 'FFmpeg 未就绪，已输出命令行脚本' });
       } else {
-        resolve({ path: outMp4, format: 'ffmpeg', shotCount: ep.shots.length, note: `已调用本机 FFmpeg 实渲染 ${totalSec}s 试映 MP4` });
+        resolve({ path: outMp4, format: 'ffmpeg', shotCount: ep.shots.length, note: `已调用 FFmpeg 实渲染 ${totalSec}s 试映 MP4` });
       }
     });
   });
 }
+
+const batchJobQueue = createBatchJobQueue({
+  concurrency: 2,
+  onUpdate: () => {
+    try {
+      broadcastState('batch_jobs_updated');
+    } catch {
+      // ignore if SSE not ready
+    }
+  },
+});
 
 function detectLocalWorkflowArchetype(prompt, lens) {
   const p = String(prompt || '');
@@ -5619,6 +5634,311 @@ const server = http.createServer(async (req, res) => {
       flushWorkspace();
       broadcastState('shot_take_selected');
       sendJson(res, 200, { ok: true, activeTakeIndex: idx, picked, state });
+      return;
+    }
+
+    // Visual Style Presets Library (1-click consistency lock)
+    if (req.method === 'GET' && pathname === '/api/styles/presets') {
+      sendJson(res, 200, { ok: true, presets: VISUAL_STYLE_PRESETS });
+      return;
+    }
+
+    if (req.method === 'POST' && pathname === '/api/styles/apply') {
+      const body = await readJsonBody(req);
+      const preset = body?.presetId ? findStylePreset(body.presetId) : null;
+      const stylePrompt = String(body?.stylePrompt || preset?.stylePrompt || '').trim();
+      if (!stylePrompt) {
+        sendJson(res, 400, { ok: false, error: '请指定画风预设或自定义 stylePrompt' });
+        return;
+      }
+      const applyAll = body?.applyAll !== false;
+      const targets = applyAll ? state.episodes : [getActiveEpisode()].filter(Boolean);
+      pushUndo();
+      for (const ep of targets) {
+        if (!ep.consistencyLock) {
+          ep.consistencyLock = { locked: true, characterIds: [], sceneIds: [], stylePrompt: '' };
+        }
+        ep.consistencyLock.locked = true;
+        ep.consistencyLock.stylePrompt = stylePrompt;
+      }
+      if (state.developmentBible) {
+        state.developmentBible.visualBible = preset ? `${preset.name}：${stylePrompt}` : stylePrompt;
+      }
+      flushWorkspace();
+      broadcastState('style_preset_applied');
+      sendJson(res, 200, { ok: true, preset, stylePrompt, state });
+      return;
+    }
+
+    // Real LLM Novel / Story Outline → Multi-Episode Script, Assets & Shots Splitter
+    if (req.method === 'POST' && pathname === '/api/script/split-novel') {
+      const body = await readJsonBody(req);
+      const sourceText = String(body?.sourceText || '').trim();
+      if (!sourceText) {
+        sendJson(res, 400, { ok: false, error: '请先粘贴小说章节或故事大纲' });
+        return;
+      }
+      const agentCfg = loadAgentConfig(WORKSPACES_BASE);
+      const splitRes = await splitNovelWithLlm({
+        sourceText,
+        episodeCount: body?.episodeCount || 3,
+        shotsPerEpisode: body?.shotsPerEpisode || 5,
+        stylePresetId: body?.stylePresetId || '',
+        agentConfig: agentCfg,
+      });
+
+      pushUndo();
+      const nowIso = new Date().toISOString();
+      const addedAssets = [];
+      for (const rawAsset of splitRes.assets || []) {
+        const name = String(rawAsset?.name || '').trim();
+        if (!name || state.assets.some((a) => a.name === name)) continue;
+        const asset = {
+          id: `asset_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 5)}`,
+          kind: rawAsset.kind || 'character',
+          name,
+          role: rawAsset.role || '',
+          summary: rawAsset.summary || '',
+          visualAnchor: rawAsset.visualAnchor || '',
+          turnaroundSpec: '正/侧/背三视图基准',
+          outfits: ['默认主装'],
+          consistencySeed: `SEED-${Math.floor(10000 + Math.random() * 89999)}`,
+          voiceProfile: rawAsset.voiceProfile || '',
+          ownership: 'agent_draft',
+          previewUrl: '',
+        };
+        state.assets.push(asset);
+        addedAssets.push(asset);
+      }
+
+      const stylePrompt = splitRes.stylePreset?.stylePrompt || '';
+      const createdEpisodes = [];
+      const baseNum = body?.replaceExisting ? 0 : state.episodes.length;
+      if (body?.replaceExisting) state.episodes = [];
+
+      for (let i = 0; i < splitRes.episodes.length; i += 1) {
+        const epSrc = splitRes.episodes[i];
+        const num = baseNum + i + 1;
+        const epCode = `EP${String(num).padStart(2, '0')}`;
+        const epId = `ep_${Date.now().toString(36)}_${num}`;
+        const shots = (Array.isArray(epSrc.shots) ? epSrc.shots : []).map((s, j) => ({
+          id: `shot_${epId}_${j + 1}`,
+          code: `S${String(num).padStart(2, '0')}·${String(j + 1).padStart(2, '0')}`,
+          scene: s.scene || `${epCode} 场 ${j + 1}`,
+          title: s.title || `镜头 ${j + 1}`,
+          durationSec: Math.max(2, Math.min(15, Number(s.durationSec || 4))),
+          transition: 'cut',
+          framing: s.framing || '中景',
+          cameraMove: s.cameraMove || '缓推',
+          speaker: s.speaker || '',
+          dialogue: s.dialogue || '',
+          visualPrompt: s.visualPrompt || s.title || '',
+          videoPrompt: s.videoPrompt || s.visualPrompt || '',
+          audioNote: s.dialogue ? `${s.speaker || '角色'}对白` : '环境音效',
+          model: 'doubao-seedance-2-0-pro',
+          castIds: [],
+          ownership: 'agent_draft',
+          previewUrl: '',
+          mediaType: 'image',
+          updatedAt: nowIso,
+          notes: '',
+          lipSync: Boolean(s.lipSync || s.dialogue),
+          generateAudio: Boolean(s.dialogue),
+        }));
+
+        const ep = {
+          id: epId,
+          code: epCode,
+          title: epSrc.title || `第 ${num} 集`,
+          arc: '',
+          productionTier: num === 1 ? 'S' : 'A',
+          reviewStatus: 'draft',
+          estimatedCostUsd: 0,
+          primaryLocation: shots[0]?.scene || '',
+          logline: epSrc.logline || '',
+          subtitleStyle: 'cinema',
+          colorGrade: '',
+          scriptMd: epSrc.scriptMd || `# ${epCode} ${epSrc.title || ''}`,
+          breakdown: [],
+          shots,
+          canvasNodes: [],
+          canvasEdges: [],
+          audioClips: [],
+          consistencyLock: {
+            locked: Boolean(stylePrompt),
+            characterIds: state.assets.filter((a) => a.kind === 'character').map((a) => a.id),
+            sceneIds: state.assets.filter((a) => a.kind === 'scene').map((a) => a.id),
+            stylePrompt,
+          },
+          updatedAt: nowIso,
+        };
+        state.episodes.push(ep);
+        createdEpisodes.push(ep);
+      }
+
+      if (createdEpisodes[0]) {
+        state.project.activeEpisodeId = createdEpisodes[0].id;
+      }
+      flushWorkspace();
+      broadcastState('novel_split_done');
+      sendJson(res, 200, {
+        ok: true,
+        mode: splitRes.mode,
+        episodesCreated: createdEpisodes.length,
+        assetsCreated: addedAssets.length,
+        state,
+      });
+      return;
+    }
+
+    // Global Background Batch Job Queue APIs
+    if (req.method === 'GET' && pathname === '/api/jobs') {
+      sendJson(res, 200, { ok: true, jobs: batchJobQueue.list() });
+      return;
+    }
+
+    if (req.method === 'POST' && pathname === '/api/jobs/batch-shots') {
+      const body = await readJsonBody(req);
+      const ep = (body?.episodeId && state.episodes.find((e) => e.id === body.episodeId)) || getActiveEpisode();
+      const kind = body?.kind === 'video' ? 'video' : 'image';
+      const reqIds = Array.isArray(body?.shotIds) && body.shotIds.length > 0 ? new Set(body.shotIds) : null;
+      const targetShots = (ep?.shots || []).filter((s) => s.ownership !== 'locked' && (!reqIds || reqIds.has(s.id)));
+      if (!ep || targetShots.length === 0) {
+        sendJson(res, 400, { ok: false, error: '没有可执行的未锁定分镜' });
+        return;
+      }
+
+      const job = batchJobQueue.enqueue({
+        title: `${ep.code} · 批量${kind === 'video' ? '转视频' : '出关键帧'} (${targetShots.length} 镜)`,
+        kind: kind === 'video' ? 'batch_video' : 'batch_image',
+        episodeId: ep.id,
+        items: targetShots.map((s) => ({ id: s.id, shotId: s.id, label: `${s.code} ${s.title}` })),
+        runner: async (item) => {
+          const shot = ep.shots.find((s) => s.id === item.shotId);
+          if (!shot) throw new Error('分镜不存在');
+          const mediaCfg = loadMediaProviderConfig(WORKSPACES_BASE);
+          const customRegistry = loadModelRegistry(WORKSPACES_BASE);
+          const tempNode = {
+            id: `batch_${shot.id}`,
+            type: kind,
+            refId: shot.id,
+            title: shot.title,
+            data: {
+              prompt: kind === 'video' ? shot.videoPrompt || shot.visualPrompt : shot.visualPrompt,
+              model: shot.model,
+              referenceImageUrl: kind === 'video' ? shot.previewUrl : '',
+              endFrameUrl: shot.endFrameUrl || '',
+              generateAudio: Boolean(shot.generateAudio),
+              durationSec: shot.durationSec,
+            },
+          };
+          const execRes = await executeMediaNode({
+            node: tempNode,
+            episode: ep,
+            project: state.project,
+            assets: state.assets || [],
+            workspaceDir: activeWorkspaceDir,
+            workspacesBase: WORKSPACES_BASE,
+            mediaConfig: mediaCfg,
+            customModelRegistry: customRegistry,
+          });
+          if (!execRes?.ok || !execRes?.previewUrl) {
+            throw new Error(execRes?.error || '模型通道未配置或生成失败');
+          }
+          shot.previewUrl = execRes.previewUrl;
+          shot.mediaType = kind;
+          shot.dirtyReason = '';
+          shot.costUsd = Number((Number(shot.costUsd || 0) + estimateShotCost(shot, { stage: kind })).toFixed(4));
+          shot.updatedAt = new Date().toISOString();
+          flushWorkspace();
+          return { previewUrl: execRes.previewUrl };
+        },
+      });
+      sendJson(res, 200, { ok: true, job, jobs: batchJobQueue.list() });
+      return;
+    }
+
+    const jobRetryMatch = pathname.match(/^\/api\/jobs\/([^/]+)\/retry$/);
+    if (jobRetryMatch && req.method === 'POST') {
+      const body = await readJsonBody(req).catch(() => ({}));
+      const job = batchJobQueue.retryFailed(jobRetryMatch[1], body?.itemId || null);
+      if (!job) {
+        sendJson(res, 404, { ok: false, error: '任务不存在' });
+        return;
+      }
+      sendJson(res, 200, { ok: true, job, jobs: batchJobQueue.list() });
+      return;
+    }
+
+    const jobCancelMatch = pathname.match(/^\/api\/jobs\/([^/]+)\/cancel$/);
+    if (jobCancelMatch && req.method === 'POST') {
+      const job = batchJobQueue.cancel(jobCancelMatch[1]);
+      if (!job) {
+        sendJson(res, 404, { ok: false, error: '任务不存在' });
+        return;
+      }
+      sendJson(res, 200, { ok: true, job, jobs: batchJobQueue.list() });
+      return;
+    }
+
+    // Full-Episode Character-Bound Batch TTS + Auto Duration Sync
+    if (req.method === 'POST' && pathname === '/api/media/batch-tts') {
+      const body = await readJsonBody(req);
+      const ep = (body?.episodeId && state.episodes.find((e) => e.id === body.episodeId)) || getActiveEpisode();
+      const dialogueShots = (ep?.shots || []).filter((s) => String(s.dialogue || '').trim().length > 0);
+      if (!ep || dialogueShots.length === 0) {
+        sendJson(res, 400, { ok: false, error: '本集没有包含台词的分镜' });
+        return;
+      }
+      const mediaCfg = loadMediaProviderConfig(WORKSPACES_BASE);
+      const audioCfg = mediaCfg.audio || {};
+      if (!audioCfg.provider || audioCfg.provider === 'unconfigured') {
+        sendJson(res, 400, { ok: false, error: '尚未配置配音 TTS 通道，请先前往「快速接入」配置 MiniMax / OpenAI TTS 或本机 CosyVoice' });
+        return;
+      }
+
+      const job = batchJobQueue.enqueue({
+        title: `${ep.code} · 全集角色配音 (${dialogueShots.length} 句)`,
+        kind: 'batch_tts',
+        episodeId: ep.id,
+        items: dialogueShots.map((s) => ({ id: s.id, shotId: s.id, label: `${s.code} ${s.speaker || '对白'}` })),
+        runner: async (item) => {
+          const shot = ep.shots.find((s) => s.id === item.shotId);
+          if (!shot) throw new Error('分镜不存在');
+          const binding = resolveCharacterVoiceBinding(shot, state.assets || []);
+          const ttsRes = await synthesizeCharacterDialogue({
+            text: shot.dialogue,
+            voiceId: binding.voiceId || audioCfg.voice,
+            providerConfig: audioCfg,
+            workspaceDir: activeWorkspaceDir,
+            filePrefix: `tts_${shot.code}`,
+          });
+          if (!Array.isArray(ep.audioClips)) ep.audioClips = [];
+          ep.audioClips = ep.audioClips.filter((c) => !(c.track === 'dialogue' && c.shotId === shot.id));
+          ep.audioClips.push({
+            id: `aud_${Date.now().toString(36)}_${shot.id.slice(-4)}`,
+            track: 'dialogue',
+            title: `${shot.code} · ${binding.assetName || shot.speaker || '对白'}`,
+            shotId: shot.id,
+            startSec: 0,
+            durationSec: ttsRes.durationSec,
+            volume: 0.95,
+            muted: false,
+            voiceOrSource: `${ttsRes.provider}:${ttsRes.voiceId}`,
+            text: shot.dialogue,
+            fileUrl: ttsRes.previewUrl,
+          });
+          shot.dialogueAudioUrl = ttsRes.previewUrl;
+          // Auto-align shot duration upward if spoken dialogue exceeds current shot duration
+          if (ttsRes.durationSec > Number(shot.durationSec || 0)) {
+            shot.durationSec = Math.min(15, Math.ceil(ttsRes.durationSec + 0.5));
+          }
+          shot.costUsd = Number((Number(shot.costUsd || 0) + Number(ttsRes.costUsd || 0)).toFixed(4));
+          flushWorkspace();
+          return { previewUrl: ttsRes.previewUrl };
+        },
+      });
+      sendJson(res, 200, { ok: true, job, jobs: batchJobQueue.list() });
       return;
     }
 

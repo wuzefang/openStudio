@@ -53,7 +53,7 @@ swiftc \
   "$ROOT_DIR/scripts/macos/OpenStudioMain.swift" \
   -o "$APP_DIR/Contents/MacOS/OpenStudio"
 
-echo "==> [4/6] Bundling Node 22 runtime, server/, and dist/..."
+echo "==> [4/6] Bundling Node runtime, optional FFmpeg/FFprobe, server/, and dist/..."
 if [ -n "$NODE_BIN_OVERRIDE" ]; then
   NODE_SRC="$NODE_BIN_OVERRIDE"
 else
@@ -61,6 +61,17 @@ else
 fi
 cp "$NODE_SRC" "$APP_DIR/Contents/Resources/node/bin/node"
 chmod +x "$APP_DIR/Contents/Resources/node/bin/node"
+
+if [ -n "${OPENSTUDIO_FFMPEG_BIN:-}" ] && [ -f "${OPENSTUDIO_FFMPEG_BIN}" ]; then
+  mkdir -p "$APP_DIR/Contents/Resources/ffmpeg"
+  cp "${OPENSTUDIO_FFMPEG_BIN}" "$APP_DIR/Contents/Resources/ffmpeg/ffmpeg"
+  chmod +x "$APP_DIR/Contents/Resources/ffmpeg/ffmpeg"
+fi
+if [ -n "${OPENSTUDIO_FFPROBE_BIN:-}" ] && [ -f "${OPENSTUDIO_FFPROBE_BIN}" ]; then
+  mkdir -p "$APP_DIR/Contents/Resources/ffmpeg"
+  cp "${OPENSTUDIO_FFPROBE_BIN}" "$APP_DIR/Contents/Resources/ffmpeg/ffprobe"
+  chmod +x "$APP_DIR/Contents/Resources/ffmpeg/ffprobe"
+fi
 
 cp -R "$ROOT_DIR/server" "$APP_DIR/Contents/Resources/app/server"
 cp -R "$ROOT_DIR/dist" "$APP_DIR/Contents/Resources/app/dist"

@@ -3,6 +3,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import zlib from 'node:zlib';
 import { execFileSync } from 'node:child_process';
+import { getFfmpegBin, getFfprobeBin } from './ffmpegBinary.mjs';
 
 const VIDEO_EXTS = new Set(['.mp4', '.mov', '.webm', '.mkv', '.m4v']);
 const IMAGE_EXTS = new Set(['.png', '.jpg', '.jpeg', '.webp', '.bmp']);
@@ -180,7 +181,7 @@ function collectVisualClips(episode, workspaceDir) {
 function hasAudioStream(filePath) {
   try {
     const out = execFileSync(
-      'ffprobe',
+      getFfprobeBin(),
       [
         '-v',
         'error',
@@ -203,7 +204,7 @@ function hasAudioStream(filePath) {
 function probeDurationSec(filePath) {
   try {
     const out = execFileSync(
-      'ffprobe',
+      getFfprobeBin(),
       [
         '-v',
         'error',
@@ -225,7 +226,7 @@ function probeDurationSec(filePath) {
 function runFfmpeg(args, options = {}) {
   const timeoutMs = typeof options === 'number' ? options : (options.timeoutMs ?? 90000);
   const cwd = typeof options === 'object' ? options.cwd : undefined;
-  execFileSync('ffmpeg', args, {
+  execFileSync(getFfmpegBin(), args, {
     stdio: ['ignore', 'pipe', 'pipe'],
     timeout: timeoutMs,
     windowsHide: true,

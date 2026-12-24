@@ -26,7 +26,7 @@ import { synthesizeCharacterDialogue } from './lipsyncProvider.mjs';
 const MEDIA_SECRET_KEY_PATHS = ['image.apiKey', 'video.apiKey', 'audio.apiKey', 'lipsync.apiKey'];
 
 const IMAGE_PROVIDERS = new Set(['unconfigured', 'openai_compat', 'gemini', 'comfyui', 'custom_http', 'fal_ai']);
-const VIDEO_PROVIDERS = new Set(['unconfigured', 'openai_compat', 'kling_compat', 'veo', 'fal_ai', 'comfyui', 'custom_http']);
+const VIDEO_PROVIDERS = new Set(['unconfigured', 'volc_ark', 'openai_compat', 'kling_compat', 'veo', 'fal_ai', 'comfyui', 'custom_http']);
 const AUDIO_PROVIDERS = new Set([
   'unconfigured',
   'openai_compat',
@@ -1189,16 +1189,26 @@ async function pollAndDownloadVideo({ submitUrl, headers, initialJson, workspace
     return { ...saveMediaBuffer(workspaceDir, `vid_${nodeId}`, buffer, ext), model: usedModel };
   }
 
-  // Otherwise poll by task_id / id / status_url
+  // Otherwise poll by task_id / id / name (Google Veo LRO) / status_url
   const taskId = extractFirstString(initialJson, ['task_id', 'id', 'data.task_id', 'data.id', 'job_id']);
+  const veoOpName = typeof initialJson?.name === 'string' && initialJson.name.includes('/operations/') ? initialJson.name : '';
   const explicitPollUrl = extractFirstString(initialJson, ['status_url', 'poll_url', 'result_url', 'data.status_url']);
-  if (!taskId && !explicitPollUrl) {
+  if (!taskId && !veoOpName && !explicitPollUrl) {
     throw new Error('视频接口既未直接返回视频 URL/base64，也未返回可轮询的 task_id');
   }
 
-  const pollUrl = explicitPollUrl || `${trimTrailingSlashes(submitUrl)}/${encodeURIComponent(taskId)}`;
+  let pollUrl = explicitPollUrl;
+  if (!pollUrl) {
+    if (veoOpName) {
+      const baseOrigin = submitUrl.split('/models/')[0] || 'https://generativelanguage.googleapis.com/v1beta';
+      pollUrl = `${trimTrailingSlashes(baseOrigin)}/${veoOpName.replace(/^\/+/, '')}`;
+    } else {
+      pollUrl = `${trimTrailingSlashes(submitUrl)}/${encodeURIComponent(taskId)}`;
+    }
+  }
   const pollHeaders = {};
   if (headers.Authorization) pollHeaders.Authorization = headers.Authorization;
+  if (headers['x-goog-api-key']) pollHeaders['x-goog-api-key'] = headers['x-goog-api-key'];
 
   const deadline = Date.now() + 240_000;
   while (Date.now() < deadline) {
@@ -1221,11 +1231,16 @@ async function pollAndDownloadVideo({ submitUrl, headers, initialJson, workspace
       return { ...saveMediaBuffer(workspaceDir, `vid_${nodeId}`, buf, ext), model: usedModel };
     }
     const pollJson = await pollRes.json();
+    if (pollJson?.error && (pollJson?.done === true || typeof pollJson.error === 'object')) {
+      const errMsg = pollJson.error?.message || JSON.stringify(pollJson.error).slice(0, 220);
+      throw new Error(`视频生成任务失败：${errMsg}`);
+    }
+
     const status = String(
       extractFirstString(pollJson, ['status', 'state', 'data.status', 'data.task_status', 'task_status']) || ''
     ).toLowerCase();
 
-    if (['failed', 'error', 'cancelled', 'canceled', 'rejected'].includes(status)) {
+    if (['failed', 'error', 'cancelled', 'canceled', 'expired', 'rejected'].includes(status)) {
       const errMsg =
         extractFirstString(pollJson, ['error.message', 'error', 'message', 'data.task_status_msg', 'fail_reason']) ||
         status;
@@ -1233,6 +1248,9 @@ async function pollAndDownloadVideo({ submitUrl, headers, initialJson, workspace
     }
 
     const readyUrl = extractFirstString(pollJson, [
+      'content.video_url',
+      'response.generateVideoResponse.generatedSamples.0.video.uri',
+      'response.videos.0.gcsUri',
       'video_url',
       'url',
       'output_url',
@@ -1247,28 +1265,38 @@ async function pollAndDownloadVideo({ submitUrl, headers, initialJson, workspace
       'task_result.videos.0.url',
     ]);
     if (readyUrl && /^https?:\/\//i.test(readyUrl)) {
-      const { buffer, contentType } = await downloadToBuffer(readyUrl, {}, 120_000);
+      const dlHeaders = {};
+      if (headers['x-goog-api-key'] && readyUrl.includes('googleapis.com')) {
+        dlHeaders['x-goog-api-key'] = headers['x-goog-api-key'];
+      }
+      const { buffer, contentType } = await downloadToBuffer(readyUrl, dlHeaders, 120_000);
       const ext = guessExtFromContentType(contentType, sniffExtFromBuffer(buffer, '.mp4'));
       return { ...saveMediaBuffer(workspaceDir, `vid_${nodeId}`, buffer, ext), model: usedModel };
     }
 
-    const readyB64 = extractFirstString(pollJson, ['video_base64', 'b64_json', 'data.video_base64']);
+    const readyB64 = extractFirstString(pollJson, [
+      'video_base64',
+      'b64_json',
+      'data.video_base64',
+      'output.video_base64',
+      'response.generateVideoResponse.generatedSamples.0.video.bytesBase64Encoded',
+    ]);
     if (readyB64) {
       const buf = Buffer.from(readyB64.replace(/^data:[^;]+;base64,/, ''), 'base64');
       const ext = sniffExtFromBuffer(buf, '.mp4');
       return { ...saveMediaBuffer(workspaceDir, `vid_${nodeId}`, buf, ext), model: usedModel };
     }
 
-    if (['succeeded', 'completed', 'done', 'finish', 'finished'].includes(status)) {
+    if (['succeeded', 'completed', 'done', 'finish', 'finished'].includes(status) || pollJson?.done === true) {
       throw new Error('视频任务已标记完成，但响应中未提供可下载的视频 URL 或 base64');
     }
   }
 
-  throw new Error(`视频生成轮询超时（task_id: ${taskId || pollUrl}）`);
+  throw new Error(`视频生成轮询超时（task_id: ${taskId || veoOpName || pollUrl}）`);
 }
 
 async function executeVideoChannel({ chCfg, comfyCfg, ctx, workspaceDir, node }) {
-  const usedModel = chCfg.model || node?.data?.model || 'sora-2';
+  const usedModel = chCfg.model || node?.data?.model || 'doubao-seedance-2-6-pro';
 
   if (chCfg.provider === 'comfyui') {
     const { width, height } = resolvePixelDimensions(ctx.aspectRatio);
@@ -1292,18 +1320,27 @@ async function executeVideoChannel({ chCfg, comfyCfg, ctx, workspaceDir, node })
   }
 
   const cleanBase = trimTrailingSlashes(chCfg.baseUrl);
+  const isArkTarget =
+    chCfg.provider === 'volc_ark' ||
+    /ark\.[a-z0-9-]+\.(volces|bytepluses)\.com/i.test(cleanBase) ||
+    /\/contents\/generations\/tasks/i.test(cleanBase);
+
   let submitUrl = cleanBase;
-  if (chCfg.provider === 'openai_compat') {
+  if (isArkTarget) {
+    submitUrl = /\/contents\/generations\/tasks$/i.test(cleanBase)
+      ? cleanBase
+      : `${cleanBase || 'https://ark.cn-beijing.volces.com/api/v3'}/contents/generations/tasks`;
+  } else if (chCfg.provider === 'openai_compat') {
     const root = getOpenAiRoot(cleanBase || 'https://api.openai.com/v1');
     submitUrl = /\/videos(\/generations)?$/i.test(cleanBase) ? cleanBase : `${root}/videos/generations`;
   } else if (chCfg.provider === 'kling_compat') {
-    submitUrl = /\/(videos|generations|text2video|image2video)/i.test(cleanBase)
+    submitUrl = /\/(videos|generations|text2video|image2video|omni-video)/i.test(cleanBase)
       ? cleanBase
-      : `${cleanBase}/videos/generations`;
+      : `${cleanBase}/videos/${ctx.referenceImageBase64 ? 'image2video' : 'text2video'}`;
   } else if (chCfg.provider === 'veo') {
     submitUrl = /predictLongRunning/i.test(cleanBase)
       ? cleanBase
-      : `${cleanBase || 'https://generativelanguage.googleapis.com/v1beta'}/models/${encodeURIComponent(usedModel || 'veo-3.1-generate-preview')}:predictLongRunning`;
+      : `${cleanBase || 'https://generativelanguage.googleapis.com/v1beta'}/models/${encodeURIComponent(usedModel || 'veo-3.1-generate-001')}:predictLongRunning`;
   }
 
   const headers = { 'Content-Type': 'application/json' };
@@ -1312,12 +1349,19 @@ async function executeVideoChannel({ chCfg, comfyCfg, ctx, workspaceDir, node })
       headers.Authorization = `Key ${chCfg.apiKey}`;
     } else if (chCfg.provider === 'veo') {
       headers['x-goog-api-key'] = chCfg.apiKey;
+    } else if (chCfg.provider === 'kling_compat' && chCfg.apiKey.includes(':')) {
+      const [ak, sk] = chCfg.apiKey.split(':');
+      headers.Authorization = `Bearer ${signKlingJwtToken(ak.trim(), sk.trim())}`;
     } else {
       headers.Authorization = `Bearer ${chCfg.apiKey}`;
     }
   }
 
-  const payload = buildVideoGenerationPayload({ chCfg, ctx, usedModel });
+  const payload = buildVideoGenerationPayload({
+    chCfg: isArkTarget ? { ...chCfg, provider: 'volc_ark' } : chCfg,
+    ctx,
+    usedModel,
+  });
 
   const res = await fetch(submitUrl, {
     method: 'POST',
@@ -1347,11 +1391,120 @@ async function executeVideoChannel({ chCfg, comfyCfg, ctx, workspaceDir, node })
   });
 }
 
+function base64UrlEncode(input) {
+  return Buffer.from(input)
+    .toString('base64')
+    .replace(/=/g, '')
+    .replace(/\+/g, '-')
+    .replace(/\//g, '_');
+}
+
 /**
- * Pure helper to build a 2026-ready video generation payload with explicit First+Last Frame,
- * native audio toggle (`generate_audio` / `with_audio`), multi-shot count, and up to 12 multi-ref images.
+ * Sign an official Kling AI HS256 JWT token from `AccessKey:SecretKey`.
+ */
+export function signKlingJwtToken(accessKey, secretKey, nowSec = Math.floor(Date.now() / 1000)) {
+  const header = base64UrlEncode(JSON.stringify({ alg: 'HS256', typ: 'JWT' }));
+  const payload = base64UrlEncode(
+    JSON.stringify({
+      iss: String(accessKey || ''),
+      exp: nowSec + 1800,
+      nbf: nowSec - 5,
+    })
+  );
+  const sig = crypto
+    .createHmac('sha256', String(secretKey || ''))
+    .update(`${header}.${payload}`)
+    .digest('base64')
+    .replace(/=/g, '')
+    .replace(/\+/g, '-')
+    .replace(/\//g, '_');
+  return `${header}.${payload}.${sig}`;
+}
+
+function parseDataUrlParts(dataUrl) {
+  const s = String(dataUrl || '');
+  const m = s.match(/^data:([^;]+);base64,(.+)$/);
+  if (!m) return null;
+  return { mimeType: m[1], bytesBase64Encoded: m[2] };
+}
+
+/**
+ * Pure helper to build a 2026-ready video generation payload with native vendor protocol support:
+ *   - `volc_ark` (Volcengine Ark / BytePlus ModelArk Seedance 2.x `content[]` multimodal array)
+ *   - `veo` (Google Gemini/Vertex Veo 3.1 `instances[]` + `parameters`)
+ *   - `kling_compat` / `fal_ai` / `openai_compat` (explicit First+Last Frame, native audio, multi-shot)
  */
 export function buildVideoGenerationPayload({ chCfg = {}, ctx = {}, usedModel = '' } = {}) {
+  const provider = String(chCfg.provider || '').toLowerCase();
+  const baseUrl = String(chCfg.baseUrl || '').toLowerCase();
+  const isArk =
+    provider === 'volc_ark' ||
+    /ark\.[a-z0-9-]+\.(volces|bytepluses)\.com/.test(baseUrl) ||
+    baseUrl.includes('/contents/generations/tasks');
+
+  // 1. Official Volcengine Ark / BytePlus ModelArk Seedance 2.0 / 2.5 / 2.6 protocol
+  if (isArk) {
+    const content = [{ type: 'text', text: ctx.prompt || '' }];
+    const refs = (Array.isArray(ctx.referenceImages) ? ctx.referenceImages : [])
+      .map((r) => (typeof r === 'string' ? r : r?.dataUrl))
+      .filter(Boolean);
+
+    // Ark rule: first_frame/last_frame and reference_image are mutually exclusive modes
+    if (ctx.endFrameBase64 && (ctx.referenceImageBase64 || refs[0])) {
+      content.push({
+        type: 'image_url',
+        image_url: { url: ctx.referenceImageBase64 || refs[0] },
+        role: 'first_frame',
+      });
+      content.push({
+        type: 'image_url',
+        image_url: { url: ctx.endFrameBase64 },
+        role: 'last_frame',
+      });
+    } else if (refs.length > 1) {
+      for (const url of refs.slice(0, 12)) {
+        content.push({ type: 'image_url', image_url: { url }, role: 'reference_image' });
+      }
+    } else if (ctx.referenceImageBase64 || refs[0]) {
+      content.push({
+        type: 'image_url',
+        image_url: { url: ctx.referenceImageBase64 || refs[0] },
+        role: 'first_frame',
+      });
+    }
+
+    return {
+      model: usedModel,
+      content,
+      ratio: ctx.aspectRatio || '16:9',
+      duration: Math.max(4, Math.min(30, Number(ctx.durationSec || 5))),
+      generate_audio: Boolean(ctx.generateAudio ?? true),
+      watermark: false,
+    };
+  }
+
+  // 2. Official Google Veo 3.1 predictLongRunning protocol
+  if (provider === 'veo') {
+    const instance = { prompt: ctx.prompt || '' };
+    const firstParts = parseDataUrlParts(ctx.referenceImageBase64);
+    if (firstParts) {
+      instance.image = firstParts;
+    }
+    const lastParts = parseDataUrlParts(ctx.endFrameBase64);
+    if (lastParts && instance.image) {
+      instance.lastFrame = lastParts;
+    }
+    const parameters = {
+      aspectRatio: ctx.aspectRatio === '9:16' ? '9:16' : '16:9',
+      durationSeconds: Math.max(4, Math.min(8, Number(ctx.durationSec || 8))),
+    };
+    return {
+      instances: [instance],
+      parameters,
+    };
+  }
+
+  // 3. Kling / Fal / OpenAI-compatible gateways
   const payload = {
     model: usedModel,
     prompt: ctx.prompt || '',
@@ -1371,12 +1524,13 @@ export function buildVideoGenerationPayload({ chCfg = {}, ctx = {}, usedModel = 
     payload.last_frame_image = ctx.endFrameBase64;
     payload.end_frame = ctx.endFrameBase64;
   }
-  // Native audio + video joint synthesis (Seedance 2.x, Kling 3.0, Veo 3.1, LTX-2.3)
+  // Native audio + video joint synthesis
   if (ctx.generateAudio) {
     payload.generate_audio = true;
     payload.with_audio = true;
+    if (provider === 'kling_compat') payload.sound = 'on';
   }
-  // Multi-shot sequential generation (Kling 3.0 up to 6 connected shots)
+  // Multi-shot sequential generation
   if (Number(ctx.multiShotCount || 1) > 1) {
     payload.multi_shot = true;
     payload.shot_count = Math.min(6, Number(ctx.multiShotCount));

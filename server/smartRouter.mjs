@@ -88,8 +88,8 @@ export const MODEL_CAPABILITIES_2026 = Object.freeze({
     supportsFirstLastFrame: false,
     costPerUnitUsd: 0.035,
   },
-  'veo-3.1-generate-preview': {
-    id: 'veo-3.1-generate-preview',
+  'veo-3.1-generate-001': {
+    id: 'veo-3.1-generate-001',
     label: 'Google Veo 3.1 (4K 写实对白 · 原生音画口型)',
     vendor: 'google_gemini',
     kind: 'video',
@@ -278,7 +278,7 @@ export function resolveSmartModelRoute(shot = {}, options = {}) {
 
   // Dialogue / Lip-Sync closeup -> Veo 3.1 (best realism & native dialogue lip-sync)
   if (needsLipSync) {
-    const cap = MODEL_CAPABILITIES_2026['veo-3.1-generate-preview'];
+    const cap = MODEL_CAPABILITIES_2026['veo-3.1-generate-001'];
     return {
       recommendedModel: cap.id,
       recommendedLabel: cap.label,

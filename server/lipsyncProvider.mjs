@@ -12,6 +12,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
+import { getFfmpegBin, getFfprobeBin } from './ffmpegBinary.mjs';
 
 const execFileAsync = promisify(execFile);
 
@@ -380,8 +381,8 @@ export async function probeLocalOnboardingEnv({
   const cleanOllama = String(ollamaUrl || 'http://127.0.0.1:11434').replace(/\/+$/, '');
 
   const [ffmpeg, ffprobe, comfyui, ollama] = await Promise.all([
-    probeBinary('ffmpeg', ['-version']),
-    probeBinary('ffprobe', ['-version']),
+    probeBinary(getFfmpegBin(), ['-version']),
+    probeBinary(getFfprobeBin(), ['-version']),
     probeHttpService(`${cleanComfy}/system_stats`, 'ComfyUI'),
     probeHttpService(`${cleanOllama}/api/tags`, 'Ollama'),
   ]);

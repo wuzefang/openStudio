@@ -1212,6 +1212,70 @@ export const api = {
       method: 'POST',
       body: JSON.stringify(payload),
     }),
+  getStylePresets: () =>
+    request<{
+      ok: boolean;
+      presets: Array<{ id: string; name: string; category: string; accent: string; stylePrompt: string }>;
+    }>('/api/styles/presets'),
+  applyStylePreset: (payload: { presetId?: string; stylePrompt?: string; applyAll?: boolean }) =>
+    request<{ ok: boolean; stylePrompt: string; state?: WorkspaceState }>('/api/styles/apply', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  splitNovelToEpisodes: (payload: {
+    sourceText: string;
+    episodeCount?: number;
+    shotsPerEpisode?: number;
+    stylePresetId?: string;
+    replaceExisting?: boolean;
+  }) =>
+    request<{
+      ok: boolean;
+      mode: 'llm' | 'deterministic';
+      episodesCreated: number;
+      assetsCreated: number;
+      state: WorkspaceState;
+    }>('/api/script/split-novel', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  getBatchJobs: () =>
+    request<{
+      ok: boolean;
+      jobs: Array<{
+        id: string;
+        title: string;
+        kind: string;
+        episodeId: string;
+        status: string;
+        total: number;
+        doneCount: number;
+        errorCount: number;
+        runningCount: number;
+        queuedCount: number;
+        items: Array<{ id: string; label: string; status: string; error?: string; previewUrl?: string }>;
+      }>;
+    }>('/api/jobs'),
+  enqueueBatchShots: (payload: { episodeId?: string; kind: 'image' | 'video'; shotIds?: string[] }) =>
+    request<{ ok: boolean; job: any; jobs: any[] }>('/api/jobs/batch-shots', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  enqueueBatchTts: (payload: { episodeId?: string }) =>
+    request<{ ok: boolean; job: any; jobs: any[] }>('/api/media/batch-tts', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  retryBatchJob: (jobId: string, itemId?: string) =>
+    request<{ ok: boolean; job: any; jobs: any[] }>(`/api/jobs/${encodeURIComponent(jobId)}/retry`, {
+      method: 'POST',
+      body: JSON.stringify({ itemId }),
+    }),
+  cancelBatchJob: (jobId: string) =>
+    request<{ ok: boolean; job: any; jobs: any[] }>(`/api/jobs/${encodeURIComponent(jobId)}/cancel`, {
+      method: 'POST',
+      body: '{}',
+    }),
 
   abortAgentChat: () =>
     authFetch('/api/agent/chat/abort', {

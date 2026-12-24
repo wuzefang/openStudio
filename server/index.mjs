@@ -5554,6 +5554,13 @@ const server = http.createServer(async (req, res) => {
           mediaConfig: mediaCfg,
           customModelRegistry: customRegistry,
         });
+        if (!execRes?.ok || !execRes?.previewUrl) {
+          sendJson(res, 400, {
+            ok: false,
+            error: execRes?.error || '尚未配置该模态的真实模型通道，请先前往「快速接入」配置 API Key 或本机 ComfyUI',
+          });
+          return;
+        }
         const unitCost = estimateShotCost(shot, { stage: channel === 'video' ? 'video' : 'image' });
         const take = {
           id: `take_${Date.now().toString(36)}_${i}`,

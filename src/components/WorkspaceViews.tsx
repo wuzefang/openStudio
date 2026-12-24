@@ -2841,7 +2841,7 @@ export const SkillsMemoryView: React.FC<{
           <div>
             <div style={{ fontWeight: 700, fontSize: 14.5 }}>技能广场 · Skills Marketplace</div>
             <div style={{ fontSize: 11.5, color: 'var(--ink-secondary)' }}>
-              一键安装面向视觉设计、短片 / MV、短剧与影视工业化的 Agent 技能包到当前工程 `skills/` 目录
+              一键安装面向视觉设计、短片 / MV、短剧与影视工业化的 Agent 技能包到当前工程 <code className="mono">skills/</code> 目录
             </div>
           </div>
           {marketplaceSkills.length === 0 ? (

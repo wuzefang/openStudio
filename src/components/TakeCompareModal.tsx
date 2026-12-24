@@ -232,7 +232,7 @@ export const TakeCompareModal: React.FC<TakeCompareModalProps> = ({
                   flexDirection: 'column',
                 }}
               >
-                <div style={{ aspectRatio: '16/9', background: '#000', position: 'relative' }}>
+                <div style={{ aspectRatio: '16/9', maxHeight: 240, background: '#000', position: 'relative' }}>
                   {isVideo ? (
                     <video
                       src={t.previewUrl}

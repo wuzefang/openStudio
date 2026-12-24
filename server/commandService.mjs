@@ -2905,9 +2905,27 @@ export async function executeCommand(toolName, rawArgs = {}, ctx = {}) {
         if (node.refId) {
           const linkedShot = (ep.shots || []).find((s) => s.id === node.refId);
           if (linkedShot && linkedShot.ownership !== 'locked' && previewUrl) {
+            const resolvedMediaType = execRes.mediaType || (node.type === 'video' ? 'video' : 'image');
             linkedShot.previewUrl = previewUrl;
-            linkedShot.mediaType = execRes.mediaType || (node.type === 'video' ? 'video' : 'image');
+            linkedShot.mediaType = resolvedMediaType;
             linkedShot.updatedAt = new Date().toISOString();
+            if (linkedShot.directorDeck && typeof linkedShot.directorDeck === 'object') {
+              if (!Array.isArray(linkedShot.directorDeck.takes)) linkedShot.directorDeck.takes = [];
+              const nextTakeVer = linkedShot.directorDeck.takes.length + 1;
+              const shotTakeId = take.id || `take_${Date.now().toString(36)}`;
+              linkedShot.directorDeck.takes.push({
+                id: shotTakeId,
+                version: nextTakeVer,
+                label: `V${nextTakeVer}`,
+                previewUrl,
+                mediaType: resolvedMediaType,
+                model: modelName,
+                kind: resolvedMediaType === 'video' ? 'video' : 'image',
+                createdAt: take.createdAt || new Date().toISOString(),
+                selected: true,
+              });
+              linkedShot.directorDeck.activeTakeId = shotTakeId;
+            }
           }
         }
 

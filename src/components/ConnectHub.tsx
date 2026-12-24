@@ -43,6 +43,7 @@ import {
   Zap,
 } from 'lucide-react';
 import type { AgentConnector, McpManifest, PluginAdapter } from '../types';
+import { QuickProviderSetup } from './QuickProviderSetup';
 import { AppleSelect } from './AppleSelect';
 import type { LocalCliAgentInfo } from './DirectorAgentPanel';
 
@@ -1981,9 +1982,42 @@ export const ConnectHubView: React.FC<Props> = ({
           ...(embeddedMode ? { padding: 0, overflow: 'visible' } : {}),
         }}
       >
-        {/* TAB 1: Multi-Channel x Multi-Category Model Center + Legacy Gateway */}
+        {/* TAB 1: 1-Minute Quick Setup + Collapsible Multi-Channel / Custom REST Advanced Center */}
         {subTab === 'gateway' && (
           <>
+            <QuickProviderSetup
+              mediaProviders={mediaProviders}
+              onSaved={({ mediaProviders: nextMedia }) => {
+                if (nextMedia && onSaveMediaProviders) {
+                  void onSaveMediaProviders(nextMedia);
+                }
+              }}
+            />
+
+            <details className="surface-card" style={{ padding: '12px 16px' }}>
+              <summary
+                style={{
+                  cursor: 'pointer',
+                  fontWeight: 700,
+                  fontSize: 13.5,
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  gap: 10,
+                  listStyle: 'none',
+                  color: 'var(--ink-primary)',
+                }}
+              >
+                <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}>
+                  <Sliders size={14} color="var(--accent)" />
+                  开发者高级模型配置 · 多渠道 ({registryChannels.length}) / 自定义模型库 ({registryModels.length}) / REST JSON 模板
+                </span>
+                <span style={{ fontSize: 11.5, fontWeight: 500, color: 'var(--ink-tertiary)' }}>
+                  展开 / 收起
+                </span>
+              </summary>
+
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 16, marginTop: 14 }}>
             <div
               className="surface-card gateway-notice-banner"
               style={{
@@ -3869,6 +3903,8 @@ export const ConnectHubView: React.FC<Props> = ({
                 </div>
               )}
             </div>
+              </div>
+            </details>
           </>
         )}
 

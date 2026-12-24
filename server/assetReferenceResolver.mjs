@@ -195,6 +195,18 @@ export function resolveNodeAssetReferences({
     return true;
   };
 
+  // 0. Explicit first-frame / reference image set directly on node (e.g. Popcorn Stage-2 keyframe->video)
+  const explicitNodeRef = node?.data?.referenceImageUrl || node?.data?.imageUrl || '';
+  if (explicitNodeRef) {
+    tryPushImage(explicitNodeRef, {
+      assetId: null,
+      nodeId: node?.id || null,
+      name: `${node?.title || '关键帧'} (首帧)`,
+      kind: 'keyframe',
+      source: 'node_keyframe',
+    });
+  }
+
   // 1. Explicit upstream canvas nodes (highest priority — user explicitly wired them)
   for (const srcNode of Array.isArray(incomingNodes) ? incomingNodes : []) {
     if (!srcNode) continue;

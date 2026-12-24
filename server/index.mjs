@@ -4513,14 +4513,19 @@ const server = http.createServer(async (req, res) => {
 
     if (req.method === 'POST' && pathname === '/api/pipeline/batch-generate-video') {
       const body = await readJsonBody(req);
+      const requestedKind = body?.kind === 'image' ? 'image' : 'video';
       const summary = buildMediaProviderSummary();
-      let providerReady = Boolean(summary?.video?.ready || summary?.image?.ready);
+      let providerReady =
+        requestedKind === 'image'
+          ? Boolean(summary?.image?.ready)
+          : Boolean(summary?.video?.ready);
       if (!providerReady) {
         try {
           const reg = loadModelRegistry(WORKSPACES_BASE);
-          providerReady = (reg?.models || []).some(
-            (m) => (m.category === 'video' || m.category === 'image') && isCustomModelActive(reg, m)
-          );
+          providerReady = (reg?.models || []).some((m) => {
+            const cats = Array.isArray(m.categories) ? m.categories : [m.category];
+            return cats.includes(requestedKind) && isCustomModelActive(reg, m);
+          });
         } catch {
           providerReady = false;
         }
@@ -4529,7 +4534,11 @@ const server = http.createServer(async (req, res) => {
         sendJson(res, 200, {
           ok: false,
           needsProviderConfig: true,
-          error: '尚未配置生视频/生图模型网关，请点击右上角「⚙️ 设置 → AI 大脑与模型」配置 API Key 或 ComfyUI 后即可批量出片。',
+          kind: requestedKind,
+          error:
+            requestedKind === 'image'
+              ? '尚未配置生图模型，已为你打开「1 分钟快速接入」（选厂商填 1 个 Key 即可批量出关键帧）。'
+              : '尚未配置生视频模型，已为你打开「1 分钟快速接入」（选厂商填 1 个 Key 即可批量转视频）。',
           state,
         });
         return;
@@ -4542,12 +4551,16 @@ const server = http.createServer(async (req, res) => {
       }
       if (!Array.isArray(ep.canvasNodes)) ep.canvasNodes = [];
 
-      const shotIdFilter = Array.isArray(body?.shotIds) && body.shotIds.length > 0 ? new Set(body.shotIds.map(String)) : null;
-      const nodeIdFilter = Array.isArray(body?.nodeIds) && body.nodeIds.length > 0 ? new Set(body.nodeIds.map(String)) : null;
+      const shotIdFilter =
+        Array.isArray(body?.shotIds) && body.shotIds.length > 0 ? new Set(body.shotIds.map(String)) : null;
+      const nodeIdFilter =
+        Array.isArray(body?.nodeIds) && body.nodeIds.length > 0 ? new Set(body.nodeIds.map(String)) : null;
 
       let skippedLockedCount = 0;
       const targetNodeIds = [];
       const seenNodeIds = new Set();
+
+      const isRealRasterPreview = (url) => /\.(png|jpe?g|webp)(\?|$)/i.test(String(url || ''));
 
       if (nodeIdFilter) {
         for (const n of ep.canvasNodes) {
@@ -4556,13 +4569,16 @@ const server = http.createServer(async (req, res) => {
             skippedLockedCount += 1;
             continue;
           }
+          if (!n.data) n.data = {};
+          n.data.channel = requestedKind;
+          n.data.mode = requestedKind === 'image' ? 'text-to-image' : 'image-to-video';
           if (!seenNodeIds.has(n.id)) {
             seenNodeIds.add(n.id);
             targetNodeIds.push(n.id);
           }
         }
       } else if (Array.isArray(ep.shots) && ep.shots.length > 0) {
-        let createdLinkedNodes = false;
+        let mutatedNodes = false;
         for (let i = 0; i < ep.shots.length; i += 1) {
           const shot = ep.shots[i];
           if (shotIdFilter && !shotIdFilter.has(shot.id) && !shotIdFilter.has(shot.code)) continue;
@@ -4578,9 +4594,9 @@ const server = http.createServer(async (req, res) => {
             continue;
           }
           if (!linkedNode) {
-            if (!createdLinkedNodes) {
+            if (!mutatedNodes) {
               pushUndo();
-              createdLinkedNodes = true;
+              mutatedNodes = true;
             }
             linkedNode = {
               id: `node_${shot.id}`,
@@ -4592,24 +4608,32 @@ const server = http.createServer(async (req, res) => {
               refId: shot.id,
               ownership: 'agent_draft',
               status: 'idle',
-              data: {
-                prompt: shot.visualPrompt || shot.videoPrompt || shot.title,
-                videoPrompt: shot.videoPrompt || shot.visualPrompt || '',
-                model: shot.model || state.providers?.defaultVideoModel || 'Seedance 2.6 Pro',
-                mode: 'image-to-video',
-                channel: summary?.video?.ready ? 'video' : 'image',
-                aspectRatio: state.project?.aspectRatio || '16:9',
-                durationSec: Number(shot.durationSec || 3.5),
-              },
+              data: {},
             };
             ep.canvasNodes.push(linkedNode);
           }
+          if (!linkedNode.data) linkedNode.data = {};
+          linkedNode.data.prompt =
+            requestedKind === 'video'
+              ? shot.videoPrompt || shot.visualPrompt || shot.title
+              : shot.visualPrompt || shot.videoPrompt || shot.title;
+          linkedNode.data.videoPrompt = shot.videoPrompt || shot.visualPrompt || '';
+          linkedNode.data.channel = requestedKind;
+          linkedNode.data.mode =
+            requestedKind === 'image' ? 'text-to-image' : 'image-to-video';
+          linkedNode.data.aspectRatio = shot.directorDeck?.aspectRatio || state.project?.aspectRatio || '16:9';
+          linkedNode.data.durationSec = Number(shot.durationSec || 3.5);
+          if (requestedKind === 'video' && isRealRasterPreview(shot.previewUrl)) {
+            linkedNode.data.referenceImageUrl = shot.previewUrl;
+          }
+          mutatedNodes = true;
+
           if (!seenNodeIds.has(linkedNode.id)) {
             seenNodeIds.add(linkedNode.id);
             targetNodeIds.push(linkedNode.id);
           }
         }
-        if (createdLinkedNodes) {
+        if (mutatedNodes) {
           bumpRevision();
           flushWorkspace();
         }
@@ -4630,44 +4654,59 @@ const server = http.createServer(async (req, res) => {
       if (targetNodeIds.length === 0) {
         sendJson(res, 200, {
           ok: false,
+          kind: requestedKind,
           skippedLockedCount,
-          error: skippedLockedCount > 0
-            ? `当前分集目标镜头均已锁定 (${skippedLockedCount} 个 locked)，无未锁定镜头可批量生成。`
-            : '当前分集尚未生成分镜或可运行画布节点，请先执行剧本拆镜。',
+          error:
+            skippedLockedCount > 0
+              ? `当前分集目标镜头均已锁定 (${skippedLockedCount} 个 locked)，无未锁定镜头可批量生成。`
+              : '当前分集尚未生成分镜或可运行画布节点，请先执行剧本拆镜。',
           state,
         });
         return;
       }
 
-      const batchKey = String(body?.idempotencyKey || `batch_${Date.now().toString(36)}`);
-      const outcomes = [];
+      const batchKey = String(body?.idempotencyKey || `batch_${requestedKind}_${Date.now().toString(36)}`);
+      const concurrency = Math.max(1, Math.min(4, Number(body?.concurrency) || 3));
+      const outcomes = new Array(targetNodeIds.length);
       let succeededCount = 0;
       let failedCount = 0;
       let needsProviderConfig = false;
+      let nextIdx = 0;
 
-      for (const nodeId of targetNodeIds) {
-        const cmdRes = await executeCommand(
-          'canvas_run_node',
-          { nodeId, idempotencyKey: `${batchKey}_${nodeId}` },
-          buildCommandContext('human')
-        );
-        if (cmdRes?.ok) {
-          succeededCount += 1;
-        } else {
-          failedCount += 1;
-          if (cmdRes?.needsProviderConfig) needsProviderConfig = true;
+      const worker = async () => {
+        while (nextIdx < targetNodeIds.length) {
+          const cur = nextIdx;
+          nextIdx += 1;
+          const nodeId = targetNodeIds[cur];
+          const cmdRes = await executeCommand(
+            'canvas_run_node',
+            { nodeId, idempotencyKey: `${batchKey}_${nodeId}` },
+            buildCommandContext('human')
+          );
+          if (cmdRes?.ok) {
+            succeededCount += 1;
+          } else {
+            failedCount += 1;
+            if (cmdRes?.needsProviderConfig) needsProviderConfig = true;
+          }
+          outcomes[cur] = {
+            nodeId,
+            ok: Boolean(cmdRes?.ok),
+            error: cmdRes?.error,
+            needsProviderConfig: Boolean(cmdRes?.needsProviderConfig),
+            outcomes: cmdRes?.outcomes,
+          };
         }
-        outcomes.push({
-          nodeId,
-          ok: Boolean(cmdRes?.ok),
-          error: cmdRes?.error,
-          needsProviderConfig: Boolean(cmdRes?.needsProviderConfig),
-          outcomes: cmdRes?.outcomes,
-        });
-      }
+      };
+
+      const poolSize = Math.min(concurrency, targetNodeIds.length);
+      await Promise.all(Array.from({ length: poolSize }, () => worker()));
 
       sendJson(res, 200, {
         ok: succeededCount > 0,
+        kind: requestedKind,
+        concurrency: poolSize,
+        count: succeededCount,
         total: targetNodeIds.length,
         succeededCount,
         failedCount,

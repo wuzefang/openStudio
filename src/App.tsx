@@ -7,12 +7,14 @@ import {
   Film,
   FolderOpen,
   Home,
+  Moon,
   Network,
   PanelLeftClose,
   PanelLeftOpen,
   Plus,
   Settings,
   Sparkles,
+  Sun,
   Users,
 } from 'lucide-react';
 import { api, type AgentStreamEvent } from './api';
@@ -68,9 +70,15 @@ function readFileAsBase64(file: File): Promise<string> {
   });
 }
 
-function resolveSystemTheme(): 'light' | 'dark' {
-  if (typeof window === 'undefined' || !window.matchMedia) return 'dark';
-  return window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
+function loadInitialThemePref(): ThemePreference {
+  if (typeof window === 'undefined') return 'dark';
+  try {
+    const saved = window.localStorage.getItem('openstudio_theme');
+    if (saved === 'light' || saved === 'dark' || saved === 'system') return saved;
+  } catch {
+    // ignore storage access issues
+  }
+  return 'dark';
 }
 
 const VALID_LENSES = new Set<WorkspaceLensId>([
@@ -133,8 +141,15 @@ export default function App() {
   const [state, setState] = useState<WorkspaceState | null>(null);
   const [, setOpenTabs] = useState<Array<{ id: string; title: string }>>([]);
   const [error, setError] = useState<string | null>(null);
-  const [themePref, setThemePref] = useState<ThemePreference>('system');
-  const [resolvedTheme, setResolvedTheme] = useState<'light' | 'dark'>(resolveSystemTheme);
+  const [themePref, setThemePref] = useState<ThemePreference>(loadInitialThemePref);
+  const [resolvedTheme, setResolvedTheme] = useState<'light' | 'dark'>(() => {
+    const pref = loadInitialThemePref();
+    if (pref === 'light' || pref === 'dark') return pref;
+    if (typeof window !== 'undefined' && window.matchMedia) {
+      return window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
+    }
+    return 'dark';
+  });
   const [section, setSection] = useState<NavSection>('home');
   const [selectedShotId, setSelectedShotId] = useState<string | null>(null);
   const [selectedCanvasNodes, setSelectedCanvasNodes] = useState<CanvasNode[]>([]);
@@ -218,6 +233,11 @@ export default function App() {
   }, []);
 
   useEffect(() => {
+    try {
+      window.localStorage.setItem('openstudio_theme', themePref);
+    } catch {
+      // ignore
+    }
     const mq = window.matchMedia?.('(prefers-color-scheme: dark)');
     const apply = () => {
       const next = themePref === 'system' ? (mq?.matches ? 'dark' : 'light') : themePref;
@@ -870,21 +890,34 @@ export default function App() {
     [refreshStripboard, showToast]
   );
 
-  const handleBatchGenerateVideoPipeline = useCallback(async () => {
-    const res = await api.batchGenerateVideoPipeline({ kind: 'video' });
-    if (res.state) setState(res.state);
-    if (res.needsProviderConfig) {
-      showToast(res.error || '尚未配置生视频模型网关，已为你打开模型设置', 4500);
-      openSettings('models');
-      return;
-    }
-    if (!res.ok) {
-      showToast(res.error || '批量生视频派发失败');
-      return;
-    }
-    setJobsOpen(true);
-    showToast(`已向统一任务总线派发 ${res.count ?? 0} 个未锁定镜头生成视频`);
-  }, [openSettings, showToast]);
+  const handleBatchGenerateVideoPipeline = useCallback(
+    async (kind: 'image' | 'video' = 'video', shotIds?: string[]) => {
+      const res = await api.batchGenerateVideoPipeline({
+        kind,
+        ...(shotIds && shotIds.length > 0 ? { shotIds } : {}),
+        concurrency: 3,
+      });
+      if (res.state) setState(res.state);
+      if (res.needsProviderConfig) {
+        showToast(
+          res.error || '尚未配置生图/生视频模型，已为你打开「1 分钟快速接入」',
+          4500
+        );
+        openSettings('models');
+        return;
+      }
+      if (!res.ok) {
+        showToast(res.error || `批量${kind === 'image' ? '出关键帧' : '转视频'}执行失败`);
+        return;
+      }
+      setJobsOpen(true);
+      const label = kind === 'image' ? '关键静帧' : '镜头视频';
+      const skipNote = res.skippedLockedCount ? ` · 已保护 ${res.skippedLockedCount} 个锁定镜` : '';
+      const failNote = res.failedCount ? ` · ${res.failedCount} 个失败可重试` : '';
+      showToast(`并发生成完成：成功 ${res.succeededCount ?? res.count ?? 0} 个${label}${skipNote}${failNote}`);
+    },
+    [openSettings, showToast]
+  );
 
   const handleSwitchLens = useCallback(
     async (nextLens: WorkspaceLensId) => {
@@ -1906,6 +1939,16 @@ export default function App() {
 
             <button
               type="button"
+              className="pro-icon-btn"
+              onClick={() => setThemePref(resolvedTheme === 'dark' ? 'light' : 'dark')}
+              title={resolvedTheme === 'dark' ? '切换到浅色工作台' : '切换到 Cinema Dark 暗色影院主题'}
+              aria-label="切换明暗主题"
+            >
+              {resolvedTheme === 'dark' ? <Sun size={14} /> : <Moon size={14} />}
+            </button>
+
+            <button
+              type="button"
               className={`pro-icon-btn${settingsOpen ? ' active' : ''}`}
               onClick={() => openSettings('models')}
               title={`设置：AI 模型、外部 AI 接入 (${mcpToolCount})、外观与本地存储`}
@@ -2463,17 +2506,10 @@ export default function App() {
               }}
               onImportMedia={handleImportMedia}
               onRunShotJob={async (shot: Shot, kind) => {
-                const res = await api.enqueueJob({
-                  title: `${shot.code} 手动${kind === 'video' ? '生视频' : '出静帧'}`,
-                  kind,
-                  origin: 'manual',
-                  shotId: shot.id,
-                  model: kind === 'video' ? shot.model : state.providers.defaultImageModel,
-                  detail: kind === 'video' ? shot.videoPrompt : shot.visualPrompt,
-                  costUsd: kind === 'video' ? 0.18 : 0.04,
-                });
-                setState(res.state);
-                setJobsOpen(true);
+                await handleBatchGenerateVideoPipeline(kind, [shot.id]);
+              }}
+              onBatchRunPipeline={async (kind, shotIds) => {
+                await handleBatchGenerateVideoPipeline(kind, shotIds);
               }}
               onAskAgentAboutShot={(shot) => {
                 setAgentOpen(true);

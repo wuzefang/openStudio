@@ -457,11 +457,21 @@ export const api = {
       method: 'POST',
       body: JSON.stringify(payload || {}),
     }),
-  batchGenerateVideoPipeline: (payload?: { kind?: 'video' | 'image' }) =>
+  batchGenerateVideoPipeline: (payload?: {
+    kind?: 'video' | 'image';
+    shotIds?: string[];
+    nodeIds?: string[];
+    concurrency?: number;
+  }) =>
     request<{
       ok: boolean;
+      kind?: 'video' | 'image';
       needsProviderConfig?: boolean;
       count?: number;
+      total?: number;
+      succeededCount?: number;
+      failedCount?: number;
+      skippedLockedCount?: number;
       error?: string;
       state?: WorkspaceState;
     }>('/api/pipeline/batch-generate-video', {

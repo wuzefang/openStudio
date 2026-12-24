@@ -52,6 +52,12 @@ import {
   type DeckBlockingState,
 } from './DirectorDeckBlocking';
 import { AppleSelect } from './AppleSelect';
+import { CinemaOpticalBar } from './CinemaOpticalBar';
+import {
+  DEFAULT_OPTICAL_STACK,
+  type OpticalStackConfig,
+  compileCinemaOpticalPrompt,
+} from '../data/cinemaPresets';
 import '../styles/director-deck.css';
 
 /* ============================================================================
@@ -97,6 +103,7 @@ export interface DeckTake {
 
 export interface DirectorDeckData {
   stylePreset: string;
+  optical?: OpticalStackConfig;
   continuityMode: 'none' | 'last_frame' | 'blocking_frame';
   genWorkflow: 'keyframe_first' | 'direct_video';
   aspectRatio?: string;
@@ -145,13 +152,20 @@ const FRAMING_OPTIONS = [
 const CAMERA_MOVE_OPTIONS = [
   '固定',
   '缓推',
+  '缓拉',
   '拉远',
   '横移',
   '跟拍',
   '环绕',
+  '希区柯克变焦',
+  'FPV 穿越',
+  '摇臂升降',
+  '手持跟拍',
   '微仰',
+  '仰摇',
   '手持',
   '甩镜',
+  '子弹时间',
 ] as const;
 
 const ASPECT_RATIO_OPTIONS = ['16:9', '9:16', '1:1', '3:4', '4:5', '2.39:1'] as const;
@@ -296,6 +310,7 @@ function hydrateDirectorDeck(
 
     return {
       stylePreset: existing.stylePreset || STYLE_PRESETS[0],
+      optical: existing.optical ? { ...DEFAULT_OPTICAL_STACK, ...existing.optical } : { ...DEFAULT_OPTICAL_STACK },
       continuityMode: existing.continuityMode || 'none',
       genWorkflow: existing.genWorkflow || 'direct_video',
       aspectRatio: existing.aspectRatio || defaultAspectRatio,
@@ -476,8 +491,15 @@ function compileDeckToShotPatch(
     .map((i) => (i.variant?.trim() ? `@${i.name}(${i.variant.trim()})` : `@${i.name}`))
     .join('、');
 
+  const cinemaCompiled = compileCinemaOpticalPrompt({
+    optical: deck.optical,
+    cameraMove: firstCut?.cameraMove,
+    targetModel: extraPatch?.model,
+  });
+
   const visualParts: string[] = [];
   if (deck.stylePreset) visualParts.push(`[风格:${deck.stylePreset}]`);
+  if (cinemaCompiled.visualTag) visualParts.push(cinemaCompiled.visualTag);
   if (deck.blocking.enabled && deck.blocking.description.trim()) {
     visualParts.push(`开场站位：${deck.blocking.description.trim()}`);
   }
@@ -491,6 +513,7 @@ function compileDeckToShotPatch(
 
   const videoParts: string[] = [];
   if (deck.stylePreset) videoParts.push(`[${deck.stylePreset}]`);
+  if (cinemaCompiled.videoDirective) videoParts.push(cinemaCompiled.videoDirective);
   if (deck.continuityMode === 'last_frame') videoParts.push('[尾帧续画衔接上一镜]');
   if (deck.blocking.enabled && deck.blocking.description.trim()) {
     videoParts.push(`开场站位：${deck.blocking.description.trim()}`);
@@ -625,6 +648,7 @@ interface Props {
   onOpenCanvas?: () => void;
   onOpenTimeline?: () => void;
   onGenerateFromScript?: () => Promise<void>;
+  onBatchRunPipeline?: (kind: 'image' | 'video', shotIds: string[]) => Promise<void>;
 }
 
 /* ============================================================================
@@ -652,11 +676,13 @@ export const StoryboardStudio: React.FC<Props> = ({
   onNextStage,
   onOpenTimeline,
   onGenerateFromScript,
+  onBatchRunPipeline,
 }) => {
   const [viewMode, setViewMode] = useState<'deck' | 'list'>('deck');
   const [activeSceneFilter, setActiveSceneFilter] = useState<string>('ALL');
   const [scriptDrawerOpen, setScriptDrawerOpen] = useState(false);
   const [blockingOpen, setBlockingOpen] = useState(false);
+  const [cinemaOpen, setCinemaOpen] = useState(true);
   const [comparePrevOpen, setComparePrevOpen] = useState(false);
   const [dailiesOpen, setDailiesOpen] = useState(false);
   const [compiledPromptOpen, setCompiledPromptOpen] = useState(false);
@@ -1285,23 +1311,30 @@ export const StoryboardStudio: React.FC<Props> = ({
     }
   };
 
-  const handleBatchGenerate = async () => {
+  const handleBatchGenerate = async (explicitKind?: 'image' | 'video') => {
     if (batchRunning) return;
     const targets = visibleShots.filter((s) => s.ownership !== 'locked');
     if (targets.length === 0) {
-      flashNotice('当前筛选范围内没有可生成的未锁定镜头');
+      flashNotice('当前筛选范围内没有可生成的未锁定镜头（已保护所有定稿锁定镜头）');
       return;
     }
     setBatchRunning(true);
     try {
       const kind: 'image' | 'video' =
-        deckDraft?.genWorkflow === 'keyframe_first' ? 'image' : 'video';
-      for (const shot of targets) {
-        await onRunShotJob(shot, kind);
+        explicitKind || (deckDraft?.genWorkflow === 'keyframe_first' ? 'image' : 'video');
+      if (onBatchRunPipeline) {
+        await onBatchRunPipeline(
+          kind,
+          targets.map((s) => s.id)
+        );
+      } else {
+        for (const shot of targets) {
+          await onRunShotJob(shot, kind);
+        }
+        flashNotice(
+          `已批量派发 ${targets.length} 个镜头组的${kind === 'image' ? '关键静帧' : '视频'}生成任务（已自动跳过定稿锁定镜头）`
+        );
       }
-      flashNotice(
-        `已批量派发 ${targets.length} 个镜头组的${kind === 'image' ? '关键静帧' : '视频'}生成任务（已自动跳过定稿锁定镜头）`
-      );
     } finally {
       setBatchRunning(false);
     }
@@ -1576,13 +1609,24 @@ export const StoryboardStudio: React.FC<Props> = ({
 
           <button
             type="button"
+            className="btn btn-sm"
+            disabled={!hasShots || batchRunning}
+            onClick={() => void handleBatchGenerate('image')}
+            title="Popcorn 两阶段第 1 步：批量并发出关键静帧（自动注入 @资产多图参考，跳过 locked）"
+          >
+            <ImagePlus size={12} />
+            {batchRunning ? '执行中…' : '批量出关键帧'}
+          </button>
+
+          <button
+            type="button"
             className="btn btn-sm btn-primary"
             disabled={!hasShots || batchRunning}
-            onClick={() => void handleBatchGenerate()}
-            title="批量生成当前筛选下的全部未锁定镜头组"
+            onClick={() => void handleBatchGenerate('video')}
+            title="Popcorn 两阶段第 2 步：将关键帧批量并发转视频（自动带入首帧 + DoP 运镜指令，跳过 locked）"
           >
             <Sparkles size={12} />
-            {batchRunning ? '派发中…' : '批量生成'}
+            {batchRunning ? '执行中…' : '批量转视频'}
           </button>
         </div>
       </header>
@@ -2288,6 +2332,51 @@ export const StoryboardStudio: React.FC<Props> = ({
                 )}
               </div>
 
+              {/* ── MODULE B2: Cinema Studio Optical Stack & DoP Visual Motion Cards ── */}
+              <CinemaOpticalBar
+                optical={deckDraft.optical}
+                cameraMove={deckDraft.subCuts[0]?.cameraMove || selectedShot.cameraMove || '缓推'}
+                targetModel={selectedShot.model}
+                expanded={cinemaOpen}
+                onToggleExpanded={() => setCinemaOpen((v) => !v)}
+                onChangeOptical={(nextOptical) => {
+                  persistDeck(
+                    {
+                      ...deckDraft,
+                      optical: nextOptical,
+                      blocking: {
+                        ...deckDraft.blocking,
+                        camera: {
+                          ...deckDraft.blocking.camera,
+                          lens: normalizeLens(nextOptical.focalLength),
+                        },
+                      },
+                    },
+                    { immediate: true }
+                  );
+                }}
+                onSelectMotion={(card) => {
+                  const nextCuts = deckDraft.subCuts.map((c, idx) =>
+                    idx === 0 ? { ...c, cameraMove: card.cameraMoveValue } : c
+                  );
+                  persistDeck(
+                    {
+                      ...deckDraft,
+                      subCuts: nextCuts,
+                      blocking: {
+                        ...deckDraft.blocking,
+                        camera: {
+                          ...deckDraft.blocking.camera,
+                          move: card.cameraMoveValue,
+                        },
+                      },
+                    },
+                    { immediate: true }
+                  );
+                  flashNotice(`已应用 DoP 运镜：${card.label} (${card.enTag})`);
+                }}
+              />
+
               {/* ── MODULE C: Multi-Cut Sequence (一镜多切 · 镜头组序列) ─ */}
               <div className="dd-section">
                 <div className="dd-section-head">
@@ -2905,6 +2994,17 @@ export const StoryboardStudio: React.FC<Props> = ({
                             {activeTake.label} · {activeTake.model}
                           </span>
                         )}
+                      </div>
+                      <div className="dd-cinema-hud-bottom">
+                        <span className="dd-hud-pill dd-hud-optical mono">
+                          {
+                            compileCinemaOpticalPrompt({
+                              optical: deckDraft.optical,
+                              cameraMove: deckDraft.subCuts[0]?.cameraMove || selectedShot.cameraMove,
+                              targetModel: selectedShot.model,
+                            }).hudSummary
+                          }
+                        </span>
                       </div>
                       {activeMediaType === 'video' ? (
                         <video

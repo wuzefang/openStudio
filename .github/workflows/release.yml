@@ -180,7 +180,7 @@ jobs:
           body: |
             ## OpenStudio ${{ steps.meta.outputs.tag }} 桌面版发布
 
-            **开箱即用的本地优先 AI 影视 / 短剧 / 无限画布创作工作室**（内置 Node 24 LTS 运行时，无需安装任何命令行环境）。
+            **开箱即用的本地优先 AI 影视 / 漫剧 / 短剧 / 无限画布创作工作室**（内置 Node 24 LTS 与静态 FFmpeg / FFprobe 运行时，无需安装任何命令行环境）。
 
             ### 安装包下载
             - **macOS (Apple Silicon 全系 M1–M6+)**：`OpenStudio-*-macos-arm64.dmg`
@@ -190,9 +190,9 @@ jobs:
             > **macOS 首次打开提示**：开源免费版暂未附带 Apple Developer 付费公证签名。如果双击提示“无法验证开发者”，右键应用选择「打开」或在终端执行 `xattr -cr /Applications/OpenStudio.app` 即可正常启动。
 
             ### 核心特性
-            - **2026 旗舰模型栈 + 智能路由**：支持 Seedance 2.6（原生 4K/音画）、Kling 4.0、Veo 3.1、Seedream 5.0、GPT Image 2.5、Nano Banana 3、MiniMax 配音与 Sync Lipsync 3 / Kling Lipsync
-            - **Cinema Studio 导演光学栈 + 12 张 DoP 视觉运镜卡**：机身/胶片、焦段、光圈、布光与显式首尾帧、原生音画开关
-            - **镜头级成本预算看板 + 跨集资产变更标脏**：实时追踪已花/返工费用与预算红线，资产定妆更新自动标脏下游分镜
+            - **原生官方视频协议适配器**：原生支持火山方舟 Seedance 2.6（`content[]` 首尾帧/多图参考互斥）、Google Veo 3.1 GA（`veo-3.1-generate-001` LRO 轮询）、可灵 Kling 4.0（`AccessKey:SecretKey` 自动签发 HS256 JWT + 原生音效）
+            - **内置静态 FFmpeg / FFprobe**：开箱即用支持一键 MP4 成片合成、2 秒草稿预演、参考视频扒片抽帧与口型音视频合流
+            - **小说一键拆剧 + 10 套视觉画风锁**：粘贴小说章节/大纲一键拆出多集、角色与分镜，支持国漫厚涂、日漫赛璐璐、韩漫都市、3D 虚幻国风、35mm 电影实拍等 10 套一键锁定画风
+            - **全局并发渲染队列 & 全集角色配音**：后台并发执行批量出图/转视频/全集 TTS，支持单镜重试、任务取消与悬浮队列监控
             - **通用 Agent 控制面（51 个 MCP 工具）+ Skill 包导入导出**：支持 Claude Code / Codex / Antigravity (AGY) / Cursor 协同，严格守护 `locked` 定稿红线
-            - **自包含剪映专业版草稿导出**：输出 `draft_content.json` + `draft_meta_info.json` + `Resources/`（含 PNG 占位卡）
           files: dist-release/*

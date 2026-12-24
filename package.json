@@ -1,7 +1,7 @@
 {
   "name": "openstudio",
   "private": true,
-  "version": "0.1.3",
+  "version": "0.1.4",
   "description": "OpenStudio — Local-first AI-Native Desktop Creative Workstation for Short Dramas, Film/TV & Infinite Canvas Workflows",
   "type": "module",
   "bin": {

@@ -310,12 +310,18 @@ body,
 }
 
 .seg-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  height: 26px;
+  line-height: 1;
   border: none;
   background: transparent;
   color: var(--ink-secondary);
   font-size: 12px;
   font-weight: 500;
-  padding: 4px 9px;
+  padding: 0 9px;
   border-radius: 7px;
   cursor: pointer;
   transition: all 150ms ease;
@@ -841,6 +847,12 @@ body,
   outline: none;
   transition: border-color 140ms ease, box-shadow 140ms ease;
 }
+.apple-input,
+.apple-select {
+  height: 32px;
+  padding: 0 10px;
+  line-height: 1.2;
+}
 .apple-textarea {
   resize: vertical;
   min-height: 68px;
@@ -1156,6 +1168,13 @@ body,
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(290px, 1fr));
   gap: 16px;
+  align-items: stretch;
+}
+
+.assets-grid > .surface-card {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
 }
 
 .script-editor {
@@ -1682,6 +1701,8 @@ body,
 .fcp-tracks-shell {
   flex: 1;
   min-height: 0;
+  max-width: 100%;
+  overflow: hidden;
   display: flex;
   flex-direction: column;
   background: var(--bg-surface-2);
@@ -1699,6 +1720,7 @@ body,
   position: relative;
   flex: 1;
   min-height: 0;
+  max-width: 100%;
   display: flex;
   overflow: hidden;
 }
@@ -1706,6 +1728,7 @@ body,
 .fcp-tracks-scroll {
   flex: 1;
   min-width: 0;
+  max-width: 100%;
   overflow-x: auto;
   overflow-y: auto;
   padding: 8px 18px 18px;
@@ -1713,7 +1736,7 @@ body,
 
 .fcp-scroll-hint-fade {
   position: absolute;
-  top: 0;
+  top: 34px;
   right: 0;
   bottom: 0;
   width: 52px;
@@ -1721,9 +1744,9 @@ body,
   z-index: 24;
   background: linear-gradient(90deg, transparent 0%, var(--bg-surface-2) 92%);
   display: flex;
-  align-items: flex-start;
+  align-items: flex-end;
   justify-content: flex-end;
-  padding: 10px 8px 0 0;
+  padding: 0 8px 10px 0;
 }
 
 .fcp-scroll-hint-pill {
@@ -2150,6 +2173,13 @@ body,
   background: var(--bg-subtle-hover);
 }
 
+.otv-node-label-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
 /* Home Launcher Hub (Apple TV+ / OpenTV Inspired Open Studio Entry) */
 .home-hub {
   max-width: 1120px;
@@ -2245,7 +2275,6 @@ body,
 
 /* Central BYOA Command Bar on Home */
 .home-byoa-box {
-  max-width: 780px;
   width: 100%;
   margin: 0 auto;
   border-radius: 20px;
@@ -2297,8 +2326,20 @@ body,
 /* Template Cards */
 .template-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(250px, 1fr));
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 14px;
+}
+
+@media (max-width: 960px) {
+  .template-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 640px) {
+  .template-grid {
+    grid-template-columns: 1fr;
+  }
 }
 
 .template-card {

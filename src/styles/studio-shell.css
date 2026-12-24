@@ -44,8 +44,8 @@
 
 /* Brand Home Button */
 .pro-home-btn {
-  width: 28px;
-  height: 28px;
+  width: 30px;
+  height: 30px;
   border-radius: 8px;
   border: 1px solid var(--border-strong);
   background: var(--ink-primary);
@@ -62,6 +62,26 @@
   box-shadow: var(--shadow-card);
   transition: transform 140ms cubic-bezier(0.22, 1, 0.36, 1), opacity 140ms ease,
     box-shadow 160ms ease;
+}
+
+.pro-topbar .apple-select {
+  height: 30px;
+  min-width: 196px;
+  max-width: 240px;
+}
+
+.pro-topbar .btn,
+.pro-topbar .btn-sm {
+  height: 30px;
+}
+
+.pro-topbar .btn-icon {
+  width: 30px;
+  height: 30px;
+}
+
+.pro-topbar .dynamic-island {
+  height: 30px;
 }
 
 .pro-home-btn:hover {
@@ -752,15 +772,15 @@
   }
 }
 
-/* Settings Left 196px Sidebar Rail */
+/* Settings Left 236px Sidebar Rail */
 .studio-settings-rail {
-  width: 196px;
+  width: 236px;
   flex-shrink: 0;
   background: var(--bg-surface-2);
   border-right: 1px solid var(--border-hairline);
   display: flex;
   flex-direction: column;
-  padding: 16px 10px 12px;
+  padding: 16px 12px 12px;
   gap: 14px;
 }
 
@@ -801,6 +821,13 @@
   font-size: 11px;
   color: var(--ink-tertiary);
   margin-top: 1px;
+  white-space: nowrap;
+}
+
+.studio-settings-rail-foot .segmented {
+  width: 100%;
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
 }
 
 .studio-settings-nav {
@@ -1228,7 +1255,8 @@
   gap: 8px;
 }
 
-.studio-spin {
+.studio-spin,
+.spin {
   animation: studioSpin 0.9s linear infinite;
 }
 
@@ -1444,18 +1472,28 @@
   flex-shrink: 0;
 }
 
-.ws-nav-item-main {
+.ws-nav-item-main,
+.ws-nav-item-left {
   display: inline-flex;
   align-items: center;
   gap: 8px;
   min-width: 0;
   overflow: hidden;
+  line-height: 1;
 }
 
-.ws-nav-label {
+.ws-nav-item-main > svg,
+.ws-nav-item-left > svg {
+  display: block;
+  flex-shrink: 0;
+}
+
+.ws-nav-label,
+.ws-nav-item-left > span {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+  line-height: 1.2;
 }
 
 .ws-nav-item:hover {
@@ -1498,23 +1536,23 @@
   overflow-y: auto;
   display: flex;
   flex-direction: column;
-  gap: 2px;
-  padding-left: 6px;
+  gap: 3px;
+  padding-left: 0;
   width: 100%;
 }
 
 .ws-ep-item {
   width: 100%;
-  height: 28px;
-  padding: 0 8px;
+  height: 30px;
+  padding: 0 9px;
   border: none;
-  border-radius: 7px;
+  border-radius: 8px;
   background: transparent;
   color: var(--ink-secondary);
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  gap: 6px;
+  justify-content: flex-start;
+  gap: 7px;
   font-size: 12px;
   font-weight: 500;
   text-align: left;
@@ -1565,6 +1603,8 @@
 }
 
 .ws-ep-title {
+  flex: 1;
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -1575,15 +1615,16 @@
 
 .ws-ep-add {
   width: 100%;
-  height: 28px;
-  padding: 0 8px;
+  height: 30px;
+  padding: 0 9px;
   margin-top: 2px;
   border: 1px dashed var(--border-strong);
-  border-radius: 7px;
+  border-radius: 8px;
   background: transparent;
   color: var(--ink-tertiary);
   display: flex;
   align-items: center;
+  justify-content: flex-start;
   gap: 6px;
   font-size: 11.5px;
   font-weight: 500;

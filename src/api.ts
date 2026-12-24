@@ -99,10 +99,72 @@ function parseSseBlock(block: string): { event: string; data: string } | null {
   return { event: eventName, data: dataLines.join('\n') };
 }
 
-async function request<T>(url: string, options?: RequestInit): Promise<T> {
+let cachedAuthToken: string | null = null;
+let authBootstrapPromise: Promise<string | null> | null = null;
+
+async function ensureStudioAuth(forceRefresh = false): Promise<string | null> {
+  if (!forceRefresh && cachedAuthToken) return cachedAuthToken;
+  if (!forceRefresh && authBootstrapPromise) return authBootstrapPromise;
+
+  const task: Promise<string | null> = (async () => {
+    try {
+      const res = await fetch('/api/auth/bootstrap', {
+        method: 'GET',
+        credentials: 'same-origin',
+        cache: 'no-store',
+      });
+      if (!res.ok) return null;
+      const data = (await res.json().catch(() => null)) as { ok?: boolean; token?: string } | null;
+      const tok = typeof data?.token === 'string' && data.token.trim() ? data.token.trim() : null;
+      cachedAuthToken = tok;
+      return tok;
+    } catch {
+      return null;
+    }
+  })().finally(() => {
+    if (authBootstrapPromise === task) {
+      authBootstrapPromise = null;
+    }
+  });
+
+  authBootstrapPromise = task;
+  return task;
+}
+
+async function authFetch(url: string, options: RequestInit = {}, allowRetry = true): Promise<Response> {
+  const token = await ensureStudioAuth(false);
+  const headers = new Headers(options.headers || {});
+  if (token && !headers.has('Authorization')) {
+    headers.set('Authorization', `Bearer ${token}`);
+  }
   const res = await fetch(url, {
-    headers: { 'Content-Type': 'application/json' },
+    credentials: 'same-origin',
     ...options,
+    headers,
+  });
+  if (res.status === 401 && allowRetry) {
+    const refreshed = await ensureStudioAuth(true);
+    if (refreshed) {
+      const retryHeaders = new Headers(options.headers || {});
+      retryHeaders.set('Authorization', `Bearer ${refreshed}`);
+      return fetch(url, {
+        credentials: 'same-origin',
+        ...options,
+        headers: retryHeaders,
+      });
+    }
+  }
+  return res;
+}
+
+async function request<T>(url: string, options?: RequestInit): Promise<T> {
+  const headers = new Headers(options?.headers || {});
+  if (!headers.has('Content-Type')) {
+    headers.set('Content-Type', 'application/json');
+  }
+  const res = await authFetch(url, {
+    ...options,
+    headers,
   });
   if (!res.ok) {
     const text = await res.text();
@@ -437,7 +499,7 @@ export const api = {
     error?: string;
     state?: WorkspaceState;
   }> => {
-    const res = await fetch('/api/canvas/run-all', {
+    const res = await authFetch('/api/canvas/run-all', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
     });
@@ -484,7 +546,7 @@ export const api = {
         state?: WorkspaceState;
       }
   > => {
-    const res = await fetch(`/api/canvas/nodes/${nodeId}/run`, {
+    const res = await authFetch(`/api/canvas/nodes/${nodeId}/run`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
     });
@@ -649,7 +711,7 @@ export const api = {
       { method: 'POST', body: JSON.stringify({ itemId }) }
     ),
   uploadBinaryMediaStream: async (file: File, subDir = 'media') => {
-    const res = await fetch(
+    const res = await authFetch(
       `/api/media/upload-stream?subDir=${encodeURIComponent(subDir)}&fileName=${encodeURIComponent(file.name)}`,
       {
         method: 'POST',
@@ -770,7 +832,7 @@ export const api = {
   ): Promise<WorkspaceState> => {
     let res: Response;
     try {
-      res = await fetch('/api/agent/chat/stream', {
+      res = await authFetch('/api/agent/chat/stream', {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -992,6 +1054,13 @@ export const api = {
     }),
   getOpenApiSpec: () => request<unknown>('/api/openapi.json'),
 
+  abortAgentChat: () =>
+    authFetch('/api/agent/chat/abort', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: '{}',
+    }).catch(() => undefined),
+
   subscribeEvents: (
     onWorkspace: (
       state: WorkspaceState,
@@ -1004,27 +1073,39 @@ export const api = {
       }
     ) => void
   ) => {
-    const es = new EventSource('/api/events');
-    es.addEventListener('workspace', (evt) => {
-      try {
-        const parsed = JSON.parse((evt as MessageEvent).data) as {
-          reason: string;
-          state: WorkspaceState;
-          actor?: string;
-          toolName?: string;
-          touchedNodeIds?: string[];
-          revision?: number;
-        };
-        onWorkspace(parsed.state, parsed.reason, {
-          actor: parsed.actor,
-          toolName: parsed.toolName,
-          touchedNodeIds: parsed.touchedNodeIds,
-          revision: parsed.revision,
-        });
-      } catch {
-        // ignore
-      }
-    });
-    return () => es.close();
+    let closed = false;
+    let es: EventSource | null = null;
+
+    const connect = () => {
+      if (closed) return;
+      es = new EventSource('/api/events');
+      es.addEventListener('workspace', (evt) => {
+        try {
+          const parsed = JSON.parse((evt as MessageEvent).data) as {
+            reason: string;
+            state: WorkspaceState;
+            actor?: string;
+            toolName?: string;
+            touchedNodeIds?: string[];
+            revision?: number;
+          };
+          onWorkspace(parsed.state, parsed.reason, {
+            actor: parsed.actor,
+            toolName: parsed.toolName,
+            touchedNodeIds: parsed.touchedNodeIds,
+            revision: parsed.revision,
+          });
+        } catch {
+          // ignore
+        }
+      });
+    };
+
+    ensureStudioAuth().finally(connect);
+
+    return () => {
+      closed = true;
+      es?.close();
+    };
   },
 };

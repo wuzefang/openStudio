@@ -19,6 +19,7 @@ import {
   encryptSecretsBatch,
   migrateConfigSecrets,
 } from './storage/secretVault.mjs';
+import { resolveNodeAssetReferences } from './assetReferenceResolver.mjs';
 
 const MEDIA_SECRET_KEY_PATHS = ['image.apiKey', 'video.apiKey', 'audio.apiKey'];
 
@@ -620,7 +621,15 @@ function isChannelConfigured(channel, chCfg, comfyCfg) {
   return Boolean(chCfg.apiKey || isLoopbackUrl(url));
 }
 
-function resolveNodePromptAndContext({ node, episode, project, workspaceDir, channel }) {
+function resolveNodePromptAndContext({
+  node,
+  episode,
+  project,
+  assets = [],
+  workspaceDir,
+  workspacesBase = '',
+  channel,
+}) {
   const nd = node?.data || {};
   const linkedShot = node?.refId && Array.isArray(episode?.shots)
     ? episode.shots.find((s) => s.id === node.refId)
@@ -654,32 +663,41 @@ function resolveNodePromptAndContext({ node, episode, project, workspaceDir, cha
     prompt = upstreamText || String(node?.subtitle || node?.title || project?.title || 'Cinematic scene').trim();
   }
 
+  // Resolve @asset mentions, shot castIds, consistencyLock & upstream visual nodes into multi-image refs + anchors
+  const assetRefs =
+    channel === 'image' || channel === 'video'
+      ? resolveNodeAssetReferences({
+          node,
+          episode,
+          linkedShot,
+          assets,
+          incomingNodes,
+          prompt,
+          workspaceDir,
+          workspacesBase,
+          maxImages: 4,
+        })
+      : {
+          referenceImages: [],
+          primaryImage: null,
+          matchedAssets: [],
+          anchorText: '',
+          summary: { refImageCount: 0, refNames: [], matchedAssetNames: [] },
+        };
+
+  if ((channel === 'image' || channel === 'video') && assetRefs.anchorText) {
+    prompt = `${prompt}\nSubject & Scene Anchors: ${assetRefs.anchorText}`;
+  }
+
   // Append consistency style prompt for image/video if locked and not already included
   const stylePrompt = String(episode?.consistencyLock?.locked ? episode?.consistencyLock?.stylePrompt || '' : '').trim();
   if ((channel === 'image' || channel === 'video') && stylePrompt && !prompt.includes(stylePrompt.slice(0, 16))) {
     prompt = `${prompt}\nVisual Style: ${stylePrompt}`;
   }
 
-  // Resolve upstream reference image file (if any) for I2V / I2I
-  let referenceImagePath = null;
-  let referenceImageBase64 = null;
-  for (const srcNode of incomingNodes) {
-    const candidateUrl = srcNode?.data?.previewUrl || srcNode?.data?.takeHistory?.[srcNode?.data?.activeTakeIndex ?? 0]?.previewUrl;
-    if (!candidateUrl || typeof candidateUrl !== 'string') continue;
-    const base = path.basename(candidateUrl.split('?')[0]);
-    const full = path.join(workspaceDir, 'media', base);
-    const ext = path.extname(full).toLowerCase();
-    if (['.png', '.jpg', '.jpeg', '.webp'].includes(ext) && fs.existsSync(full)) {
-      referenceImagePath = full;
-      try {
-        const mime = ext === '.png' ? 'image/png' : ext === '.webp' ? 'image/webp' : 'image/jpeg';
-        referenceImageBase64 = `data:${mime};base64,${fs.readFileSync(full).toString('base64')}`;
-      } catch {
-        // ignore read error
-      }
-      break;
-    }
-  }
+  const referenceImages = assetRefs.referenceImages;
+  const referenceImagePath = assetRefs.primaryImage?.path || null;
+  const referenceImageBase64 = assetRefs.primaryImage?.dataUrl || null;
 
   const aspectRatio = String(nd.aspectRatio || project?.aspectRatio || '16:9').trim();
   const durationSec = Math.max(1, Math.min(15, Number(nd.durationSec || linkedShot?.durationSec || 4) || 4));
@@ -692,6 +710,9 @@ function resolveNodePromptAndContext({ node, episode, project, workspaceDir, cha
     durationSec,
     referenceImagePath,
     referenceImageBase64,
+    referenceImages,
+    assetAnchors: assetRefs.anchorText,
+    referencesUsed: assetRefs.summary,
     linkedShot,
   };
 }
@@ -1002,11 +1023,23 @@ async function executeImageChannel({ chCfg, comfyCfg, ctx, workspaceDir, node })
     }
 
     const url = `${root}/models/${encodeURIComponent(usedModel)}:generateContent?key=${encodeURIComponent(chCfg.apiKey)}`;
+    const contentParts = [];
+    for (const refImg of Array.isArray(ctx.referenceImages) ? ctx.referenceImages : []) {
+      if (refImg?.base64 && refImg?.mimeType) {
+        contentParts.push({
+          inlineData: {
+            mimeType: refImg.mimeType,
+            data: refImg.base64,
+          },
+        });
+      }
+    }
+    contentParts.push({ text: ctx.prompt });
     const res = await fetch(url, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
-        contents: [{ parts: [{ text: ctx.prompt }] }],
+        contents: [{ parts: contentParts }],
         generationConfig: { responseModalities: ['IMAGE', 'TEXT'] },
       }),
       signal: AbortSignal.timeout(120_000),
@@ -1037,6 +1070,8 @@ async function executeImageChannel({ chCfg, comfyCfg, ctx, workspaceDir, node })
         negative_prompt: ctx.negativePrompt,
         aspect_ratio: ctx.aspectRatio,
         reference_image: ctx.referenceImageBase64,
+        reference_images: (ctx.referenceImages || []).map((r) => r.dataUrl),
+        asset_anchors: ctx.assetAnchors || '',
         node_id: node?.id,
       }),
       signal: AbortSignal.timeout(120_000),
@@ -1219,6 +1254,12 @@ async function executeVideoChannel({ chCfg, comfyCfg, ctx, workspaceDir, node })
     payload.image = ctx.referenceImageBase64;
     payload.image_url = ctx.referenceImageBase64;
   }
+  if (Array.isArray(ctx.referenceImages) && ctx.referenceImages.length > 1) {
+    payload.reference_images = ctx.referenceImages.map((r) => r.dataUrl);
+    if (chCfg.provider === 'kling_compat' && ctx.referenceImages[1]?.dataUrl) {
+      payload.image_tail = ctx.referenceImages[1].dataUrl;
+    }
+  }
 
   const res = await fetch(submitUrl, {
     method: 'POST',
@@ -1363,7 +1404,15 @@ async function executeAudioChannel({ chCfg, ctx, workspaceDir, node }) {
  *
  * @param {{ node: any, episode?: any, project?: any, workspaceDir: string, workspacesBase: string, idempotencyKey?: string }} params
  */
-export async function executeMediaNode({ node, episode, project, workspaceDir, workspacesBase, idempotencyKey } = {}) {
+export async function executeMediaNode({
+  node,
+  episode,
+  project,
+  assets = [],
+  workspaceDir,
+  workspacesBase,
+  idempotencyKey,
+} = {}) {
   if (!node || !workspaceDir || !workspacesBase) {
     return {
       ok: false,
@@ -1448,7 +1497,15 @@ export async function executeMediaNode({ node, episode, project, workspaceDir, w
   fs.writeFileSync(receiptJsonPath, JSON.stringify(pendingRecord, null, 2), 'utf8');
 
   try {
-    const ctx = resolveNodePromptAndContext({ node, episode, project, workspaceDir, channel });
+    const ctx = resolveNodePromptAndContext({
+      node,
+      episode,
+      project,
+      assets,
+      workspaceDir,
+      workspacesBase,
+      channel,
+    });
     let artifact;
     if (channel === 'image') {
       artifact = await executeImageChannel({ chCfg, comfyCfg: fullCfg.comfyui, ctx, workspaceDir, node });
@@ -1473,6 +1530,7 @@ export async function executeMediaNode({ node, episode, project, workspaceDir, w
       fileUrl: artifact.previewUrl,
       sizeBytes: artifact.sizeBytes,
       latencyMs,
+      referencesUsed: ctx.referencesUsed || null,
       idempotencyKey: safeKey,
       idempotentHit: false,
       receiptPath: receiptJsonPath,

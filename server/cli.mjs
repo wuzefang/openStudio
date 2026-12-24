@@ -18,6 +18,13 @@
  */
 
 import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { readLocalAuthToken } from './auth.mjs';
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+const PROJECT_ROOT = path.resolve(__dirname, '..');
 
 function parseArgv(argv) {
   const positionals = [];
@@ -59,13 +66,18 @@ function getEndpoint(flags) {
 let rpcSeq = 1;
 
 async function mcpRpc(endpoint, method, params = {}) {
+  const authToken = readLocalAuthToken(PROJECT_ROOT);
+  const headers = {
+    'Content-Type': 'application/json',
+    Accept: 'application/json',
+    'X-Auteur-Actor': 'cli',
+  };
+  if (authToken) {
+    headers.Authorization = `Bearer ${authToken}`;
+  }
   const res = await fetch(endpoint, {
     method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      Accept: 'application/json',
-      'X-Auteur-Actor': 'cli',
-    },
+    headers,
     body: JSON.stringify({
       jsonrpc: '2.0',
       id: rpcSeq++,

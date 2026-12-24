@@ -1415,7 +1415,15 @@ const NodePromptDock: React.FC<NodePromptDockProps> = React.memo(({ raw, shot, a
           ) : (
             <AppleSelect
               className="otv-mini-select"
-              value={nd.mode || (isVideo ? 'image-to-video' : isImage ? 'text-to-image' : 'voiceover')}
+              placeholder="生成模式…"
+              value={(() => {
+                const validModes = isVideo
+                  ? ['image-to-video', 'first-last-frame', 'reference-to-video', 'lipsync', 'extend', 'upscale']
+                  : isAudio
+                    ? ['voiceover', 'bgm', 'sfx']
+                    : ['text-to-image', 'multi_ref_i2i', 'character_turnaround', 'upscale'];
+                return nd.mode && validModes.includes(nd.mode) ? nd.mode : validModes[0];
+              })()}
               onChange={(val) =>
                 actionsRef.current.onUpdateNode(raw.id, {
                   subtitle: `${val} · ${nd.model || ''}`,
@@ -4236,7 +4244,7 @@ const DirectorCanvasInner: React.FC<Props> = ({
             </Panel>
 
             {/* Bottom-Left Pro Control Strip */}
-            <Panel position="bottom-left" style={{ marginLeft: 12, marginBottom: 14 }}>
+            <Panel position="bottom-left" style={{ marginLeft: 12, marginBottom: 14, zIndex: 30 }}>
               <div className="canvas-dock" style={{ position: 'static', transform: 'none', maxWidth: 'none', overflow: 'visible' }}>
                 <button
                   type="button"

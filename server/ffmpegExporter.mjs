@@ -1,5 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import crypto from 'node:crypto';
+import zlib from 'node:zlib';
 import { execFileSync } from 'node:child_process';
 
 const VIDEO_EXTS = new Set(['.mp4', '.mov', '.webm', '.mkv', '.m4v']);
@@ -136,7 +138,10 @@ function collectVisualClips(episode, workspaceDir) {
           : clampDuration(shot.durationSec, 1.5, 15, 3);
       return {
         index: idx,
+        code: shot.code || `S${String(idx + 1).padStart(2, '0')}`,
         title: shot.title || shot.code || `Shot ${idx + 1}`,
+        framing: shot.framing || '',
+        cameraMove: shot.cameraMove || '',
         speaker: shot.speaker || '',
         dialogue: shot.dialogue || '',
         diskPath,
@@ -1059,4 +1064,468 @@ export async function exportAudioBundle({ episode, workspaceDir }) {
       error: `FFmpeg 音频混音导出失败：${detail}`,
     };
   }
+}
+
+// ============================================================================
+// JianYing (CapCut CN) Pro Self-Contained Draft Bundle Exporter
+// ============================================================================
+
+const CRC32_TABLE = (() => {
+  const table = new Uint32Array(256);
+  for (let i = 0; i < 256; i += 1) {
+    let c = i;
+    for (let k = 0; k < 8; k += 1) {
+      c = (c & 1) !== 0 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+    }
+    table[i] = c >>> 0;
+  }
+  return table;
+})();
+
+function crc32Buf(buf) {
+  let crc = 0xffffffff;
+  for (let i = 0; i < buf.length; i += 1) {
+    crc = CRC32_TABLE[(crc ^ buf[i]) & 0xff] ^ (crc >>> 8);
+  }
+  return (crc ^ 0xffffffff) >>> 0;
+}
+
+function makePngChunk(typeStr, dataBuf) {
+  const typeBuf = Buffer.from(typeStr, 'ascii');
+  const lenBuf = Buffer.alloc(4);
+  lenBuf.writeUInt32BE(dataBuf.length, 0);
+  const crcInput = Buffer.concat([typeBuf, dataBuf]);
+  const crcBuf = Buffer.alloc(4);
+  crcBuf.writeUInt32BE(crc32Buf(crcInput), 0);
+  return Buffer.concat([lenBuf, typeBuf, dataBuf, crcBuf]);
+}
+
+function hexToRgb(hex) {
+  const clean = String(hex || '#131c31').replace(/^#/, '');
+  const full = clean.length === 3 ? clean.split('').map((c) => c + c).join('') : clean.padEnd(6, '0');
+  return [
+    parseInt(full.slice(0, 2), 16) || 19,
+    parseInt(full.slice(2, 4), 16) || 28,
+    parseInt(full.slice(4, 6), 16) || 49,
+  ];
+}
+
+/**
+ * Pure-Node zero-dependency standard RGB PNG slate generator so unrendered/SVG shots
+ * are exported as real PNG images that JianYing Pro can import without black-screen errors.
+ */
+export function generateSlatePngBuffer(width, height, hexColor = '#131c31') {
+  const w = Math.max(64, Math.min(1920, Math.round(Number(width) || 540)));
+  const h = Math.max(64, Math.min(1920, Math.round(Number(height) || 960)));
+  const [baseR, baseG, baseB] = hexToRgb(hexColor);
+  const rowStride = 1 + w * 3;
+  const raw = Buffer.alloc(rowStride * h);
+  const barTop = Math.floor(h * 0.08);
+  const barBottom = Math.floor(h * 0.92);
+
+  for (let y = 0; y < h; y += 1) {
+    const rowOff = y * rowStride;
+    raw[rowOff] = 0; // PNG filter type: None
+    const isLetterbox = y < barTop || y >= barBottom;
+    const grad = Math.round((y / h) * 18);
+    const r = isLetterbox ? Math.max(8, baseR - 10) : Math.min(255, baseR + grad);
+    const g = isLetterbox ? Math.max(10, baseG - 10) : Math.min(255, baseG + grad);
+    const b = isLetterbox ? Math.max(16, baseB - 8) : Math.min(255, baseB + grad + 8);
+    for (let x = 0; x < w; x += 1) {
+      const px = rowOff + 1 + x * 3;
+      raw[px] = r;
+      raw[px + 1] = g;
+      raw[px + 2] = b;
+    }
+  }
+
+  const ihdr = Buffer.alloc(13);
+  ihdr.writeUInt32BE(w, 0);
+  ihdr.writeUInt32BE(h, 4);
+  ihdr[8] = 8; // bit depth
+  ihdr[9] = 2; // color type: Truecolor RGB
+  ihdr[10] = 0;
+  ihdr[11] = 0;
+  ihdr[12] = 0;
+
+  const compressed = zlib.deflateSync(raw, { level: 6 });
+  return Buffer.concat([
+    Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]),
+    makePngChunk('IHDR', ihdr),
+    makePngChunk('IDAT', compressed),
+    makePngChunk('IEND', Buffer.alloc(0)),
+  ]);
+}
+
+function makeJyUuid() {
+  return crypto.randomUUID().toUpperCase();
+}
+
+/**
+ * Export a self-contained JianYing Pro (CapCut CN) draft directory containing:
+ *   - `draft_content.json` (standard v360000 schema with videos, audios, texts, speeds, canvases & tracks)
+ *   - `draft_meta_info.json` (required by JianYing Pro draft browser)
+ *   - `draft_settings` (INI header)
+ *   - `Resources/` (copied real raster/video/audio media + auto-generated PNG slates for unrendered/SVG shots)
+ */
+export function exportJianyingDraftBundle({ project, episode, workspaceDir }) {
+  const projId = sanitizeFileToken(project?.id || 'project', 'project');
+  const epCode = sanitizeFileToken(episode?.code || 'EP01', 'EP01');
+  const folderName = `${projId}_${epCode}_jianying`;
+  const outDir = path.join(workspaceDir, 'exports', folderName);
+  const resourcesDir = path.join(outDir, 'Resources');
+  fs.mkdirSync(resourcesDir, { recursive: true });
+
+  const ratioMap = {
+    '9:16': [1080, 1920],
+    '1:1': [1080, 1080],
+    '3:4': [1080, 1440],
+    '4:5': [1080, 1350],
+    '2.39:1': [1920, 804],
+  };
+  const ratio = String(project?.aspectRatio || '16:9').trim();
+  const [canvasW, canvasH] = ratioMap[ratio] || [1920, 1080];
+  const slateW = Math.round(canvasW / 2);
+  const slateH = Math.round(canvasH / 2);
+
+  const clips = collectVisualClips(episode, workspaceDir);
+  const draftId = makeJyUuid();
+  const nowSec = Math.floor(Date.now() / 1000);
+  const nowUs = Date.now() * 1000;
+
+  const videoMaterials = [];
+  const textMaterials = [];
+  const audioMaterials = [];
+  const speedMaterials = [];
+  const canvasMaterials = [];
+  const soundChannelMaterials = [];
+  const metaVideoEntries = [];
+  const metaAudioEntries = [];
+
+  const videoSegments = [];
+  const textSegments = [];
+  const audioSegments = [];
+
+  let cursorUs = 0;
+  let realAssetCount = 0;
+  let placeholderCount = 0;
+  const placeholderShotCodes = [];
+
+  for (let i = 0; i < clips.length; i += 1) {
+    const clip = clips[i];
+    const durUs = Math.round(Number(clip.durationSec || 3.5) * 1_000_000);
+    const matId = makeJyUuid();
+    const speedId = makeJyUuid();
+    const canvasId = makeJyUuid();
+    const soundMapId = makeJyUuid();
+    const safeCode = sanitizeFileToken(clip.code || `S${String(i + 1).padStart(2, '0')}`, `S${i + 1}`);
+
+    let finalPath = '';
+    let jyType = 'photo';
+    let isRealMedia = false;
+    const clipDiskPath = clip.diskPath || clip.filePath || null;
+
+    if ((clip.kind === 'video' || clip.kind === 'image') && clipDiskPath && fs.existsSync(clipDiskPath)) {
+      const ext = path.extname(clipDiskPath).toLowerCase();
+      const targetName = `${String(i + 1).padStart(2, '0')}_${safeCode}${ext}`;
+      finalPath = path.join(resourcesDir, targetName);
+      fs.copyFileSync(clipDiskPath, finalPath);
+      jyType = clip.kind === 'video' ? 'video' : 'photo';
+      isRealMedia = true;
+      realAssetCount += 1;
+    } else {
+      const targetName = `${String(i + 1).padStart(2, '0')}_${safeCode}_slate.png`;
+      finalPath = path.join(resourcesDir, targetName);
+      const pngBuf = generateSlatePngBuffer(slateW, slateH, SLATE_PALETTE[i % SLATE_PALETTE.length]);
+      fs.writeFileSync(finalPath, pngBuf);
+      jyType = 'photo';
+      placeholderCount += 1;
+      placeholderShotCodes.push(clip.code || `S${String(i + 1).padStart(2, '0')}`);
+    }
+
+    const materialName = `${clip.code || `S${i + 1}`}_${clip.title || '镜头'}`.slice(0, 64);
+
+    videoMaterials.push({
+      id: matId,
+      path: finalPath,
+      type: jyType,
+      duration: durUs,
+      width: isRealMedia ? canvasW : slateW,
+      height: isRealMedia ? canvasH : slateH,
+      material_name: materialName,
+      category_name: 'local',
+      has_audio: jyType === 'video',
+    });
+    metaVideoEntries.push({
+      create_time: nowSec,
+      duration: durUs,
+      extra_info: materialName,
+      file_Path: finalPath,
+      height: isRealMedia ? canvasH : slateH,
+      id: matId,
+      import_time: nowSec,
+      metetype: jyType,
+      type: 0,
+      width: isRealMedia ? canvasW : slateW,
+    });
+
+    speedMaterials.push({ id: speedId, mode: 0, speed: 1.0, type: 'speed' });
+    canvasMaterials.push({
+      id: canvasId,
+      type: 'canvas_color',
+      color: '#000000',
+      blur: 0.0,
+    });
+    soundChannelMaterials.push({
+      id: soundMapId,
+      audio_channel_mapping: 0,
+      is_config_open: false,
+      type: 'none',
+    });
+
+    videoSegments.push({
+      id: makeJyUuid(),
+      material_id: matId,
+      extra_material_refs: [speedId, canvasId, soundMapId],
+      target_timerange: { start: cursorUs, duration: durUs },
+      source_timerange: { start: 0, duration: durUs },
+      render_index: 0,
+      speed: 1.0,
+      volume: 1.0,
+      visible: true,
+      enable_adjust: true,
+      clip: {
+        alpha: 1.0,
+        flip: { horizontal: false, vertical: false },
+        rotation: 0.0,
+        scale: { x: 1.0, y: 1.0 },
+        transform: { x: 0.0, y: 0.0 },
+      },
+      extra_info: {
+        code: clip.code,
+        framing: clip.framing,
+        cameraMove: clip.cameraMove,
+        isPlaceholder: !isRealMedia,
+      },
+    });
+
+    if (clip.dialogue && clip.dialogue.trim()) {
+      const textMatId = makeJyUuid();
+      const subtitleLine = `${clip.speaker ? `${clip.speaker}：` : ''}${clip.dialogue.trim()}`;
+      const jyRichText = JSON.stringify({
+        styles: [
+          {
+            fill: {
+              alpha: 1.0,
+              content: { render_type: 'solid', solid: { alpha: 1.0, color: [1.0, 1.0, 1.0] } },
+            },
+            size: 7.0,
+            useLetterColor: true,
+            range: [0, subtitleLine.length],
+          },
+        ],
+        text: subtitleLine,
+      });
+
+      textMaterials.push({
+        id: textMatId,
+        type: 'subtitle',
+        content: jyRichText,
+        font_size: 7.0,
+        alignment: 1,
+        text_color: '#FFFFFF',
+        background_alpha: 0.45,
+        background_color: '#000000',
+      });
+      textSegments.push({
+        id: makeJyUuid(),
+        material_id: textMatId,
+        extra_material_refs: [],
+        target_timerange: { start: cursorUs, duration: durUs },
+        source_timerange: { start: 0, duration: durUs },
+        render_index: 14000,
+        visible: true,
+        clip: {
+          alpha: 1.0,
+          flip: { horizontal: false, vertical: false },
+          rotation: 0.0,
+          scale: { x: 1.0, y: 1.0 },
+          transform: { x: 0.0, y: -0.78 },
+        },
+      });
+    }
+
+    cursorUs += durUs;
+  }
+
+  // Real local audio clips copied into Resources/ (does not require ffprobe to be installed)
+  const rawAudioTracks = [];
+  const seenAudioPaths = new Set();
+  for (let i = 0; i < (Array.isArray(episode?.audioClips) ? episode.audioClips.length : 0); i += 1) {
+    const c = episode.audioClips[i];
+    if (!c || c.muted) continue;
+    const diskPath = resolveDiskMediaPath(c.fileUrl || c.previewUrl || c.url || '', workspaceDir);
+    if (!diskPath || seenAudioPaths.has(diskPath)) continue;
+    if (!AUDIO_EXTS.has(path.extname(diskPath).toLowerCase())) continue;
+    seenAudioPaths.add(diskPath);
+    rawAudioTracks.push({
+      track: c.track || 'audio',
+      title: c.title || `Audio ${i + 1}`,
+      startSec: Math.max(0, Number(c.startSec) || 0),
+      durationSec: Math.max(0.5, Number(c.durationSec) || 3),
+      volume: clampNumber(c.volume, 0, 2, c.track === 'bgm' ? 0.35 : 0.9),
+      diskPath,
+    });
+  }
+  for (const n of Array.isArray(episode?.canvasNodes) ? episode.canvasNodes : []) {
+    if (n?.type !== 'audio') continue;
+    const diskPath = resolveDiskMediaPath(getNodeBestPreviewUrl(n), workspaceDir);
+    if (!diskPath || seenAudioPaths.has(diskPath)) continue;
+    if (!AUDIO_EXTS.has(path.extname(diskPath).toLowerCase())) continue;
+    seenAudioPaths.add(diskPath);
+    rawAudioTracks.push({
+      track: String(n.data?.audioTrackKind || 'audio'),
+      title: n.title || 'Audio Node',
+      startSec: Math.max(0, Number(n.data?.startSec) || 0),
+      durationSec: Math.max(0.5, Number(n.data?.durationSec) || 3),
+      volume: clampNumber(n.data?.volume, 0, 2, 0.9),
+      diskPath,
+    });
+  }
+
+  for (let i = 0; i < rawAudioTracks.length; i += 1) {
+    const tr = rawAudioTracks[i];
+    const audioDiskPath = tr.diskPath || tr.filePath || null;
+    if (!audioDiskPath || !fs.existsSync(audioDiskPath)) continue;
+    const ext = path.extname(audioDiskPath).toLowerCase() || '.mp3';
+    const targetName = `audio_${String(i + 1).padStart(2, '0')}_${sanitizeFileToken(tr.track, 'audio')}${ext}`;
+    const finalAudioPath = path.join(resourcesDir, targetName);
+    fs.copyFileSync(audioDiskPath, finalAudioPath);
+
+    const startUs = Math.round(Number(tr.startSec || 0) * 1_000_000);
+    const durUs = Math.round(Math.max(0.5, Number(tr.durationSec || 3)) * 1_000_000);
+    const audMatId = makeJyUuid();
+    const audSpeedId = makeJyUuid();
+    const audSoundMapId = makeJyUuid();
+
+    audioMaterials.push({
+      id: audMatId,
+      path: finalAudioPath,
+      type: 'extract_music',
+      duration: durUs,
+      name: tr.title || targetName,
+      category_name: 'local',
+    });
+    metaAudioEntries.push({
+      create_time: nowSec,
+      duration: durUs,
+      extra_info: tr.title || targetName,
+      file_Path: finalAudioPath,
+      height: 0,
+      id: audMatId,
+      import_time: nowSec,
+      metetype: 'music',
+      type: 0,
+      width: 0,
+    });
+    speedMaterials.push({ id: audSpeedId, mode: 0, speed: 1.0, type: 'speed' });
+    soundChannelMaterials.push({
+      id: audSoundMapId,
+      audio_channel_mapping: 0,
+      is_config_open: false,
+      type: 'none',
+    });
+    audioSegments.push({
+      id: makeJyUuid(),
+      material_id: audMatId,
+      extra_material_refs: [audSpeedId, audSoundMapId],
+      target_timerange: { start: startUs, duration: durUs },
+      source_timerange: { start: 0, duration: durUs },
+      render_index: 0,
+      speed: 1.0,
+      volume: Number(tr.volume ?? 1),
+      visible: true,
+    });
+  }
+
+  const tracks = [
+    { id: makeJyUuid(), type: 'video', attribute: 0, flag: 0, segments: videoSegments },
+  ];
+  if (textSegments.length > 0) {
+    tracks.push({ id: makeJyUuid(), type: 'text', attribute: 0, flag: 0, segments: textSegments });
+  }
+  if (audioSegments.length > 0) {
+    tracks.push({ id: makeJyUuid(), type: 'audio', attribute: 0, flag: 0, segments: audioSegments });
+  }
+
+  const draftName = `${project?.title || 'OpenStudio'} - ${episode?.title || epCode}`;
+  const draftContent = {
+    id: draftId,
+    version: 360000,
+    new_version: '110.0.0',
+    fps: 30.0,
+    duration: cursorUs,
+    name: draftName,
+    canvas_config: { width: canvasW, height: canvasH, ratio },
+    materials: {
+      videos: videoMaterials,
+      audios: audioMaterials,
+      texts: textMaterials,
+      speeds: speedMaterials,
+      canvases: canvasMaterials,
+      sound_channel_mappings: soundChannelMaterials,
+      effects: [],
+      transitions: [],
+      stickers: [],
+    },
+    tracks,
+    platform: { os: process.platform === 'darwin' ? 'mac' : 'windows', app_source: 'openstudio' },
+  };
+
+  const draftMetaInfo = {
+    draft_id: draftId,
+    draft_name: draftName,
+    draft_fold_path: outDir,
+    draft_root_path: path.dirname(outDir),
+    draft_removable_storage_device: '',
+    draft_cover: videoMaterials[0]?.path || '',
+    tm_draft_create: nowUs,
+    tm_draft_modified: nowUs,
+    tm_duration: cursorUs,
+    draft_materials: [
+      { type: 0, value: metaVideoEntries },
+      { type: 1, value: metaAudioEntries },
+    ],
+    generated_by: 'OpenStudio',
+  };
+
+  const draftSettingsIni = `[General]\ndraft_last_edit_time=${nowSec}\n`;
+
+  const outFile = path.join(outDir, 'draft_content.json');
+  fs.writeFileSync(outFile, JSON.stringify(draftContent, null, 2), 'utf8');
+  fs.writeFileSync(path.join(outDir, 'draft_meta_info.json'), JSON.stringify(draftMetaInfo, null, 2), 'utf8');
+  fs.writeFileSync(path.join(outDir, 'draft_settings'), draftSettingsIni, 'utf8');
+
+  const noteParts = [`真实素材 ${realAssetCount} 段`];
+  if (placeholderCount > 0) {
+    noteParts.push(`PNG 占位卡 ${placeholderCount} 段（未出图：${placeholderShotCodes.slice(0, 6).join(', ')}${placeholderShotCodes.length > 6 ? '…' : ''}）`);
+  }
+  if (audioSegments.length > 0) {
+    noteParts.push(`音轨 ${audioSegments.length} 段`);
+  }
+
+  return {
+    ok: true,
+    path: outFile,
+    draftDir: outDir,
+    downloadUrl: `/exports/${folderName}/draft_content.json`,
+    format: 'jianying',
+    shotCount: clips.length,
+    realAssetCount,
+    placeholderCount,
+    placeholderShotCodes,
+    audioTrackCount: audioSegments.length,
+    durationSec: Number((cursorUs / 1_000_000).toFixed(2)),
+    note: `已导出自包含剪映专业版草稿（${noteParts.join(' · ')}，含 draft_meta_info.json 与 Resources/）`,
+  };
 }

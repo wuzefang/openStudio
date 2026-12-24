@@ -38,6 +38,7 @@ import {
   exportRealFfmpegMp4,
   exportImageBundle,
   exportAudioBundle,
+  exportJianyingDraftBundle,
 } from './ffmpegExporter.mjs';
 import { executeCommand } from './commandService.mjs';
 import { handleMcpHttpRequest } from './mcpProtocol.mjs';
@@ -84,6 +85,16 @@ import {
   deleteProjectExport,
   revealInOsExplorer,
 } from './sharedLibrary.mjs';
+import {
+  loadOrCreateAuthToken,
+  rotateAuthToken,
+  isAllowedHostHeader,
+  evaluateOrigin,
+  buildCorsHeaders,
+  isRequestAuthorized,
+  canBootstrapLocalSession,
+  buildAuthCookieHeader,
+} from './auth.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -92,6 +103,7 @@ const WORKSPACES_BASE = path.join(PROJECT_ROOT, 'workspaces');
 const PORT = Number(process.env.AUTEUR_PORT || 4789);
 
 fs.mkdirSync(WORKSPACES_BASE, { recursive: true });
+let studioAuth = loadOrCreateAuthToken(WORKSPACES_BASE);
 
 const storage = createLocalSqliteFsStorage({ workspacesBase: WORKSPACES_BASE });
 storage.init();
@@ -878,6 +890,7 @@ async function executeMediaNodeWithRegistry(params = {}) {
             node,
             episode: params.episode,
             project: params.project,
+            assets: params.assets || state.assets || [],
             workspaceDir: params.workspaceDir || activeWorkspaceDir,
           });
         }
@@ -901,6 +914,7 @@ async function executeMediaNodeWithRegistry(params = {}) {
             node,
             episode: params.episode,
             project: params.project,
+            assets: params.assets || state.assets || [],
             workspaceDir: params.workspaceDir || activeWorkspaceDir,
           });
         }
@@ -908,7 +922,10 @@ async function executeMediaNodeWithRegistry(params = {}) {
     }
 
     if (!result) {
-      result = await executeMediaNode(params);
+      result = await executeMediaNode({
+        ...params,
+        assets: params.assets || state.assets || [],
+      });
     }
 
     logExecutionCost(result);
@@ -1246,93 +1263,11 @@ function createEpisodeSkeleton(num, title, logline) {
 
 // Exporters: JianYing, FCPXML 1.11, FFmpeg MP4, Image/Audio Bundles, and Production Bible Markdown Pack
 function exportJianYing(ep, workspaceDir = activeWorkspaceDir) {
-  const folderName = `${state.project.id}_${ep.code}_jianying`;
-  const outDir = path.join(workspaceDir, 'exports', folderName);
-  fs.mkdirSync(outDir, { recursive: true });
-  let cursorUs = 0;
-  const videoSegments = [];
-  const textSegments = [];
-  const materials = [];
-  const sourceItems =
-    ep.shots && ep.shots.length > 0
-      ? ep.shots
-      : (ep.canvasNodes || [])
-          .filter((n) => ['video', 'image', 'shot', 'stage3d'].includes(n.type))
-          .map((n, idx) => ({
-            id: n.id,
-            code: `N${String(idx + 1).padStart(2, '0')}`,
-            title: n.title,
-            durationSec: Number(n.data?.durationSec || 3.5),
-            previewUrl: n.data?.previewUrl || n.data?.takeHistory?.[n.data?.activeTakeIndex ?? 0]?.previewUrl || '',
-            mediaType: n.type === 'video' ? 'video' : 'image',
-            framing: '',
-            cameraMove: '',
-            transition: 'cut',
-            speaker: '',
-            dialogue: '',
-          }));
-  for (let i = 0; i < sourceItems.length; i++) {
-    const shot = sourceItems[i];
-    const durUs = Math.round(Number(shot.durationSec || 3.5) * 1_000_000);
-    materials.push({
-      id: shot.id,
-      path: String(shot.previewUrl || '').startsWith('/media/')
-        ? path.join(workspaceDir, shot.previewUrl.slice(1))
-        : shot.previewUrl || '',
-      type: shot.mediaType === 'video' ? 'video' : 'photo',
-      duration: durUs,
-      material_name: `${shot.code}_${shot.title}`,
-    });
-    videoSegments.push({
-      id: `seg_v_${i + 1}`,
-      material_id: shot.id,
-      target_timerange: { start: cursorUs, duration: durUs },
-      source_timerange: { start: 0, duration: durUs },
-      extra_info: { code: shot.code, framing: shot.framing, cameraMove: shot.cameraMove, transition: shot.transition || 'cut' },
-    });
-    if (shot.dialogue && shot.dialogue.trim()) {
-      textSegments.push({
-        id: `seg_t_${i + 1}`,
-        content: `${shot.speaker ? `${shot.speaker}：` : ''}${shot.dialogue}`,
-        target_timerange: { start: cursorUs, duration: durUs },
-      });
-    }
-    cursorUs += durUs;
-  }
-  const ratioMap = { '9:16': [1080, 1920], '1:1': [1080, 1080], '3:4': [1080, 1440], '4:5': [1080, 1350], '2.39:1': [1920, 804] };
-  const [w, h] = ratioMap[state.project.aspectRatio] || [1920, 1080];
-  const outFile = path.join(outDir, 'draft_content.json');
-  fs.writeFileSync(
-    outFile,
-    JSON.stringify(
-      {
-        canvas_config: { width: w, height: h, ratio: state.project.aspectRatio },
-        duration: cursorUs,
-        name: `${state.project.title} - ${ep.title}`,
-        materials: { videos: materials },
-        tracks: [
-          { id: 'track_video_main', type: 'video', segments: videoSegments },
-          { id: 'track_subtitle_main', type: 'text', segments: textSegments },
-        ],
-      },
-      null,
-      2
-    ),
-    'utf8'
-  );
-  fs.writeFileSync(
-    path.join(outDir, 'draft_meta_info.json'),
-    JSON.stringify({ draft_name: `${state.project.title}_${ep.code}`, tm_duration: cursorUs, generated_by: 'Auteur 3.0' }, null, 2),
-    'utf8'
-  );
-  return {
-    ok: true,
-    path: outFile,
-    downloadUrl: `/exports/${folderName}/draft_content.json`,
-    format: 'jianying',
-    shotCount: sourceItems.length,
-    note: `已导出剪映草稿（${sourceItems.length} 段素材）`,
-  };
+  return exportJianyingDraftBundle({
+    project: state.project,
+    episode: ep,
+    workspaceDir,
+  });
 }
 
 function exportFcpxml(ep, workspaceDir = activeWorkspaceDir) {
@@ -2495,12 +2430,15 @@ async function runLocalCliDirectorChat({
   selectedNodeIds = [],
   priorHistory = [],
   onProgress,
+  signal,
 }) {
   const agentName = targetAgent?.name || targetAgent?.id || 'Local CLI';
   const targetCliId = targetAgent?.id;
+  const ctxProgressId = `local_cli_ctx_${Date.now()}`;
+  const startedAt = Date.now();
 
   onProgress?.({
-    id: `local_cli_ctx_${Date.now()}`,
+    id: ctxProgressId,
     type: 'thinking',
     phase: 'thinking',
     round: 1,
@@ -2515,15 +2453,58 @@ async function runLocalCliDirectorChat({
     priorHistory,
   });
 
-  const res = await runLocalCliCoworkTurn({
-    agentId: targetCliId,
-    prompt: promptWithContext,
-    instructions: LOCAL_CLI_DIRECTOR_INSTRUCTIONS,
-    workspaceDir: activeWorkspaceDir,
-    mcpUrl: `http://127.0.0.1:${PORT}/mcp`,
-    readOnly: state.project?.mode === 'manual',
-    timeoutMs: 95000,
-  });
+  const heartbeat = setInterval(() => {
+    if (signal?.aborted) return;
+    const elapsedSec = Math.max(1, Math.round((Date.now() - startedAt) / 1000));
+    onProgress?.({
+      id: ctxProgressId,
+      type: 'thinking',
+      phase: 'thinking',
+      round: 1,
+      visionCount: 0,
+      summary: `已等待 ${elapsedSec}s · 本机 ${agentName} 正在读取工作区与编排结果…`,
+      status: 'running',
+    });
+  }, 8000);
+
+  let res;
+  try {
+    res = await runLocalCliCoworkTurn({
+      agentId: targetCliId,
+      prompt: promptWithContext,
+      instructions: LOCAL_CLI_DIRECTOR_INSTRUCTIONS,
+      workspaceDir: activeWorkspaceDir,
+      mcpUrl: `http://127.0.0.1:${PORT}/mcp`,
+      authToken: studioAuth.token,
+      readOnly: state.project?.mode === 'manual',
+      timeoutMs: 95000,
+      signal,
+    });
+  } finally {
+    clearInterval(heartbeat);
+  }
+
+  if (res?.aborted || signal?.aborted) {
+    onProgress?.({
+      id: 'turn_aborted',
+      type: 'aborted',
+      phase: 'aborted',
+      round: 1,
+      visionCount: 0,
+      summary: `已停止本机 ${agentName} 协作`,
+      status: 'ok',
+    });
+    return {
+      reply: '',
+      traces: [],
+      visionCount: 0,
+      providerUsed: `local-cli:${targetCliId}`,
+      modelUsed: `${agentName} (Cowork Agent · $0)`,
+      mutated: false,
+      usedLocalCli: true,
+      aborted: true,
+    };
+  }
 
   if (!res?.ok) {
     const errText = res?.error || `本机 ${agentName} 调用失败`;
@@ -2761,43 +2742,76 @@ async function runDirectorAgent(prompt) {
   return state;
 }
 
+const MAX_JSON_BODY_BYTES = 40 * 1024 * 1024;
+
 function readJsonBody(req) {
   return new Promise((resolve, reject) => {
     let raw = '';
+    let receivedBytes = 0;
+    let settled = false;
+    const fail = (err) => {
+      if (settled) return;
+      settled = true;
+      reject(err);
+    };
     req.on('data', (chunk) => {
+      if (settled) return;
+      receivedBytes += Buffer.isBuffer(chunk) ? chunk.length : Buffer.byteLength(String(chunk));
+      if (receivedBytes > MAX_JSON_BODY_BYTES) {
+        const err = new Error('Payload too large');
+        err.statusCode = 413;
+        fail(err);
+        req.destroy();
+        return;
+      }
       raw += chunk;
-      if (raw.length > 40 * 1024 * 1024) reject(new Error('Payload too large'));
     });
     req.on('end', () => {
+      if (settled) return;
       try {
+        settled = true;
         resolve(raw ? JSON.parse(raw) : {});
       } catch (e) {
-        reject(e);
+        fail(e);
       }
     });
-    req.on('error', reject);
+    req.on('error', fail);
   });
 }
 
-const CORS_HEADERS = {
-  'Access-Control-Allow-Origin': '*',
-  'Access-Control-Allow-Methods': 'GET,POST,PATCH,DELETE,OPTIONS',
-  'Access-Control-Allow-Headers': 'Content-Type,Authorization,X-Auteur-Actor,Mcp-Session-Id',
-};
+function getCorsHeadersForRes(res) {
+  return res?._corsHeaders || { Vary: 'Origin' };
+}
 
-function sendJson(res, status, data) {
+function sendJson(res, status, data, extraHeaders = {}) {
   res.writeHead(status, {
     'Content-Type': 'application/json; charset=utf-8',
-    ...CORS_HEADERS,
+    ...getCorsHeadersForRes(res),
+    ...extraHeaders,
   });
   res.end(JSON.stringify(data));
 }
 
+function resolveContainedFile(rootDir, relName) {
+  let decoded = String(relName || '');
+  try {
+    decoded = decodeURIComponent(decoded);
+  } catch {
+    return null;
+  }
+  if (!decoded || decoded.includes('\0')) return null;
+  const root = path.resolve(rootDir);
+  const fullPath = path.resolve(root, decoded.replace(/^[/\\]+/, ''));
+  const cmpFull = process.platform === 'win32' ? fullPath.toLowerCase() : fullPath;
+  const cmpRoot = process.platform === 'win32' ? root.toLowerCase() : root;
+  if (!cmpFull.startsWith(cmpRoot + path.sep)) return null;
+  return fullPath;
+}
+
 function serveMediaFile(req, res, baseDir, relName) {
-  const safeRel = path.normalize(relName).replace(/^(\.\.(\/|\\|$))+/, '');
-  const fullPath = path.join(baseDir, 'media', safeRel);
-  if (!fs.existsSync(fullPath)) {
-    res.writeHead(404);
+  const fullPath = resolveContainedFile(path.join(baseDir, 'media'), relName);
+  if (!fullPath || !fs.existsSync(fullPath) || !fs.statSync(fullPath).isFile()) {
+    res.writeHead(404, getCorsHeadersForRes(res));
     res.end('Media not found');
     return;
   }
@@ -2818,7 +2832,7 @@ function serveMediaFile(req, res, baseDir, relName) {
       'Accept-Ranges': 'bytes',
       'Content-Length': end - start + 1,
       'Content-Type': contentType,
-      'Access-Control-Allow-Origin': '*',
+      ...getCorsHeadersForRes(res),
     });
     fs.createReadStream(fullPath, { start, end }).pipe(res);
   } else {
@@ -2827,15 +2841,30 @@ function serveMediaFile(req, res, baseDir, relName) {
       'Accept-Ranges': 'bytes',
       'Content-Type': contentType,
       'Cache-Control': 'no-cache',
-      'Access-Control-Allow-Origin': '*',
+      ...getCorsHeadersForRes(res),
     });
     fs.createReadStream(fullPath).pipe(res);
   }
 }
 
 const server = http.createServer(async (req, res) => {
+  if (!isAllowedHostHeader(req.headers.host)) {
+    res.writeHead(403, { 'Content-Type': 'application/json; charset=utf-8' });
+    res.end(JSON.stringify({ ok: false, error: 'Forbidden host header' }));
+    return;
+  }
+
+  const originCheck = evaluateOrigin(req, PORT);
+  if (!originCheck.allowed) {
+    res.writeHead(403, { 'Content-Type': 'application/json; charset=utf-8', Vary: 'Origin' });
+    res.end(JSON.stringify({ ok: false, error: 'Forbidden origin' }));
+    return;
+  }
+
+  res._corsHeaders = buildCorsHeaders(req, PORT);
+
   if (req.method === 'OPTIONS') {
-    res.writeHead(204, CORS_HEADERS);
+    res.writeHead(204, getCorsHeadersForRes(res));
     res.end();
     return;
   }
@@ -2844,6 +2873,59 @@ const server = http.createServer(async (req, res) => {
   const pathname = urlObj.pathname;
 
   try {
+    if (req.method === 'GET' && pathname === '/api/auth/bootstrap') {
+      if (!canBootstrapLocalSession(req, PORT)) {
+        sendJson(res, 403, { ok: false, error: 'Forbidden bootstrap origin' });
+        return;
+      }
+      sendJson(
+        res,
+        200,
+        { ok: true, token: studioAuth.token, source: studioAuth.source },
+        {
+          'Set-Cookie': buildAuthCookieHeader(studioAuth.token),
+          'Cache-Control': 'no-store',
+        }
+      );
+      return;
+    }
+
+    if (!isRequestAuthorized(req, studioAuth.token)) {
+      sendJson(
+        res,
+        401,
+        {
+          ok: false,
+          code: 'UNAUTHORIZED',
+          error: '未授权访问：请提供有效的本地会话令牌（Authorization: Bearer <token> 或通过本地 UI 自动引导）',
+        },
+        { 'WWW-Authenticate': 'Bearer realm="OpenStudio"' }
+      );
+      return;
+    }
+
+    if (req.method === 'POST' && pathname === '/api/auth/rotate') {
+      if (studioAuth.source === 'env') {
+        sendJson(res, 400, {
+          ok: false,
+          error: '当前令牌由环境变量提供，请修改环境变量后重启服务。',
+        });
+        return;
+      }
+      const rotated = rotateAuthToken(WORKSPACES_BASE);
+      studioAuth = { token: rotated.token, source: 'file', tokenFile: rotated.tokenFile };
+      sendJson(
+        res,
+        200,
+        { ok: true, token: studioAuth.token, rotated: true },
+        {
+          'Set-Cookie': buildAuthCookieHeader(studioAuth.token),
+          'Cache-Control': 'no-store',
+        }
+      );
+      return;
+    }
+
     if (pathname.startsWith('/media/')) {
       serveMediaFile(req, res, activeWorkspaceDir, pathname.replace(/^\/media\//, ''));
       return;
@@ -2879,11 +2961,12 @@ const server = http.createServer(async (req, res) => {
     }
 
     if (pathname.startsWith('/exports/')) {
-      const rel = pathname.replace(/^\/exports\//, '');
-      const safeRel = path.normalize(rel).replace(/^(\.\.(\/|\\|$))+/, '');
-      const fullPath = path.join(activeWorkspaceDir, 'exports', safeRel);
-      if (!fs.existsSync(fullPath) || !fs.statSync(fullPath).isFile()) {
-        res.writeHead(404);
+      const fullPath = resolveContainedFile(
+        path.join(activeWorkspaceDir, 'exports'),
+        pathname.replace(/^\/exports\//, '')
+      );
+      if (!fullPath || !fs.existsSync(fullPath) || !fs.statSync(fullPath).isFile()) {
+        res.writeHead(404, getCorsHeadersForRes(res));
         res.end('Export file not found');
         return;
       }
@@ -2913,7 +2996,7 @@ const server = http.createServer(async (req, res) => {
           'Accept-Ranges': 'bytes',
           'Content-Length': end - start + 1,
           'Content-Type': contentType,
-          'Access-Control-Allow-Origin': '*',
+          ...getCorsHeadersForRes(res),
         });
         fs.createReadStream(fullPath, { start, end }).pipe(res);
       } else {
@@ -2922,7 +3005,7 @@ const server = http.createServer(async (req, res) => {
           'Accept-Ranges': 'bytes',
           'Content-Type': contentType,
           'Cache-Control': 'no-cache',
-          'Access-Control-Allow-Origin': '*',
+          ...getCorsHeadersForRes(res),
         });
         fs.createReadStream(fullPath).pipe(res);
       }
@@ -2942,7 +3025,7 @@ const server = http.createServer(async (req, res) => {
         'Content-Type': 'text/event-stream; charset=utf-8',
         'Cache-Control': 'no-cache',
         Connection: 'keep-alive',
-        'Access-Control-Allow-Origin': '*',
+        ...getCorsHeadersForRes(res),
       });
       res.write(`event: connected\ndata: ${JSON.stringify({ ok: true, activeProjectId })}\n\n`);
       sseClients.add(res);
@@ -2980,6 +3063,7 @@ const server = http.createServer(async (req, res) => {
       const result = syncLocalAgentMcpConfig(id, {
         action,
         serverUrl: `http://127.0.0.1:${PORT}/mcp`,
+        authToken: studioAuth.token,
       });
       sendJson(res, 200, {
         ...result,
@@ -4095,9 +4179,11 @@ const server = http.createServer(async (req, res) => {
         const mergedNodes = canvasNodes.map((incoming) => {
           const lockedOrig = existingLocked.get(incoming.id);
           if (!lockedOrig) return incoming;
-          // Preserve locked node's immutable content & ownership against bulk overwrites
+          // Preserve locked node's immutable content & ownership, while allowing human layout repositioning (x/y)
           existingLocked.delete(incoming.id);
-          return lockedOrig;
+          const nextX = Number.isFinite(Number(incoming?.x)) ? Number(incoming.x) : lockedOrig.x;
+          const nextY = Number.isFinite(Number(incoming?.y)) ? Number(incoming.y) : lockedOrig.y;
+          return { ...lockedOrig, x: nextX, y: nextY };
         });
         // Re-preserve any locked nodes that bulk payload attempted to drop
         for (const preserved of existingLocked.values()) {
@@ -4135,13 +4221,46 @@ const server = http.createServer(async (req, res) => {
       const ep = getActiveEpisode();
       pushUndo();
       if (!ep.canvasNodes) ep.canvasNodes = [];
+      const hasExplicitCoords =
+        body.x !== undefined &&
+        body.x !== null &&
+        Number.isFinite(Number(body.x)) &&
+        body.y !== undefined &&
+        body.y !== null &&
+        Number.isFinite(Number(body.y));
+      let spawnX = hasExplicitCoords ? Number(body.x) : 120;
+      let spawnY = hasExplicitCoords ? Number(body.y) : 120;
+      if (!hasExplicitCoords && ep.canvasNodes.length > 0) {
+        const isCrowded = (cx, cy) =>
+          ep.canvasNodes.some(
+            (n) => Math.abs((Number(n.x) || 0) - cx) < 300 && Math.abs((Number(n.y) || 0) - cy) < 240
+          );
+        const maxRight = ep.canvasNodes.reduce((acc, n) => Math.max(acc, Number(n.x) || 0), 0);
+        const minY = ep.canvasNodes.reduce((acc, n) => Math.min(acc, Number(n.y) || 0), 120);
+        let placed = false;
+        for (let row = 0; row < 12 && !placed; row += 1) {
+          for (let col = 0; col < 6 && !placed; col += 1) {
+            const cx = Math.round(maxRight + 360 + col * 340);
+            const cy = Math.round(Math.max(80, minY) + row * 280);
+            if (!isCrowded(cx, cy)) {
+              spawnX = cx;
+              spawnY = cy;
+              placed = true;
+            }
+          }
+        }
+        if (!placed) {
+          spawnX = Math.round(maxRight + 360);
+          spawnY = Math.round(minY);
+        }
+      }
       const node = {
         id: `node_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 5)}`,
         type: body.type || 'image',
         title: body.title || '图片节点',
         subtitle: body.subtitle || '点击即可编辑提示词与参数',
-        x: Number(body.x ?? 420 + Math.round(Math.random() * 120)),
-        y: Number(body.y ?? 180 + Math.round(Math.random() * 120)),
+        x: spawnX,
+        y: spawnY,
         refId: body.refId || null,
         ownership: body.ownership || 'user_edited',
         status: body.status || 'idle',
@@ -5226,7 +5345,7 @@ const server = http.createServer(async (req, res) => {
         'Cache-Control': 'no-cache, no-transform',
         Connection: 'keep-alive',
         'X-Accel-Buffering': 'no',
-        ...CORS_HEADERS,
+        ...getCorsHeadersForRes(res),
       });
 
       let closed = false;
@@ -5277,6 +5396,7 @@ const server = http.createServer(async (req, res) => {
             selectedNodeIds: selectedNodeIds || [],
             priorHistory,
             onProgress: sendProgress,
+            signal: turnAbort.signal,
           });
         } else if (localOnly) {
           turnResult = await runLocalSmartAgent({
@@ -5318,31 +5438,44 @@ const server = http.createServer(async (req, res) => {
           });
         }
 
-        state.messages.push({
-          id: `msg_${Math.random().toString(36).slice(2, 10)}`,
-          role: 'assistant',
-          content: turnResult.reply || '已完成当前导演编排。',
-          ...(turnResult.reasoning ? { reasoning: turnResult.reasoning } : {}),
-          ...(typeof turnResult.audit?.score === 'number' ? { auditScore: turnResult.audit.score } : {}),
-          traces: turnResult.traces || [],
-          createdAt: new Date().toISOString(),
-        });
-        flushWorkspace();
-        broadcastState(turnResult.usedLocalCli ? 'agent_chat' : 'agent_reply', {
-          actor: 'agent',
-          revision: state.revision,
-        });
+        if (turnResult?.aborted || turnAbort.signal.aborted) {
+          sendSse('done', {
+            state,
+            turnId,
+            visionCount: Number(turnResult?.visionCount || 0),
+            providerUsed: turnResult?.providerUsed || (localOnly ? 'local' : agentConfig.provider),
+            modelUsed: turnResult?.modelUsed || (localOnly ? 'Auteur Local Smart Director' : agentConfig.model),
+            traces: turnResult?.traces || [],
+            audit: turnResult?.audit || null,
+            aborted: true,
+          });
+        } else {
+          state.messages.push({
+            id: `msg_${Math.random().toString(36).slice(2, 10)}`,
+            role: 'assistant',
+            content: turnResult.reply || '已完成当前导演编排。',
+            ...(turnResult.reasoning ? { reasoning: turnResult.reasoning } : {}),
+            ...(typeof turnResult.audit?.score === 'number' ? { auditScore: turnResult.audit.score } : {}),
+            traces: turnResult.traces || [],
+            createdAt: new Date().toISOString(),
+          });
+          flushWorkspace();
+          broadcastState(turnResult.usedLocalCli ? 'agent_chat' : 'agent_reply', {
+            actor: 'agent',
+            revision: state.revision,
+          });
 
-        sendSse('done', {
-          state,
-          turnId,
-          visionCount: Number(turnResult.visionCount || 0),
-          providerUsed: turnResult.providerUsed || (localOnly ? 'local' : agentConfig.provider),
-          modelUsed: turnResult.modelUsed || (localOnly ? 'Auteur Local Smart Director' : agentConfig.model),
-          traces: turnResult.traces || [],
-          audit: turnResult.audit || null,
-          aborted: Boolean(turnResult.aborted),
-        });
+          sendSse('done', {
+            state,
+            turnId,
+            visionCount: Number(turnResult.visionCount || 0),
+            providerUsed: turnResult.providerUsed || (localOnly ? 'local' : agentConfig.provider),
+            modelUsed: turnResult.modelUsed || (localOnly ? 'Auteur Local Smart Director' : agentConfig.model),
+            traces: turnResult.traces || [],
+            audit: turnResult.audit || null,
+            aborted: false,
+          });
+        }
       } catch (streamErr) {
         const errMsg = streamErr?.message || String(streamErr);
         sendProgress({
@@ -5538,7 +5671,7 @@ const server = http.createServer(async (req, res) => {
 
     // Standard MCP 2025-03-26 Streamable HTTP Endpoint & Manifest
     if (req.method === 'GET' && pathname === '/api/mcp/manifest') {
-      sendJson(res, 200, buildMcpManifest(PORT, PROJECT_ROOT));
+      sendJson(res, 200, buildMcpManifest(PORT, PROJECT_ROOT, { authToken: studioAuth.token }));
       return;
     }
 
@@ -5558,7 +5691,7 @@ const server = http.createServer(async (req, res) => {
       const actor = headerActor === 'cli' ? 'cli' : 'mcp';
       const rpcRes = await handleMcpHttpRequest(body, buildCommandContext(actor));
       if (rpcRes === null) {
-        res.writeHead(202, CORS_HEADERS);
+        res.writeHead(202, getCorsHeadersForRes(res));
         res.end();
         return;
       }
@@ -5568,13 +5701,17 @@ const server = http.createServer(async (req, res) => {
 
     sendJson(res, 404, { error: `Unknown route: ${req.method} ${pathname}` });
   } catch (err) {
-    sendJson(res, 500, { error: err?.message || 'Internal error' });
+    const status = Number(err?.statusCode) || 500;
+    sendJson(res, status, { error: err?.message || 'Internal error' });
   }
 });
 
 server.listen(PORT, '127.0.0.1', () => {
   console.log(`[Auteur 2.0 Open Studio Core] listening on http://127.0.0.1:${PORT}`);
   console.log(`[Auteur Workspaces Base]      ${WORKSPACES_BASE}`);
+  console.log(
+    `[OpenStudio Auth Guard]       enabled (${studioAuth.source === 'env' ? 'env token' : studioAuth.tokenFile})`
+  );
 });
 
 let isShuttingDown = false;

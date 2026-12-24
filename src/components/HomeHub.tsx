@@ -6,19 +6,15 @@ import {
   ChevronUp,
   Clapperboard,
   FileUp,
-  Film,
   FolderOpen,
-  Image as ImageIcon,
   Layers,
   LayoutGrid,
   Link2,
   List,
-  Music,
   Network,
   Search,
   Sparkles,
   Trash2,
-  Tv,
   Unlink,
   X,
 } from 'lucide-react';
@@ -52,72 +48,35 @@ interface LensOption {
 
 const WORKSPACE_LENSES: LensOption[] = [
   {
+    id: 'short_drama',
+    label: '剧集 / 影片工作台',
+    shortLabel: '剧集 / 影片',
+    desc: '完整制片流：剧本拆解 → 资产锁定 → 分镜台 → 画布 → 审片导出',
+    defaultAspect: '9:16',
+    aspects: ['9:16', '16:9', '2.39:1', '1:1', '3:4', '4:5'],
+    defaultEpisodes: 12,
+    episodic: true,
+    icon: <Clapperboard size={15} />,
+  },
+  {
     id: 'free_canvas',
-    label: '通用自由画布',
+    label: '自由画布工作台',
     shortLabel: '自由画布',
-    desc: '图 / 视频 / 音频自由连线，零剧组菜单',
+    desc: '零剧组菜单，纯净无限节点画布（生图 / 视频 / 音频自由连线）',
     defaultAspect: '16:9',
     aspects: ['16:9', '9:16', '1:1', '3:4', '4:5', '2.39:1'],
     defaultEpisodes: 1,
     episodic: false,
     icon: <Network size={15} />,
   },
-  {
-    id: 'image_design',
-    label: 'AI 生图 / 海报 / 资产',
-    shortLabel: '生图设计',
-    desc: '海报、角色三视图、商品与视觉概念设计',
-    defaultAspect: '1:1',
-    aspects: ['1:1', '3:4', '4:5', '16:9', '9:16'],
-    defaultEpisodes: 1,
-    episodic: false,
-    icon: <ImageIcon size={15} />,
-  },
-  {
-    id: 'audio_mv',
-    label: '音频 / 配音 / 音乐 MV',
-    shortLabel: '音频 MV',
-    desc: '多轨配音、BGM/SFX 混音与音画节奏卡点',
-    defaultAspect: '16:9',
-    aspects: ['16:9', '9:16', '1:1'],
-    defaultEpisodes: 1,
-    episodic: false,
-    icon: <Music size={15} />,
-  },
-  {
-    id: 'short_film',
-    label: '短片 / 宣传片 / 商业 TVC',
-    shortLabel: '短片',
-    desc: '画布 + 5 轨精剪 + 成片交付',
-    defaultAspect: '16:9',
-    aspects: ['16:9', '9:16', '1:1', '2.39:1'],
-    defaultEpisodes: 1,
-    episodic: false,
-    icon: <Clapperboard size={15} />,
-  },
-  {
-    id: 'short_drama',
-    label: '竖屏短剧 / 漫剧',
-    shortLabel: '短剧漫剧',
-    desc: '可选 1~100 集矩阵、顺场表与拉片改编',
-    defaultAspect: '9:16',
-    aspects: ['9:16', '16:9'],
-    defaultEpisodes: 12,
-    episodic: true,
-    icon: <Tv size={15} />,
-  },
-  {
-    id: 'cinema_series',
-    label: '精品长剧 / 院线影视',
-    shortLabel: '精品影视',
-    desc: '16:9 / 2.39:1 影视全流程与 Dailies 审片',
-    defaultAspect: '16:9',
-    aspects: ['16:9', '2.39:1'],
-    defaultEpisodes: 12,
-    episodic: true,
-    icon: <Film size={15} />,
-  },
 ];
+
+function normalizeUiLens(raw?: string): 'short_drama' | 'free_canvas' {
+  if (raw === 'free_canvas' || raw === 'image_design' || raw === 'audio_mv') {
+    return 'free_canvas';
+  }
+  return 'short_drama';
+}
 
 const ALL_ASPECT_OPTIONS: Array<{ value: string; label: string }> = [
   { value: '16:9', label: '16:9 横屏（短片 / MV / 精品剧）' },
@@ -340,26 +299,14 @@ export const HomeHub: React.FC<Props> = ({
     if (!trimmed || creating) return;
     setCreating(true);
     try {
-      const isFreeCanvas = /自由画布|无限画布|概念探索|视觉实验|多模态|节点/.test(trimmed);
-      const isImageDesign = /生图|海报|三视图|商品|电商|主图|封面|插画|立绘|人设图/.test(trimmed);
-      const isAudioMv = /音频|配音|播客|音效|有声书|音乐|\bmv\b|MV|单曲|BGM|bgm|BPM|卡点/.test(trimmed);
-      const isShortDrama = /短剧|漫剧|爽剧|竖屏剧|百集/.test(trimmed);
-      const isCinema = /2\.39|院线|电影|长片|精品剧|长剧|中剧|影视剧|精品影视|样片/.test(trimmed);
-      const isShortFilm = /短片|宣传片|广告|TVC|tvc|预告片|PV|pv|微电影|商业片|产品片|混剪/.test(trimmed);
+      const isCanvasIntent = /自由画布|无限画布|概念探索|视觉实验|多模态|节点|生图|海报|三视图|商品|电商|主图|封面|插画|立绘|音频|配音|播客|音效|\bmv\b|MV/.test(trimmed);
+      const isStoryIntent = /短剧|漫剧|爽剧|竖屏剧|百集|院线|电影|长片|精品剧|长剧|影视剧|短片|宣传片|广告|TVC|微电影/.test(trimmed);
 
-      const lens: WorkspaceLensId = isShortDrama
+      const lens: WorkspaceLensId = isStoryIntent
         ? 'short_drama'
-        : isCinema
-          ? 'cinema_series'
-          : isShortFilm
-            ? 'short_film'
-            : isFreeCanvas
-              ? 'free_canvas'
-              : isImageDesign
-                ? 'image_design'
-                : isAudioMv
-                  ? 'audio_mv'
-                  : 'short_drama';
+        : isCanvasIntent
+          ? 'free_canvas'
+          : 'short_drama';
 
       const explicitAspect = /2\.39:1|2\.39/.test(trimmed)
         ? '2.39:1'
@@ -401,10 +348,10 @@ export const HomeHub: React.FC<Props> = ({
     try {
       if (kind === 'image') {
         await onCreateProject({
-          title: baseName || '导入图像设计工程',
+          title: baseName || '导入图像画布',
           blank: true,
-          formatType: 'image_design',
-          workspaceLens: 'image_design',
+          formatType: 'free_canvas',
+          workspaceLens: 'free_canvas',
           aspectRatio: '1:1',
           targetEpisodes: 1,
           logline: `导入本地图像素材：${file.name}`,
@@ -412,10 +359,10 @@ export const HomeHub: React.FC<Props> = ({
         });
       } else if (kind === 'audio') {
         await onCreateProject({
-          title: baseName || '导入音频 MV 工程',
+          title: baseName || '导入音频画布',
           blank: true,
-          formatType: 'audio_mv',
-          workspaceLens: 'audio_mv',
+          formatType: 'free_canvas',
+          workspaceLens: 'free_canvas',
           aspectRatio: '16:9',
           targetEpisodes: 1,
           logline: `导入本地音频素材：${file.name}`,
@@ -423,10 +370,10 @@ export const HomeHub: React.FC<Props> = ({
         });
       } else if (kind === 'video') {
         await onCreateProject({
-          title: baseName || '导入视频短片工程',
+          title: baseName || '导入视频工程',
           blank: true,
-          formatType: 'short_film',
-          workspaceLens: 'short_film',
+          formatType: 'short_drama',
+          workspaceLens: 'short_drama',
           aspectRatio: '16:9',
           targetEpisodes: 1,
           logline: `导入本地视频素材：${file.name}`,
@@ -435,12 +382,11 @@ export const HomeHub: React.FC<Props> = ({
       } else {
         const text = await file.text();
         const looksEpisodic = /第\s*[0-9一二三四五六七八九十]+\s*集|EP\d+/i.test(text);
-        const lens: WorkspaceLensId = looksEpisodic ? 'short_drama' : 'short_film';
         await onCreateProject({
-          title: baseName || '导入文本工程',
+          title: baseName || '导入剧本工程',
           blank: true,
-          formatType: lens,
-          workspaceLens: lens,
+          formatType: 'short_drama',
+          workspaceLens: 'short_drama',
           aspectRatio: looksEpisodic ? '9:16' : '16:9',
           targetEpisodes: 1,
           logline: text.slice(0, 110).replace(/\s+/g, ' '),
@@ -1438,7 +1384,7 @@ export const HomeHub: React.FC<Props> = ({
             {wizMode === 'blank' ? (
               <>
                 <div className="field-group">
-                  <label className="field-label">创作类型</label>
+                  <label className="field-label">工作台形态</label>
                   <div
                     className="lens-picker-grid"
                     style={{
@@ -1448,7 +1394,7 @@ export const HomeHub: React.FC<Props> = ({
                     }}
                   >
                     {WORKSPACE_LENSES.map((lens) => {
-                      const active = wizFormat === lens.id;
+                      const active = normalizeUiLens(wizFormat) === lens.id;
                       return (
                         <button
                           key={lens.id}
@@ -1524,7 +1470,7 @@ export const HomeHub: React.FC<Props> = ({
                 {activeLensSpec.episodic && (
                   <div className="field-group">
                     <label className="field-label">
-                      规划集数（可随时增减）
+                      计划集数（初始创建 EP01，随时增减）
                     </label>
                     <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
                       {EPISODE_PRESETS.map((cnt) => (
@@ -1553,8 +1499,7 @@ export const HomeHub: React.FC<Props> = ({
                       const found = templates.find((t) => t.id === nextId);
                       if (found) {
                         setWizAspect(found.aspectRatio);
-                        const match = WORKSPACE_LENSES.find((l) => l.id === found.formatType);
-                        if (match) setWizFormat(match.id);
+                        setWizFormat(normalizeUiLens(found.formatType));
                       }
                     }}
                   >

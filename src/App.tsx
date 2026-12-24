@@ -92,12 +92,8 @@ const LENS_LABELS: Record<WorkspaceLensId, string> = {
 };
 
 const LENS_OPTIONS: Array<{ id: WorkspaceLensId; label: string; desc: string }> = [
-  { id: 'free_canvas', label: '自由画布', desc: '零束缚无限节点探索，图/视频/音频混排' },
-  { id: 'image_design', label: '生图设计', desc: '海报、概念图、角色资产与多风格比选' },
-  { id: 'audio_mv', label: '音频 MV', desc: '音乐/配音节奏卡点与 5 轨音画合成' },
-  { id: 'short_film', label: '短片 TVC', desc: '画布 + 导演分镜台 + 5 轨精剪一体' },
-  { id: 'short_drama', label: '短剧漫剧', desc: '多集连载 + 剧本拆解 + 导演台量产' },
-  { id: 'cinema_series', label: '精品影视', desc: '百集统筹 + 策划圣经 + 工业化顺场表' },
+  { id: 'short_drama', label: '剧集 / 影片工作台', desc: '剧本 → 资产 → 分镜 → 画布 → 审片完整制片流' },
+  { id: 'free_canvas', label: '自由画布工作台', desc: '零剧组菜单，纯净无限节点画布' },
 ];
 
 const SCRIPT_SECTIONS = new Set<NavSection>(['script', 'matrix', 'adapt', 'bible']);
@@ -142,6 +138,11 @@ export default function App() {
   const [section, setSection] = useState<NavSection>('home');
   const [selectedShotId, setSelectedShotId] = useState<string | null>(null);
   const [selectedCanvasNodes, setSelectedCanvasNodes] = useState<CanvasNode[]>([]);
+
+  useEffect(() => {
+    setSelectedCanvasNodes([]);
+    setSelectedShotId(null);
+  }, [state?.project?.id, state?.project?.activeEpisodeId]);
   const [agentOpen, setAgentOpen] = useState(false);
   const [agentBusy, setAgentBusy] = useState(false);
   const [agentLiveSteps, setAgentLiveSteps] = useState<AgentLiveStep[]>([]);
@@ -289,6 +290,13 @@ export default function App() {
       setExportHistoryLoading(false);
     }
   }, []);
+
+  useEffect(() => {
+    if (!state?.project?.id) return;
+    setExportHistory([]);
+    void refreshExportHistory();
+    void refreshMediaPool();
+  }, [state?.project?.id, refreshExportHistory, refreshMediaPool]);
 
   useEffect(() => {
     let active = true;
@@ -886,10 +894,15 @@ export default function App() {
         formatType: nextLens,
       });
       setState(next);
+      if (nextLens === 'free_canvas' && !['canvas', 'media', 'exports'].includes(section)) {
+        setSection('canvas');
+      }
       void refreshCatalog();
-      showToast(`已切换创作模式为「${LENS_LABELS[nextLens]}」（工程数据完整保留）`);
+      showToast(
+        `已切换为「${nextLens === 'free_canvas' ? '自由画布工作台' : '剧集 / 影片工作台'}」（工程数据完整保留）`
+      );
     },
-    [refreshCatalog, showToast]
+    [refreshCatalog, section, showToast]
   );
 
   useEffect(() => {
@@ -1033,11 +1046,7 @@ export default function App() {
 
   const handleStopAgent = useCallback(() => {
     agentAbortRef.current?.abort();
-    fetch('/api/agent/chat/abort', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: '{}',
-    }).catch(() => {});
+    void api.abortAgentChat();
   }, []);
 
   const handleResolveTurnApproval = useCallback(
@@ -1737,19 +1746,24 @@ export default function App() {
                       <div className="pro-popover-divider" />
 
                       <div className="pro-popover-section">
-                        <div className="pro-popover-label">创作形态（数据无损切换）</div>
+                        <div className="pro-popover-label">工作台形态（数据无损切换）</div>
                         <div className="pro-popover-pills">
-                          {LENS_OPTIONS.map((opt) => (
-                            <button
-                              key={opt.id}
-                              type="button"
-                              className={`pro-popover-pill${lens === opt.id ? ' active' : ''}`}
-                              title={opt.desc}
-                              onClick={() => void handleSwitchLens(opt.id)}
-                            >
-                              {opt.label}
-                            </button>
-                          ))}
+                          {LENS_OPTIONS.map((opt) => {
+                            const isCurrentMode =
+                              (opt.id === 'short_drama' && isStoryFlowProject) ||
+                              (opt.id === 'free_canvas' && !isStoryFlowProject);
+                            return (
+                              <button
+                                key={opt.id}
+                                type="button"
+                                className={`pro-popover-pill${isCurrentMode ? ' active' : ''}`}
+                                title={opt.desc}
+                                onClick={() => void handleSwitchLens(opt.id)}
+                              >
+                                {opt.label}
+                              </button>
+                            );
+                          })}
                         </div>
                       </div>
 

@@ -1223,6 +1223,45 @@ export const COMMAND_CATALOG = [
       required: [],
     },
   },
+  // =========================================================================
+  // 9. 高层垂直编排与态势诊断 (High-Level Vertical Director Orchestration)
+  // =========================================================================
+  {
+    name: 'director_production_brief',
+    category: 'workspace',
+    stage: '导演生产态势总览',
+    mutates: false,
+    incursCost: false,
+    description: '外部或内置通用 Agent 接入后的首选只读总览工具：一次性返回当前项目与分集的剧本就绪度、资产定妆/锁定覆盖率、分镜与画布真实出图进度、未出图镜头清单、确定性视听自检评分与明确推荐的下一步动作，避免多轮零散探查。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        includeAuditIssues: { type: 'boolean', description: '是否附带完整审计问题列表（默认 true）' },
+      },
+      required: [],
+    },
+  },
+  {
+    name: 'episode_bootstrap_pipeline',
+    category: 'script',
+    stage: '整集一键垂直编排',
+    mutates: true,
+    incursCost: false,
+    description: '高层垂直制片流水线：按顺序执行「导入/更新剧本(可选) -> 抽取缺失角色/场景资产 -> (可选 stopAfterAssets 停在资产定妆等人类锁定) -> 生成分镜并同步画布 -> 执行确定性视听自检」。全程严格遵守 locked 锁定红线，支持 dryRun 预演计划。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        scriptMd: { type: 'string', description: '可选新剧本正文（留空则直接使用当前分集已有剧本）' },
+        fileName: { type: 'string', description: '可选剧本文件名（配合 scriptMd 使用）' },
+        stopAfterAssets: { type: 'boolean', description: '抽取完资产后是否暂停，等待人类导演审核定妆图并锁定后再拆镜（默认 false）' },
+        targetShotCount: { type: 'number', description: '期望分镜数（0 或省略表示按剧本节拍自动决定）' },
+        syncToCanvas: { type: 'boolean', description: '是否同步生成/更新画布分镜工作流（默认 true）' },
+        dryRun: { type: 'boolean', description: '设为 true 时仅返回编排计划预览，不改动任何数据' },
+        expectedRevision: { type: 'number', description: '可选乐观锁版本号' },
+      },
+      required: [],
+    },
+  },
 ];
 
 export const COMMAND_BY_NAME = new Map(COMMAND_CATALOG.map((cmd) => [cmd.name, cmd]));
@@ -5272,6 +5311,272 @@ export async function executeCommand(toolName, rawArgs = {}, ctx = {}) {
         .filter((n) => n.ownership !== 'locked' && (n.type === 'shot' || n.type === 'script'))
         .map((n) => n.id);
       return commitMutation(result, touched);
+    }
+
+    case 'director_production_brief': {
+      const wsDir = ctx.workspaceDir || state.project?.workspaceDir || '';
+      const assets = Array.isArray(state.assets) ? state.assets : [];
+      const shots = Array.isArray(ep?.shots) ? ep.shots : [];
+      const nodes = Array.isArray(ep?.canvasNodes) ? ep.canvasNodes : [];
+      const edges = Array.isArray(ep?.canvasEdges) ? ep.canvasEdges : [];
+
+      const isRasterMedia = (url) => /\.(png|jpe?g|webp|mp4|mov|webm)(\?|$)/i.test(String(url || ''));
+      const lockedAssets = assets.filter((a) => a.ownership === 'locked');
+      const rasterAssets = assets.filter((a) => isRasterMedia(a.previewUrl));
+      const lockedShots = shots.filter((s) => s.ownership === 'locked');
+      const unrenderedShots = shots
+        .filter((s) => !isRasterMedia(s.previewUrl))
+        .map((s) => ({ id: s.id, code: s.code, title: s.title, ownership: s.ownership }));
+
+      const audit = runCreativeAudit({ state, ep, workspaceDir: wsDir });
+
+      const recommendedNextSteps = [];
+      if (!String(ep?.scriptMd || '').trim()) {
+        recommendedNextSteps.push({
+          priority: 1,
+          stage: 'script',
+          action: '当前分集尚未有剧本正文，先导入或编写剧本',
+          suggestedTool: 'episode_bootstrap_pipeline',
+        });
+      }
+      if (assets.length === 0) {
+        recommendedNextSteps.push({
+          priority: 2,
+          stage: 'assets',
+          action: '从剧本抽取核心角色/场景资产并建立视觉锚点',
+          suggestedTool: 'script_extract_assets',
+        });
+      } else if (lockedAssets.length === 0 || rasterAssets.length === 0) {
+        recommendedNextSteps.push({
+          priority: 2,
+          stage: 'assets',
+          action: '为关键角色/场景生成定妆参考图并由人类导演锁定，确保出图出片一致性',
+          suggestedTool: 'asset_upsert',
+        });
+      }
+      if (shots.length === 0 && String(ep?.scriptMd || '').trim()) {
+        recommendedNextSteps.push({
+          priority: 3,
+          stage: 'storyboard',
+          action: '基于当前剧本与资产生成分镜表并同步无限画布',
+          suggestedTool: 'script_generate_storyboard',
+        });
+      } else if (unrenderedShots.length > 0) {
+        recommendedNextSteps.push({
+          priority: 3,
+          stage: 'render',
+          action: `尚有 ${unrenderedShots.length} 个镜头未生成真实画面/视频（将自动注入 @资产 多图参考）`,
+          suggestedTool: 'canvas_run_node',
+        });
+      }
+      if (audit.errorCount > 0) {
+        recommendedNextSteps.push({
+          priority: 1,
+          stage: 'audit',
+          action: `视听自检发现 ${audit.errorCount} 项 ERROR，建议先修复再出片交付`,
+          suggestedTool: 'creative_audit',
+        });
+      }
+      if (shots.length > 0 && audit.errorCount === 0) {
+        recommendedNextSteps.push({
+          priority: 4,
+          stage: 'export',
+          action: '导出自包含剪映专业版草稿或成片 MP4',
+          suggestedTool: 'export_deliverable',
+        });
+      }
+
+      return {
+        ok: true,
+        revision: Number(state.revision || 0),
+        actor,
+        project: {
+          id: state.project?.id,
+          title: state.project?.title,
+          workspaceLens: state.project?.workspaceLens,
+          aspectRatio: state.project?.aspectRatio,
+          mode: state.project?.mode || 'copilot',
+          activeEpisodeCode: ep?.code || null,
+          activeEpisodeTitle: ep?.title || null,
+        },
+        readiness: {
+          hasScript: Boolean(String(ep?.scriptMd || '').trim()),
+          scriptCharCount: String(ep?.scriptMd || '').trim().length,
+          sceneCount: Array.isArray(ep?.breakdown) ? ep.breakdown.length : 0,
+          assetCount: assets.length,
+          lockedAssetCount: lockedAssets.length,
+          rasterAssetRefCount: rasterAssets.length,
+          shotCount: shots.length,
+          lockedShotCount: lockedShots.length,
+          renderedShotCount: shots.length - unrenderedShots.length,
+          unrenderedShotCount: unrenderedShots.length,
+          canvasNodeCount: nodes.length,
+          canvasEdgeCount: edges.length,
+          consistencyLockActive: Boolean(ep?.consistencyLock?.locked),
+        },
+        unrenderedShots: unrenderedShots.slice(0, 20),
+        pendingApprovalCount: Array.isArray(state.pendingApprovals) ? state.pendingApprovals.length : 0,
+        audit: {
+          ok: audit.ok,
+          score: audit.score,
+          errorCount: audit.errorCount,
+          warningCount: audit.warningCount,
+          ...(args.includeAuditIssues !== false ? { issues: audit.issues } : {}),
+        },
+        recommendedNextSteps,
+      };
+    }
+
+    case 'episode_bootstrap_pipeline': {
+      const wsDir = ctx.workspaceDir || state.project?.workspaceDir || '';
+      const stopAfterAssets = Boolean(args.stopAfterAssets);
+      const syncToCanvas = args.syncToCanvas !== false;
+      const dryRun = Boolean(args.dryRun);
+      const incomingScript = typeof args.scriptMd === 'string' && args.scriptMd.trim() ? args.scriptMd.trim() : '';
+
+      const existingScript = String(ep?.scriptMd || '').trim();
+      if (!incomingScript && !existingScript) {
+        return {
+          ok: false,
+          code: 'EMPTY_SCRIPT',
+          error: '当前分集无剧本正文，请传入 scriptMd 或先在剧本室输入剧本。',
+        };
+      }
+
+      const lockedAssetsCount = (state.assets || []).filter((a) => a.ownership === 'locked').length;
+      const lockedShotsCount = (ep?.shots || []).filter((s) => s.ownership === 'locked').length;
+      const lockedNodesCount = (ep?.canvasNodes || []).filter((n) => n.ownership === 'locked').length;
+
+      const plannedSteps = [
+        ...(incomingScript ? ['1. 导入/拆解新剧本并提取顺场表'] : ['1. 复用当前分集剧本正文']),
+        `2. 抽取并补齐缺失角色/场景资产（严格跳过 ${lockedAssetsCount} 个已锁定资产）`,
+        ...(stopAfterAssets
+          ? ['3. 暂停在资产定妆阶段，等待人类导演审核定妆图并锁定']
+          : [
+              `3. 生成分镜表${syncToCanvas ? '并同步无限画布' : ''}（严格保护 ${lockedShotsCount} 个锁定镜头与 ${lockedNodesCount} 个锁定节点）`,
+              '4. 执行确定性视听自检 (creative_audit)',
+            ]),
+      ];
+
+      if (dryRun) {
+        return {
+          ok: true,
+          dryRun: true,
+          revision: Number(state.revision || 0),
+          actor,
+          plannedSteps,
+          protectedLocked: {
+            assets: lockedAssetsCount,
+            shots: lockedShotsCount,
+            canvasNodes: lockedNodesCount,
+          },
+        };
+      }
+
+      ctx.pushUndo?.();
+      const stageReports = [];
+
+      if (incomingScript) {
+        const ingestRes = await ingestAndSplitScript({
+          fileName: String(args.fileName || 'script.md'),
+          buffer: null,
+          rawText: incomingScript,
+          state,
+          splitEpisodes: false,
+          autoUnderstand: true,
+          agentConfig: ctx.agentConfig || null,
+          workspaceDir: wsDir,
+        });
+        if (!ingestRes.ok) {
+          return {
+            ...ingestRes,
+            code: 'PIPELINE_SCRIPT_INGEST_FAILED',
+            revision: Number(state.revision || 0),
+            actor,
+          };
+        }
+        stageReports.push({ stage: 'script_ingest', ok: true, summary: ingestRes.summary || '剧本解析完成' });
+      }
+
+      const activeEp = resolveEpisode(ctx, state);
+      const assetRes = await extractAssetsFromScripts({
+        state,
+        ep: activeEp,
+        scope: 'episode',
+        agentConfig: ctx.agentConfig || null,
+      });
+      if (!assetRes.ok) {
+        return {
+          ...assetRes,
+          code: 'PIPELINE_ASSET_EXTRACT_FAILED',
+          stageReports,
+          revision: Number(state.revision || 0),
+          actor,
+        };
+      }
+      stageReports.push({
+        stage: 'asset_extract',
+        ok: true,
+        addedCount: assetRes.addedCount ?? assetRes.createdCount ?? 0,
+        summary: assetRes.summary || '资产抽取完成',
+      });
+
+      let touched = [];
+      if (!stopAfterAssets) {
+        const sbRes = await generateStoryboardFromScript({
+          state,
+          ep: activeEp,
+          targetShotCount: Number(args.targetShotCount) || 0,
+          syncToCanvas,
+          agentConfig: ctx.agentConfig || null,
+        });
+        if (!sbRes.ok) {
+          return {
+            ...sbRes,
+            code: 'PIPELINE_STORYBOARD_FAILED',
+            stageReports,
+            revision: Number(state.revision || 0),
+            actor,
+          };
+        }
+        stageReports.push({
+          stage: 'storyboard_generate',
+          ok: true,
+          shotCount: activeEp?.shots?.length || 0,
+          summary: sbRes.summary || '分镜与画布同步完成',
+        });
+        touched = (activeEp?.canvasNodes || [])
+          .filter((n) => n.ownership !== 'locked' && (n.type === 'shot' || n.type === 'script'))
+          .map((n) => n.id);
+      }
+
+      const audit = runCreativeAudit({ state, ep: activeEp, workspaceDir: wsDir });
+      stageReports.push({
+        stage: 'creative_audit',
+        ok: audit.ok,
+        score: audit.score,
+        errorCount: audit.errorCount,
+        warningCount: audit.warningCount,
+      });
+
+      return commitMutation(
+        {
+          ok: true,
+          stoppedAfterAssets: stopAfterAssets,
+          stageReports,
+          audit: {
+            ok: audit.ok,
+            score: audit.score,
+            errorCount: audit.errorCount,
+            warningCount: audit.warningCount,
+            summaryForAgent: audit.summaryForAgent,
+          },
+          summary: stopAfterAssets
+            ? '已完成剧本解析与资产抽取，已暂停等待人类导演审核定妆图并锁定。'
+            : `整集垂直编排完成：当前 ${activeEp?.shots?.length || 0} 镜，视听自检 ${audit.score}/100。`,
+        },
+        touched
+      );
     }
 
     default:

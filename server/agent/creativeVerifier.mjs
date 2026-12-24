@@ -27,7 +27,7 @@ const VIDEO_ONLY_MODEL_RE =
 const STAGE_DIRECTION_RE = /\([^()]*\)|（[^（）]*）|\[[^[\]]*\]|【[^【】]*】/g;
 const CJK_CHAR_RE = /[\u4e00-\u9fff\u3400-\u4dbf\u3040-\u30ff\uac00-\ud7af]/g;
 const LATIN_WORD_RE = /[A-Za-z0-9]+(?:['’-][A-Za-z0-9]+)*/g;
-const ASSET_MENTION_RE = /(?:^|[^A-Za-z0-9._%+-])@([^\s@，。；;：:！？!?,、)）\]】"'`]{1,24})/g;
+const ASSET_MENTION_RE = /(?:^|[^A-Za-z0-9._%+-])@([^\s@，。；;：:！？!?,、()（）\[\]【】"'`]{1,24})/g;
 
 function getNodeActivePreview(node) {
   const nd = node?.data || {};
@@ -403,8 +403,8 @@ export function runCreativeAudit({ state, ep, workspaceDir = '' } = {}) {
       }
     }
 
-    // Disk media integrity for done shots
-    if (workspaceDir && shot.status === 'done' && shotPreview) {
+    // Disk media integrity for shots referencing local /media/ assets
+    if (workspaceDir && shotPreview) {
       const diskPath = resolveLocalMediaDiskPath(shotPreview, workspaceDir);
       if (diskPath) {
         let missing = false;
@@ -420,7 +420,7 @@ export function runCreativeAudit({ state, ep, workspaceDir = '' } = {}) {
             targetType: 'shot',
             targetId: shot.id || shot.code || '',
             targetLabel: shotLabel,
-            message: `分镜已标记完成 (done)，但本地媒体文件缺失：${shotPreview}。`,
+            message: `分镜引用的本地媒体文件缺失：${shotPreview}。`,
             fixHint: `重新生成分镜 ${shot.code || shot.id} 对应画面或修复本地路径。`,
           });
         }
@@ -428,7 +428,7 @@ export function runCreativeAudit({ state, ep, workspaceDir = '' } = {}) {
     }
   }
 
-  if (ep?.consistencyLock?.enabled === true && shots.length > 0) {
+  if ((ep?.consistencyLock?.locked === true || ep?.consistencyLock?.enabled === true) && shots.length > 0) {
     const hasAnchoredAsset = assets.some(
       (a) =>
         a.ownership === 'locked' ||

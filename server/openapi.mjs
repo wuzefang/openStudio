@@ -15,7 +15,7 @@ import {
   buildClientSetupConfigs,
 } from './mcpProtocol.mjs';
 
-export function buildMcpManifest(port = 4789, projectRoot) {
+export function buildMcpManifest(port = 4789, projectRoot, { authToken = '' } = {}) {
   const safePort = Number(port) || 4789;
   const manifest = {
     protocolVersion: MCP_PROTOCOL_VERSION,
@@ -41,7 +41,7 @@ export function buildMcpManifest(port = 4789, projectRoot) {
   };
 
   if (projectRoot) {
-    manifest.clientConfigs = buildClientSetupConfigs(safePort, projectRoot);
+    manifest.clientConfigs = buildClientSetupConfigs(safePort, projectRoot, { authToken });
   }
   return manifest;
 }

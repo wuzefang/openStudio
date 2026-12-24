@@ -4231,16 +4231,16 @@ export const ConnectHubView: React.FC<Props> = ({
                               color: sel.bin ? 'var(--ink-primary)' : 'var(--ink-tertiary)',
                               flex: 1,
                               minWidth: 0,
-                              whiteSpace: 'nowrap',
-                              overflowX: 'auto',
-                              scrollbarWidth: 'thin',
+                              wordBreak: 'break-all',
+                              overflowWrap: 'anywhere',
+                              lineHeight: 1.4,
                             }}
                           >
                             {sel.bin || `未在系统 PATH 中发现 ${sel.cli}（安装后点击「刷新探测」）`}
                           </span>
                         </div>
                         {sel.mcpConfigPath && (
-                          <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
+                          <div style={{ display: 'flex', alignItems: 'flex-start', gap: 8, minWidth: 0 }}>
                             <span style={{ color: 'var(--ink-tertiary)', fontWeight: 600, minWidth: 74, flexShrink: 0 }}>
                               MCP 配置
                             </span>
@@ -4251,9 +4251,9 @@ export const ConnectHubView: React.FC<Props> = ({
                                 color: 'var(--ink-secondary)',
                                 flex: 1,
                                 minWidth: 0,
-                                whiteSpace: 'nowrap',
-                                overflowX: 'auto',
-                                scrollbarWidth: 'thin',
+                                wordBreak: 'break-all',
+                                overflowWrap: 'anywhere',
+                                lineHeight: 1.4,
                               }}
                             >
                               {sel.mcpConfigPath}
@@ -4266,7 +4266,7 @@ export const ConnectHubView: React.FC<Props> = ({
                       <div
                         style={{
                           display: 'grid',
-                          gridTemplateColumns: 'repeat(auto-fit, minmax(150px, 1fr))',
+                          gridTemplateColumns: 'repeat(3, minmax(0, 1fr))',
                           gap: 8,
                         }}
                       >
@@ -4305,6 +4305,7 @@ export const ConnectHubView: React.FC<Props> = ({
                               display: 'flex',
                               flexDirection: 'column',
                               gap: 3,
+                              height: '100%',
                             }}
                           >
                             <div
@@ -4469,6 +4470,30 @@ export const ConnectHubView: React.FC<Props> = ({
               </div>
             </div>
 
+            <details className="surface-card" style={{ padding: '12px 16px' }}>
+              <summary
+                style={{
+                  cursor: 'pointer',
+                  fontWeight: 700,
+                  fontSize: 13.5,
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  gap: 10,
+                  listStyle: 'none',
+                  color: 'var(--ink-primary)',
+                }}
+              >
+                <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}>
+                  <Code2 size={14} color="var(--accent)" />
+                  开发者高级选项 · 手动 MCP 协议配置 / CLI 命令行 / {tools.length} 工具在线调试台
+                </span>
+                <span style={{ fontSize: 11.5, fontWeight: 500, color: 'var(--ink-tertiary)' }}>
+                  展开 / 收起
+                </span>
+              </summary>
+
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 14, marginTop: 14 }}>
             <div
               className="surface-card"
               style={{
@@ -4759,6 +4784,8 @@ export const ConnectHubView: React.FC<Props> = ({
                 </pre>
               </div>
             </div>
+              </div>
+            </details>
           </>
         )}
 

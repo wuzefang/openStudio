@@ -27,6 +27,7 @@ import {
   encryptSecretsBatch,
   migrateConfigSecrets,
 } from './storage/secretVault.mjs';
+import { resolveNodeAssetReferences } from './assetReferenceResolver.mjs';
 
 const REGISTRY_SECRET_KEY_PATHS = ['channels[].apiKey', 'models[].apiKey'];
 
@@ -1234,7 +1235,16 @@ function readLocalMediaAsDataUrl(workspaceDir, candidateUrl, allowedExts) {
   }
 }
 
-function resolveExecutionContext({ node, episode, project, workspaceDir, customModel, mediaKind }) {
+function resolveExecutionContext({
+  node,
+  episode,
+  project,
+  assets = [],
+  workspaceDir,
+  workspacesBase = '',
+  customModel,
+  mediaKind,
+}) {
   const resolvedEpisode =
     episode ||
     (Array.isArray(project?.episodes)
@@ -1288,24 +1298,43 @@ function resolveExecutionContext({ node, episode, project, workspaceDir, customM
   const IMAGE_EXTS = ['.png', '.jpg', '.jpeg', '.webp'];
   const AUDIO_EXTS = ['.mp3', '.wav', '.ogg', '.m4a', '.aac', '.flac'];
 
-  let imageUrl = readLocalMediaAsDataUrl(
+  const assetRefs =
+    mediaKind === 'image' || mediaKind === 'video'
+      ? resolveNodeAssetReferences({
+          node,
+          episode: resolvedEpisode,
+          linkedShot,
+          assets,
+          incomingNodes,
+          prompt,
+          workspaceDir,
+          workspacesBase,
+          maxImages: 4,
+        })
+      : {
+          referenceImages: [],
+          primaryImage: null,
+          matchedAssets: [],
+          anchorText: '',
+          summary: { refImageCount: 0, refNames: [], matchedAssetNames: [] },
+        };
+
+  if ((mediaKind === 'image' || mediaKind === 'video') && assetRefs.anchorText) {
+    prompt = `${prompt}\nSubject & Scene Anchors: ${assetRefs.anchorText}`;
+  }
+
+  const explicitImageUrl = readLocalMediaAsDataUrl(
     workspaceDir,
     nd.imageUrl || nd.referenceImageUrl || '',
     IMAGE_EXTS
   );
-  if (!imageUrl) {
-    for (const srcNode of incomingNodes) {
-      const candidate =
-        srcNode?.data?.previewUrl ||
-        srcNode?.data?.takeHistory?.[srcNode?.data?.activeTakeIndex ?? 0]?.previewUrl ||
-        '';
-      const resolved = readLocalMediaAsDataUrl(workspaceDir, candidate, IMAGE_EXTS);
-      if (resolved) {
-        imageUrl = resolved;
-        break;
-      }
-    }
-  }
+  const referenceImageUrls = [
+    ...(explicitImageUrl ? [explicitImageUrl] : []),
+    ...assetRefs.referenceImages.map((r) => r.dataUrl).filter((u) => u && u !== explicitImageUrl),
+  ].slice(0, 4);
+
+  const imageUrl = referenceImageUrls[0] || '';
+  const imageUrl2 = referenceImageUrls[1] || '';
 
   let audioUrl = readLocalMediaAsDataUrl(workspaceDir, nd.audioUrl || '', AUDIO_EXTS);
   if (!audioUrl) {
@@ -1349,6 +1378,13 @@ function resolveExecutionContext({ node, episode, project, workspaceDir, customM
     duration: durationSec,
     imageUrl,
     image_url: imageUrl,
+    imageUrl2,
+    image_url_2: imageUrl2,
+    referenceImages: referenceImageUrls,
+    reference_images: referenceImageUrls,
+    assetAnchors: assetRefs.anchorText,
+    asset_anchors: assetRefs.anchorText,
+    referencesUsed: assetRefs.summary,
     audioUrl,
     audio_url: audioUrl,
     voice,
@@ -1361,12 +1397,16 @@ function resolveExecutionContext({ node, episode, project, workspaceDir, customM
 function buildDefaultRequestPayload(effectiveModel, ctx, mediaKind) {
   if (effectiveModel.protocol === 'openai_compat') {
     if (mediaKind === 'image') {
-      return {
+      const imgPayload = {
         model: ctx.model,
         prompt: ctx.prompt,
         n: 1,
         size: resolveOpenAiImageSize(ctx.aspectRatio, ctx.model),
       };
+      if (Array.isArray(ctx.referenceImages) && ctx.referenceImages.length > 0) {
+        imgPayload.reference_images = ctx.referenceImages;
+      }
+      return imgPayload;
     }
     if (mediaKind === 'audio') {
       return {
@@ -1386,6 +1426,9 @@ function buildDefaultRequestPayload(effectiveModel, ctx, mediaKind) {
       videoPayload.image = ctx.imageUrl;
       videoPayload.image_url = ctx.imageUrl;
     }
+    if (Array.isArray(ctx.referenceImages) && ctx.referenceImages.length > 1) {
+      videoPayload.reference_images = ctx.referenceImages;
+    }
     return videoPayload;
   }
 
@@ -1397,6 +1440,9 @@ function buildDefaultRequestPayload(effectiveModel, ctx, mediaKind) {
   };
   if (ctx.negativePrompt) generic.negative_prompt = ctx.negativePrompt;
   if (ctx.imageUrl) generic.image_url = ctx.imageUrl;
+  if (Array.isArray(ctx.referenceImages) && ctx.referenceImages.length > 1) {
+    generic.reference_images = ctx.referenceImages;
+  }
   if (ctx.audioUrl) generic.audio_url = ctx.audioUrl;
   if (mediaKind === 'audio') generic.voice = ctx.voice || 'alloy';
   return generic;
@@ -1947,6 +1993,7 @@ export async function executeRegisteredCustomModel({
   node,
   episode,
   project,
+  assets = [],
   workspaceDir,
 } = {}) {
   const startedAt = Date.now();
@@ -2028,7 +2075,9 @@ export async function executeRegisteredCustomModel({
       node,
       episode,
       project,
+      assets,
       workspaceDir,
+      workspacesBase,
       customModel: effective,
       mediaKind,
     });

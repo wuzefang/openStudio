@@ -233,20 +233,22 @@ export async function handleMcpHttpRequest(reqBody, ctx = {}) {
  * Build ready-to-paste MCP Streamable HTTP (/mcp) & Stdio (mcp-stdio.mjs) setup snippets
  * for Claude Code, OpenAI Codex, Antigravity (AGY), and Cursor.
  */
-export function buildClientSetupConfigs(port = 4789, projectRoot = DEFAULT_PROJECT_ROOT) {
+export function buildClientSetupConfigs(port = 4789, projectRoot = DEFAULT_PROJECT_ROOT, { authToken = '' } = {}) {
   const safePort = Number(port) || 4789;
   const root = path.resolve(projectRoot || DEFAULT_PROJECT_ROOT);
   const httpUrl = `http://127.0.0.1:${safePort}/mcp`;
   const stdioScript = path.join(root, 'server', 'mcp-stdio.mjs');
   const cliScript = path.join(root, 'server', 'cli.mjs');
+  const authHeaderValue = authToken ? `Bearer ${authToken}` : 'Bearer <YOUR_OPENSTUDIO_TOKEN>';
+  const authHeadersObj = { Authorization: authHeaderValue };
 
   // Use forward slashes for cross-platform JSON/TOML readability (Node on Windows accepts forward slashes cleanly)
   const stdioScriptPosix = stdioScript.replace(/\\/g, '/');
   const cliScriptPosix = cliScript.replace(/\\/g, '/');
 
   const claudeHttpSnippet = [
-    `# 方式 A：CLI 一键接入 Streamable HTTP`,
-    `claude mcp add --transport http auteur ${httpUrl}`,
+    `# 方式 A：CLI 一键接入 Streamable HTTP（带本地鉴权头）`,
+    `claude mcp add --transport http --header "Authorization: ${authHeaderValue}" auteur ${httpUrl}`,
     '',
     `# 或写入项目根目录 .mcp.json：`,
     JSON.stringify(
@@ -255,6 +257,7 @@ export function buildClientSetupConfigs(port = 4789, projectRoot = DEFAULT_PROJE
           auteur: {
             type: 'http',
             url: httpUrl,
+            headers: authHeadersObj,
           },
         },
       },
@@ -287,6 +290,7 @@ export function buildClientSetupConfigs(port = 4789, projectRoot = DEFAULT_PROJE
     `# 写入 ~/.codex/config.toml (Streamable HTTP)`,
     `[mcp_servers.auteur]`,
     `url = "${httpUrl}"`,
+    `http_headers = { Authorization = "${authHeaderValue}" }`,
   ].join('\n');
 
   const codexStdioSnippet = [
@@ -304,6 +308,7 @@ export function buildClientSetupConfigs(port = 4789, projectRoot = DEFAULT_PROJE
       mcpServers: {
         auteur: {
           serverUrl: httpUrl,
+          headers: authHeadersObj,
         },
       },
     },
@@ -332,6 +337,7 @@ export function buildClientSetupConfigs(port = 4789, projectRoot = DEFAULT_PROJE
       mcpServers: {
         auteur: {
           url: httpUrl,
+          headers: authHeadersObj,
         },
       },
     },

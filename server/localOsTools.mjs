@@ -28,14 +28,21 @@ const SLATE_PALETTE = ['#0f172a', '#131c31', '#162033', '#111b2c', '#182236', '#
 export const ALLOWED_CREATIVE_BINARIES = Object.freeze([
   'ffmpeg',
   'ffprobe',
-  'python',
-  'python3',
   'yt-dlp',
   'whisper',
   'blender',
 ]);
 
 const ALLOWED_BINARY_SET = new Set(ALLOWED_CREATIVE_BINARIES);
+const BLOCKED_BLENDER_ARGS = new Set([
+  '-P',
+  '--python',
+  '--python-text',
+  '--python-expr',
+  '--python-console',
+  '--python-use-system-env',
+  '--enable-autoexec',
+]);
 
 const VALID_MOTION_TEMPLATES = new Set([
   'title_card',
@@ -1514,6 +1521,21 @@ export async function execGovernedCreativeTool({
         durationMs: Date.now() - startedAt,
         error: '参数包含非法空字节，已拦截。',
       };
+    }
+    if (rawBin === 'blender') {
+      const flagName = str.split('=')[0];
+      if (BLOCKED_BLENDER_ARGS.has(flagName)) {
+        return {
+          ok: false,
+          code: 'ARG_NOT_ALLOWED',
+          binary: rawBin,
+          exitCode: -1,
+          stdout: '',
+          stderr: '',
+          durationMs: Date.now() - startedAt,
+          error: `安全拦截：禁止向 blender 传递脚本执行参数「${flagName}」。`,
+        };
+      }
     }
     safeArgs.push(str);
   }

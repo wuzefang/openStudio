@@ -13,6 +13,13 @@
  */
 
 import readline from 'node:readline';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { readLocalAuthToken } from './auth.mjs';
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+const PROJECT_ROOT = path.resolve(__dirname, '..');
 
 function resolveEndpoint() {
   if (process.env.AUTEUR_MCP_URL && process.env.AUTEUR_MCP_URL.trim()) {
@@ -39,13 +46,18 @@ async function forwardMessage(msg) {
     msg.id !== undefined;
 
   try {
+    const authToken = readLocalAuthToken(PROJECT_ROOT);
+    const headers = {
+      'Content-Type': 'application/json',
+      Accept: 'application/json',
+      'X-Auteur-Actor': 'mcp',
+    };
+    if (authToken) {
+      headers.Authorization = `Bearer ${authToken}`;
+    }
     const res = await fetch(ENDPOINT, {
       method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Accept: 'application/json',
-        'X-Auteur-Actor': 'mcp',
-      },
+      headers,
       body: JSON.stringify(msg),
       signal: AbortSignal.timeout(TIMEOUT_MS),
     });

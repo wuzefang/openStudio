@@ -44,7 +44,10 @@ function buildAgentSpecs() {
         : [path.join(home, '.local', 'bin', 'agy')],
       mcpConfigPath: path.join(home, '.gemini', 'antigravity', 'mcp_config.json'),
       mcpFormat: 'json',
-      buildMcpEntry: (serverUrl) => ({ serverUrl }),
+      buildMcpEntry: (serverUrl, authToken) => ({
+        serverUrl,
+        ...(authToken ? { headers: { Authorization: `Bearer ${authToken}` } } : {}),
+      }),
     },
     {
       id: 'claude',
@@ -59,7 +62,11 @@ function buildAgentSpecs() {
         : [path.join(home, '.local', 'bin', 'claude')],
       mcpConfigPath: path.join(home, '.claude.json'),
       mcpFormat: 'json',
-      buildMcpEntry: (serverUrl) => ({ type: 'http', url: serverUrl }),
+      buildMcpEntry: (serverUrl, authToken) => ({
+        type: 'http',
+        url: serverUrl,
+        ...(authToken ? { headers: { Authorization: `Bearer ${authToken}` } } : {}),
+      }),
     },
     {
       id: 'codex',
@@ -74,7 +81,10 @@ function buildAgentSpecs() {
         : [path.join(home, '.local', 'bin', 'codex')],
       mcpConfigPath: path.join(home, '.codex', 'config.toml'),
       mcpFormat: 'toml',
-      buildMcpEntry: (serverUrl) => ({ url: serverUrl }),
+      buildMcpEntry: (serverUrl, authToken) => ({
+        url: serverUrl,
+        ...(authToken ? { headers: { Authorization: `Bearer ${authToken}` } } : {}),
+      }),
     },
     {
       id: 'hermes',
@@ -119,7 +129,10 @@ function buildAgentSpecs() {
         : ['/usr/local/bin/cursor'],
       mcpConfigPath: path.join(home, '.cursor', 'mcp.json'),
       mcpFormat: 'json',
-      buildMcpEntry: (serverUrl) => ({ url: serverUrl }),
+      buildMcpEntry: (serverUrl, authToken) => ({
+        url: serverUrl,
+        ...(authToken ? { headers: { Authorization: `Bearer ${authToken}` } } : {}),
+      }),
     },
   ];
 }
@@ -392,8 +405,14 @@ function spawnAndCollectCliOutput({
   stdinPayload,
   outputMode,
   effectiveTimeout,
+  signal,
 }) {
   return new Promise((resolve) => {
+    if (signal?.aborted) {
+      resolve({ ok: false, aborted: true, error: '已取消执行' });
+      return;
+    }
+
     const child = spawn(invocation.command, invocation.args, {
       cwd,
       env,
@@ -404,6 +423,7 @@ function spawnAndCollectCliOutput({
 
     let settled = false;
     let timedOut = false;
+    let aborted = false;
     let stderr = '';
     let plainStdout = '';
     const claudeChunks = [];
@@ -414,12 +434,28 @@ function spawnAndCollectCliOutput({
     let agyPlainFallback = '';
     let protocolError = '';
 
+    const onAbort = () => {
+      if (settled) return;
+      aborted = true;
+      killProcessTree(child);
+      finish({
+        ok: false,
+        aborted: true,
+        error: `已按你的指令停止本机 ${agent.name} 执行。`,
+      });
+    };
+
     const finish = (outcome) => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
+      signal?.removeEventListener('abort', onAbort);
       resolve(outcome);
     };
+
+    if (signal) {
+      signal.addEventListener('abort', onAbort, { once: true });
+    }
 
     const timer = setTimeout(() => {
       timedOut = true;
@@ -689,9 +725,11 @@ export async function runLocalCliCoworkTurn({
   instructions = '',
   workspaceDir,
   mcpUrl = DEFAULT_MCP_URL,
+  authToken = '',
   readOnly = false,
   localImagePaths = [],
   timeoutMs = DEFAULT_TIMEOUT_MS,
+  signal,
 } = {}) {
   const startedAt = Date.now();
   let canonicalId = parseLocalCliAgentId(agentId);
@@ -751,6 +789,10 @@ export async function runLocalCliCoworkTurn({
     if (cleanMcpUrl) {
       env.AUTEUR_MCP_URL = cleanMcpUrl;
     }
+    if (authToken) {
+      env.OPENSTUDIO_AUTH_TOKEN = authToken;
+      env.AUTEUR_AUTH_TOKEN = authToken;
+    }
     env.AUTEUR_WORKSPACE_DIR = effectiveCwd;
 
     if (canonicalId === 'claude') {
@@ -767,6 +809,7 @@ export async function runLocalCliCoworkTurn({
                 auteur: {
                   type: 'http',
                   url: cleanMcpUrl,
+                  ...(authToken ? { headers: { Authorization: `Bearer ${authToken}` } } : {}),
                 },
               },
             },
@@ -797,6 +840,9 @@ export async function runLocalCliCoworkTurn({
         effectiveCwd,
         ...(readOnly ? ['-s', 'read-only', '-c', 'approval_policy="never"'] : ['--full-auto']),
         ...(cleanMcpUrl ? ['-c', `mcp_servers.auteur.url=${JSON.stringify(cleanMcpUrl)}`] : []),
+        ...(cleanMcpUrl && authToken
+          ? ['-c', `mcp_servers.auteur.http_headers.Authorization=${JSON.stringify(`Bearer ${authToken}`)}`]
+          : []),
         ...validImagePaths.flatMap((p) => ['--image', p]),
         '-',
       ];
@@ -834,7 +880,17 @@ export async function runLocalCliCoworkTurn({
       stdinPayload,
       outputMode,
       effectiveTimeout,
+      signal,
     });
+
+    if (execResult.aborted) {
+      return {
+        ok: false,
+        aborted: true,
+        error: execResult.error || `已停止本机 ${agent.name} 执行`,
+        latencyMs: Date.now() - startedAt,
+      };
+    }
 
     if (execResult.ok) {
       return {
@@ -923,7 +979,7 @@ function stripTomlAuteurMcpSection(tomlText) {
  */
 export function syncLocalAgentMcpConfig(
   agentId,
-  { action = 'connect', serverUrl = DEFAULT_MCP_URL } = {},
+  { action = 'connect', serverUrl = DEFAULT_MCP_URL, authToken = '' } = {},
 ) {
   const spec = resolveAnyAgentSpec(agentId);
   if (!spec || !spec.mcpConfigPath || !spec.mcpFormat) {
@@ -975,7 +1031,7 @@ export function syncLocalAgentMcpConfig(
         if (!data.mcpServers || typeof data.mcpServers !== 'object' || Array.isArray(data.mcpServers)) {
           data.mcpServers = {};
         }
-        data.mcpServers.auteur = spec.buildMcpEntry(serverUrl);
+        data.mcpServers.auteur = spec.buildMcpEntry(serverUrl, authToken);
       } else if (data.mcpServers && typeof data.mcpServers === 'object') {
         delete data.mcpServers.auteur;
       }
@@ -986,7 +1042,10 @@ export function syncLocalAgentMcpConfig(
       const cleaned = stripTomlAuteurMcpSection(existing);
       let nextContent = cleaned;
       if (shouldConnect) {
-        const block = `[mcp_servers.auteur]\nurl = ${JSON.stringify(String(serverUrl || DEFAULT_MCP_URL))}`;
+        const authLine = authToken
+          ? `\nhttp_headers = { Authorization = ${JSON.stringify(`Bearer ${authToken}`)} }`
+          : '';
+        const block = `[mcp_servers.auteur]\nurl = ${JSON.stringify(String(serverUrl || DEFAULT_MCP_URL))}${authLine}`;
         nextContent = cleaned ? `${cleaned}\n\n${block}\n` : `${block}\n`;
       } else {
         nextContent = cleaned ? `${cleaned}\n` : '';

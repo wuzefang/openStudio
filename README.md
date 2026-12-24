@@ -15,9 +15,9 @@ OpenStudio 是一个 **本地优先、Human + Agent 同权** 的开源桌面级 
 
 | 平台 | 安装包 | 说明 |
 | :--- | :--- | :--- |
-| **macOS (Apple Silicon M1–M4)** | `OpenStudio-*-macos-arm64.dmg` | 内置 Node 22 运行时，拖入「应用程序」双击即用 |
-| **macOS (Intel)** | `OpenStudio-*-macos-x64.dmg` | 适配 Intel Mac（macOS 13+），内置 Node 22 运行时 |
-| **Windows (64-bit)** | `OpenStudio_*_x64-setup.exe` / `.msi` | Tauri v2 桌面安装包，内置 Node 22 与 DPAPI 密钥保险箱 |
+| **macOS (Apple Silicon 全系)** | `OpenStudio-*-macos-arm64.dmg` | 原生 `arm64` 支持 M1–M6 及后续全系 M 芯片（含 macOS 27），内置 Node 24 LTS 运行时，拖入「应用程序」双击即用 |
+| **macOS (Intel)** | `OpenStudio-*-macos-x64.dmg` | 适配 Intel 芯片 Mac，内置 Node 24 LTS 运行时 |
+| **Windows (64-bit)** | `OpenStudio_*_x64-setup.exe` / `.msi` | Tauri v2 桌面安装包，内置 Node 24 LTS 与 DPAPI 密钥保险箱 |
 
 > **macOS 首次启动提示**：开源社区版未附带付费 Apple 公证签名。若系统拦截，右键 `OpenStudio.app` 选择「打开」，或在终端运行一次 `xattr -cr /Applications/OpenStudio.app`。
 

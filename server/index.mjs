@@ -72,6 +72,7 @@ import {
   validateAndNormalizeSkillPack,
   mergeSkillsIntoList,
 } from './skillPackService.mjs';
+import { checkAppUpdate } from './appUpdater.mjs';
 import { parseLocalDocumentFile } from './docParser.mjs';
 import {
   extractIndustrialBreakdown,
@@ -5451,6 +5452,14 @@ const server = http.createServer(async (req, res) => {
         comfyuiUrl: mediaCfg?.comfyui?.baseUrl || 'http://127.0.0.1:8188',
       });
       sendJson(res, 200, { ok: true, probe });
+      return;
+    }
+
+    // Cross-Platform In-App Update Check (GitHub Releases)
+    if (req.method === 'GET' && pathname === '/api/app/update-check') {
+      const force = urlObj.searchParams.get('force') === '1';
+      const result = await checkAppUpdate({ force });
+      sendJson(res, 200, result);
       return;
     }
 

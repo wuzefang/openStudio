@@ -42,6 +42,7 @@ import {
   TheatreModal,
   type PaletteCommand,
 } from './components/TheatreAndPalette';
+import { UpdateBanner } from './components/UpdateBanner';
 import type {
   AgentConnector,
   AssetCard,
@@ -2786,6 +2787,7 @@ export default function App() {
       />
 
       {toast && <div className="toast">{toast}</div>}
+      <UpdateBanner />
     </div>
   );
 }

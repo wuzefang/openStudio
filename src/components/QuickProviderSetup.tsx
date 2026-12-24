@@ -40,10 +40,10 @@ interface QuickVendorSpec {
 const QUICK_VENDORS: QuickVendorSpec[] = [
   {
     id: 'volc_ark',
-    name: '火山方舟 · Seedream 4 / Seedance 2.6',
+    name: '火山方舟 · Seedream 5 / Seedance 2.6',
     badge: '短剧主力',
-    tagline: 'Seedream 4.0 生图 + Seedance 2.6/2.0 原生音画与最高 12 路参考锁脸',
-    capabilities: ['生图', '视频', '12路参考', '原生音画'],
+    tagline: 'Seedream 5.0/4.5 生图 + Seedance 2.6（4K/30s/多模态参考/原生音画）',
+    capabilities: ['生图', '视频', '多模态参考', '原生音画'],
     needsKey: true,
     defaultBaseUrl: 'https://ark.cn-beijing.volces.com/api/v3',
     channelProtocol: 'openai_compat',
@@ -52,7 +52,7 @@ const QUICK_VENDORS: QuickVendorSpec[] = [
         provider: 'openai_compat',
         baseUrl,
         apiKey,
-        model: tier === 'draft' ? 'doubao-seedream-3-0-t2i-250415' : 'doubao-seedream-4-0',
+        model: tier === 'draft' ? 'doubao-seedream-4-5' : 'doubao-seedream-5-0',
       },
       video: {
         provider: 'openai_compat',
@@ -64,8 +64,8 @@ const QUICK_VENDORS: QuickVendorSpec[] = [
     defaultModels: (tier) => [
       {
         id: 'quick_seedream',
-        name: tier === 'draft' ? 'Seedream 3.0 (草稿档)' : 'Seedream 4.0 (方舟旗舰)',
-        modelId: tier === 'draft' ? 'doubao-seedream-3-0-t2i-250415' : 'doubao-seedream-4-0',
+        name: tier === 'draft' ? 'Seedream 4.5 (草稿档)' : 'Seedream 5.0 (方舟旗舰)',
+        modelId: tier === 'draft' ? 'doubao-seedream-4-5' : 'doubao-seedream-5-0',
         category: 'image',
         protocol: 'openai_compat',
         submitPath: '/images/generations',
@@ -82,25 +82,30 @@ const QUICK_VENDORS: QuickVendorSpec[] = [
   },
   {
     id: 'google_gemini',
-    name: 'Google · Nano Banana + Veo 3.1',
+    name: 'Google · Nano Banana 3 + Veo 3.1',
     badge: '写实对白',
-    tagline: 'Nano Banana 多图锁脸生图 + Veo 3.1 原生音画口型对白视频',
-    capabilities: ['生图', 'Veo 3.1', '原生对白'],
+    tagline: 'Nano Banana 3 原生多图锁脸 + Veo 3.1 4K 原生音画口型对白视频',
+    capabilities: ['Nano Banana 3', 'Veo 3.1', '原生对白'],
     needsKey: true,
     defaultBaseUrl: 'https://generativelanguage.googleapis.com/v1beta',
     channelProtocol: 'generic_rest',
-    mediaChannelPatch: (apiKey, baseUrl) => ({
-      image: { provider: 'gemini', baseUrl, apiKey, model: 'gemini-2.5-flash-image' },
+    mediaChannelPatch: (apiKey, baseUrl, tier) => ({
+      image: {
+        provider: 'gemini',
+        baseUrl,
+        apiKey,
+        model: tier === 'draft' ? 'nano-banana-2.1' : 'nano-banana-3',
+      },
       video: { provider: 'veo', baseUrl, apiKey, model: 'veo-3.1-generate-preview' },
     }),
     defaultModels: () => [],
   },
   {
     id: 'kling_ai',
-    name: '可灵 Kling 3.0 · 运镜 + 对口型',
-    badge: '4K / 6连镜',
-    tagline: 'Kling 3.0 Pro/Turbo（48fps、首尾帧、6连镜）并同步打通 Kling Lipsync v2',
-    capabilities: ['视频', '首尾帧', '对口型'],
+    name: '可灵 Kling 4.0 · 30s 运镜 + 对口型',
+    badge: '4K / 30s',
+    tagline: 'Kling 4.0 Pro（30s/4K/10参考图/原生立体声）或 3.0 Turbo，并打通 Kling Lipsync v2',
+    capabilities: ['Kling 4.0', '首尾帧', '对口型'],
     needsKey: true,
     defaultBaseUrl: 'https://api.klingai.com/v1',
     channelProtocol: 'async_poll',
@@ -109,7 +114,7 @@ const QUICK_VENDORS: QuickVendorSpec[] = [
         provider: 'kling_compat',
         baseUrl,
         apiKey,
-        model: tier === 'draft' ? 'kling-v3-turbo' : 'kling-v3-pro',
+        model: tier === 'draft' ? 'kling-v3-turbo' : 'kling-v4-pro',
       },
       lipsync: {
         provider: 'kling_lipsync',
@@ -120,9 +125,9 @@ const QUICK_VENDORS: QuickVendorSpec[] = [
     }),
     defaultModels: (tier) => [
       {
-        id: 'quick_kling_v3',
-        name: tier === 'draft' ? 'Kling 3.0 Turbo (快速档)' : 'Kling 3.0 Pro (4K/48fps)',
-        modelId: tier === 'draft' ? 'kling-v3-turbo' : 'kling-v3-pro',
+        id: 'quick_kling_v4',
+        name: tier === 'draft' ? 'Kling 3.0 Turbo (快速档)' : 'Kling 4.0 Pro (4K/30s)',
+        modelId: tier === 'draft' ? 'kling-v3-turbo' : 'kling-v4-pro',
         category: 'video',
         protocol: 'async_poll',
         submitPath: '/videos/image2video',
@@ -153,26 +158,26 @@ const QUICK_VENDORS: QuickVendorSpec[] = [
     id: 'fal_ai',
     name: 'Fal.ai · 聚合通道 + Sync Lipsync 3',
     badge: '全能聚合',
-    tagline: '单 Key 聚合 Flux Pro、Kling 3 / Wan 2.5 与 4K 任意语种 Sync Lipsync 3',
-    capabilities: ['生图', '视频', '4K对口型'],
+    tagline: '单 Key 聚合 FLUX 3、Kling 4.0 / Wan 3.0 与 4K 任意语种 Sync Lipsync 3',
+    capabilities: ['FLUX 3', 'Kling 4 / Wan 3', '4K对口型'],
     needsKey: true,
     defaultBaseUrl: 'https://queue.fal.run',
     channelProtocol: 'async_poll',
     mediaChannelPatch: (apiKey, baseUrl, tier) => ({
       image: {
         provider: 'fal_ai',
-        baseUrl: `${baseUrl.replace(/\/+$/, '')}/fal-ai/flux-pro/v1.1`,
+        baseUrl: `${baseUrl.replace(/\/+$/, '')}/fal-ai/flux-3/pro`,
         apiKey,
-        model: 'fal-ai/flux-pro/v1.1',
+        model: 'fal-ai/flux-3/pro',
       },
       video: {
         provider: 'fal_ai',
         baseUrl:
           tier === 'draft'
-            ? `${baseUrl.replace(/\/+$/, '')}/fal-ai/wan-2.5/image-to-video`
-            : `${baseUrl.replace(/\/+$/, '')}/fal-ai/kling-video/v3/pro/image-to-video`,
+            ? `${baseUrl.replace(/\/+$/, '')}/fal-ai/wan-3.0/image-to-video`
+            : `${baseUrl.replace(/\/+$/, '')}/fal-ai/kling-video/v4/pro/image-to-video`,
         apiKey,
-        model: tier === 'draft' ? 'fal-ai/wan-2.5/image-to-video' : 'fal-ai/kling-video/v3/pro/image-to-video',
+        model: tier === 'draft' ? 'fal-ai/wan-3.0/image-to-video' : 'fal-ai/kling-video/v4/pro/image-to-video',
       },
       lipsync: {
         provider: 'fal_sync_lipsync',
@@ -185,23 +190,27 @@ const QUICK_VENDORS: QuickVendorSpec[] = [
   },
   {
     id: 'openai_relay',
-    name: 'OpenAI / OneAPI 中转站',
-    badge: '全栈兼容',
-    tagline: '填任意兼容中转站地址 + 1 个 API Key，同步打通 GPT Image、Sora 2 与 TTS 配音',
-    capabilities: ['生图', '视频', '配音'],
+    name: 'OpenAI / OneAPI · GPT Image 2.5',
+    badge: '生图 + 配音',
+    tagline: '接入 GPT Image 2.5 Flare/Sunburst 与 TTS（OpenAI 原生视频 API 已于 2026.09 下线，视频请配可灵/方舟/Veo）',
+    capabilities: ['GPT Image 2.5', '配音'],
     needsKey: true,
     defaultBaseUrl: 'https://api.openai.com/v1',
     channelProtocol: 'openai_compat',
     mediaChannelPatch: (apiKey, baseUrl, tier) => ({
-      image: { provider: 'openai_compat', baseUrl, apiKey, model: 'gpt-image-1' },
-      video: { provider: 'openai_compat', baseUrl, apiKey, model: 'sora-2' },
+      image: {
+        provider: 'openai_compat',
+        baseUrl,
+        apiKey,
+        model: tier === 'draft' ? 'gpt-image-2.5-flare' : 'gpt-image-2.5-sunburst',
+      },
       audio: { provider: 'openai_compat', baseUrl, apiKey, model: tier === 'draft' ? 'tts-1' : 'tts-1-hd', voice: 'alloy' },
     }),
-    defaultModels: () => [
+    defaultModels: (tier) => [
       {
         id: 'quick_openai_img',
-        name: 'GPT Image (中转)',
-        modelId: 'gpt-image-1',
+        name: tier === 'draft' ? 'GPT Image 2.5 Flare' : 'GPT Image 2.5 Sunburst',
+        modelId: tier === 'draft' ? 'gpt-image-2.5-flare' : 'gpt-image-2.5-sunburst',
         category: 'image',
         protocol: 'openai_compat',
         submitPath: '/images/generations',
@@ -212,15 +221,15 @@ const QUICK_VENDORS: QuickVendorSpec[] = [
     id: 'local_comfyui',
     name: '本机 ComfyUI（$0 免费算力）',
     badge: '$0 本地音画',
-    tagline: '免 API Key 直连本机 GPU 跑 Flux + LTX-2.3 原生音画 / Wan 2.5 首尾帧',
-    capabilities: ['生图', 'LTX-2.3', '$0 本地'],
+    tagline: '免 API Key 直连本机 GPU 跑 FLUX 2 / LTX-2.5 原生音画 / Wan 3.0 首尾帧',
+    capabilities: ['FLUX 2', 'LTX-2.5', '$0 本地'],
     needsKey: false,
     defaultBaseUrl: 'http://127.0.0.1:8188',
     channelProtocol: 'comfyui',
     mediaChannelPatch: (_apiKey, baseUrl, tier) => ({
       comfyui: { baseUrl },
-      image: { provider: 'comfyui', baseUrl, model: 'comfyui-flux' },
-      video: { provider: 'comfyui', baseUrl, model: tier === 'draft' ? 'comfyui-wan-2.5' : 'comfyui-ltx-2.3' },
+      image: { provider: 'comfyui', baseUrl, model: 'comfyui-flux-2' },
+      video: { provider: 'comfyui', baseUrl, model: tier === 'draft' ? 'comfyui-wan-3.0' : 'comfyui-ltx-2.5' },
     }),
     defaultModels: () => [],
   },

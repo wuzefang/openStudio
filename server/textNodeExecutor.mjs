@@ -528,7 +528,7 @@ function buildGeminiGenerateUrl(baseUrl, model, apiKey) {
     if (!keyParam || /[?&]key=/i.test(clean)) return clean;
     return `${clean}${clean.includes('?') ? '&' : '?'}${keyParam}`;
   }
-  const safeModel = encodeURIComponent(String(model || 'gemini-2.5-pro').trim());
+  const safeModel = encodeURIComponent(String(model || 'gemini-3.8-flash').trim());
   const endpoint = `${clean}/models/${safeModel}:generateContent`;
   if (!keyParam) return endpoint;
   return `${endpoint}${endpoint.includes('?') ? '&' : '?'}${keyParam}`;

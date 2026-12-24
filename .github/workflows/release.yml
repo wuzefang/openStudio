@@ -15,7 +15,7 @@ permissions:
   contents: write
 
 env:
-  NODE_BUNDLE_VERSION: '22.14.0'
+  NODE_BUNDLE_VERSION: '24.24.0'
 
 jobs:
   build-macos:
@@ -164,19 +164,19 @@ jobs:
           body: |
             ## OpenStudio ${{ steps.meta.outputs.tag }} 桌面版发布
 
-            **开箱即用的本地优先 AI 影视 / 短剧 / 无限画布创作工作室**（内置 Node 22 运行时，无需安装任何命令行环境）。
+            **开箱即用的本地优先 AI 影视 / 短剧 / 无限画布创作工作室**（内置 Node 24 LTS 运行时，无需安装任何命令行环境）。
 
             ### 安装包下载
-            - **macOS (Apple Silicon M1/M2/M3/M4)**：`OpenStudio-*-macos-arm64.dmg`
+            - **macOS (Apple Silicon 全系 M1–M6+)**：`OpenStudio-*-macos-arm64.dmg`
             - **macOS (Intel)**：`OpenStudio-*-macos-x64.dmg`
             - **Windows (64-bit)**：`OpenStudio_*_x64-setup.exe` 或 `.msi`
 
             > **macOS 首次打开提示**：开源免费版暂未附带 Apple Developer 付费公证签名。如果双击提示“无法验证开发者”，右键应用选择「打开」或在终端执行 `xattr -cr /Applications/OpenStudio.app` 即可正常启动。
 
             ### 核心特性
-            - **Cinema Studio 导演光学栈 + 12 张 DoP 视觉运镜卡**：机身/胶片、焦段、光圈、布光与模型方言自动编译
-            - **Popcorn 两阶段并发出片**：批量出关键帧（自动注入 `@资产` 多图参考）→ 锁定定稿 → 批量转视频
-            - **通用 Agent 控制面（51 个 MCP 工具）**：支持 Claude Code / Codex / Antigravity (AGY) / Cursor 零摩擦协同，严格守护 `locked` 定稿红线
-            - **1 分钟快速接入 6 大模型厂商**：火山方舟 / Gemini / 可灵 / OpenAI 中转 / Fal.ai / 本机 ComfyUI
+            - **2026 旗舰模型栈 + 智能路由**：支持 Seedance 2.6（原生 4K/音画）、Kling 4.0、Veo 3.1、Seedream 5.0、GPT Image 2.5、Nano Banana 3、MiniMax 配音与 Sync Lipsync 3 / Kling Lipsync
+            - **Cinema Studio 导演光学栈 + 12 张 DoP 视觉运镜卡**：机身/胶片、焦段、光圈、布光与显式首尾帧、原生音画开关
+            - **镜头级成本预算看板 + 跨集资产变更标脏**：实时追踪已花/返工费用与预算红线，资产定妆更新自动标脏下游分镜
+            - **通用 Agent 控制面（51 个 MCP 工具）+ Skill 包导入导出**：支持 Claude Code / Codex / Antigravity (AGY) / Cursor 协同，严格守护 `locked` 定稿红线
             - **自包含剪映专业版草稿导出**：输出 `draft_content.json` + `draft_meta_info.json` + `Resources/`（含 PNG 占位卡）
           files: dist-release/*

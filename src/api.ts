@@ -1173,6 +1173,23 @@ export const api = {
         zeroCostReady: boolean;
       };
     }>('/api/onboarding/probe'),
+  checkAppUpdate: (force = false) =>
+    request<{
+      ok: boolean;
+      currentVersion: string;
+      latestVersion: string;
+      latestTag?: string;
+      hasUpdate: boolean;
+      releaseName?: string;
+      releaseUrl: string;
+      releaseNotes?: string;
+      publishedAt?: string;
+      platform: string;
+      arch: string;
+      recommendedAsset?: { name: string; downloadUrl: string; sizeBytes: number } | null;
+      cached?: boolean;
+      error?: string;
+    }>(`/api/app/update-check${force ? '?force=1' : ''}`),
 
   abortAgentChat: () =>
     authFetch('/api/agent/chat/abort', {

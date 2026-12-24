@@ -258,7 +258,7 @@ export const ProductionIntelligenceBar: React.FC<ProductionIntelligenceBarProps>
                 className={`btn btn-sm ${preferLocal ? 'btn-primary' : 'btn-ghost'}`}
                 onClick={() => setPreferLocal((v) => !v)}
               >
-                $0 本机 LTX-2.3
+                $0 本机 LTX-2.5
               </button>
             </div>
 
@@ -342,7 +342,7 @@ export const ProductionIntelligenceBar: React.FC<ProductionIntelligenceBarProps>
                     onChange={(e) => void onPatchShot(selectedShot.id, { generateAudio: e.target.checked })}
                   />
                   <Volume2 size={12} />
-                  原生音画同出 (Seedance 2 / Kling 3 / Veo 3.1)
+                  原生音画同出 (Seedance 2.6 / Kling 4 / Veo 3.1)
                 </label>
 
                 {/* Explicit End-Frame URL */}

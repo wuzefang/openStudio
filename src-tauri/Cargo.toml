@@ -1,6 +1,6 @@
 [package]
 name = "openstudio"
-version = "0.1.1"
+version = "0.1.2"
 description = "OpenStudio — Local-first AI-Native Desktop Creative Workstation"
 authors = ["OpenStudio"]
 edition = "2021"

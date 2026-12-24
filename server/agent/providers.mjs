@@ -63,7 +63,7 @@ export function buildAnthropicUrl(baseUrl) {
 
 export function buildGeminiUrl(baseUrl, model, apiKey, stream = false) {
   const clean = String(baseUrl || 'https://generativelanguage.googleapis.com/v1beta').trim().replace(/\/+$/, '');
-  const safeModel = encodeURIComponent(String(model || 'gemini-2.5-pro').trim());
+  const safeModel = encodeURIComponent(String(model || 'gemini-3.8-flash').trim());
   const action = stream ? 'streamGenerateContent' : 'generateContent';
   const sep = clean.includes('?') ? '&' : '?';
   const prefix = stream ? 'alt=sse&' : '';

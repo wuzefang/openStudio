@@ -52,7 +52,7 @@ const PROVIDER_PRESETS: ProviderPreset[] = [
     presetName: 'OpenAI / Codex',
     provider: 'openai_compat',
     baseUrl: 'https://api.openai.com/v1',
-    model: 'gpt-4o',
+    model: 'gpt-6.2-sol',
   },
   {
     id: 'anthropic',
@@ -60,7 +60,7 @@ const PROVIDER_PRESETS: ProviderPreset[] = [
     presetName: 'Claude (Anthropic)',
     provider: 'anthropic',
     baseUrl: 'https://api.anthropic.com/v1',
-    model: 'claude-sonnet-4-20250514',
+    model: 'claude-sonnet-5-6',
   },
   {
     id: 'gemini',
@@ -68,7 +68,7 @@ const PROVIDER_PRESETS: ProviderPreset[] = [
     presetName: 'Google Gemini',
     provider: 'gemini',
     baseUrl: 'https://generativelanguage.googleapis.com/v1beta',
-    model: 'gemini-2.5-pro',
+    model: 'gemini-3.8-flash',
   },
   {
     id: 'grok',
@@ -669,7 +669,7 @@ export const DirectorAgentPanel: React.FC<Props> = ({
                   type="text"
                   className="apple-input mono"
                   style={{ padding: '6px 9px', fontSize: 11.5 }}
-                  placeholder="gpt-4o / claude-sonnet-4-20250514 / gemini-2.5-pro"
+                  placeholder="gpt-6.2-sol / claude-sonnet-5-6 / gemini-3.8-flash"
                   value={model}
                   onChange={(e) => setModel(e.target.value)}
                 />

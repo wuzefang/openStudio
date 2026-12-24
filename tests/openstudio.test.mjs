@@ -23,10 +23,11 @@ import {
 } from '../server/skillPackService.mjs';
 
 describe('2026 Smart Shot Router (server/smartRouter.mjs)', () => {
-  it('returns model-aware reference limits up to 12 for Seedance 2.x', () => {
+  it('returns model-aware reference limits up to 12 for Seedance 2.x and 10 for Kling 4.0', () => {
     assert.equal(getMaxReferenceImagesForModel('doubao-seedance-2-6-pro'), 12);
     assert.equal(getMaxReferenceImagesForModel('doubao-seedance-2-0-pro'), 12);
-    assert.equal(getMaxReferenceImagesForModel('doubao-seedream-4-0'), 8);
+    assert.equal(getMaxReferenceImagesForModel('doubao-seedream-5-0'), 10);
+    assert.equal(getMaxReferenceImagesForModel('kling-v4-pro'), 10);
     assert.equal(getMaxReferenceImagesForModel('kling-v3-pro'), 6);
     assert.equal(getMaxReferenceImagesForModel('unknown-legacy-model'), 4);
   });
@@ -43,14 +44,14 @@ describe('2026 Smart Shot Router (server/smartRouter.mjs)', () => {
     assert.equal(route.needsLipSync, true);
   });
 
-  it('routes high-action shots to Kling 3.0 Pro', () => {
+  it('routes high-action shots to Kling 4.0 Pro', () => {
     const route = resolveSmartModelRoute({
       framing: '全景',
       cameraMove: 'FPV 高速穿越跟拍',
       visualPrompt: '雨夜屋顶追逐打斗',
       durationSec: 6,
     });
-    assert.equal(route.recommendedModel, 'kling-v3-pro');
+    assert.equal(route.recommendedModel, 'kling-v4-pro');
   });
 
   it('routes draft budget mode to low-cost Flash / Turbo tiers', () => {
@@ -63,9 +64,9 @@ describe('2026 Smart Shot Router (server/smartRouter.mjs)', () => {
     assert.ok(route.estimatedCostUsd <= 0.5);
   });
 
-  it('routes local zero-cost mode to ComfyUI LTX-2.3 with $0 cost', () => {
+  it('routes local zero-cost mode to ComfyUI LTX-2.5 with $0 cost', () => {
     const route = resolveSmartModelRoute({ durationSec: 5 }, { preferLocal: true });
-    assert.equal(route.recommendedModel, 'comfyui-ltx-2.3');
+    assert.equal(route.recommendedModel, 'comfyui-ltx-2.5');
     assert.equal(route.estimatedCostUsd, 0);
   });
 });
@@ -201,5 +202,29 @@ describe('Voice Binding, Skill Packs & Local Probe', () => {
     assert.equal(typeof probe.ffmpeg.available, 'boolean');
     assert.equal(typeof probe.comfyui.available, 'boolean');
     assert.equal(typeof probe.ollama.available, 'boolean');
+  });
+});
+
+describe('In-App Update Checker (server/appUpdater.mjs)', async () => {
+  const { compareSemver, pickReleaseAssetForPlatform } = await import('../server/appUpdater.mjs');
+
+  it('compares semantic versions accurately', () => {
+    assert.equal(compareSemver('0.1.2', '0.1.1'), 1);
+    assert.equal(compareSemver('v0.2.0', '0.1.9'), 1);
+    assert.equal(compareSemver('0.1.2', 'v0.1.2'), 0);
+    assert.equal(compareSemver('0.1.1', '0.1.2'), -1);
+    assert.equal(compareSemver('0.2.0-beta.1', '0.2.0'), -1);
+  });
+
+  it('picks the exact installer asset for macOS arm64, macOS x64, and Windows x64', () => {
+    const assets = [
+      { name: 'OpenStudio-0.1.2-macos-arm64.dmg', browser_download_url: 'https://example.com/arm64.dmg', size: 100 },
+      { name: 'OpenStudio-0.1.2-macos-x64.dmg', browser_download_url: 'https://example.com/x64.dmg', size: 100 },
+      { name: 'OpenStudio_0.1.2_x64-setup.exe', browser_download_url: 'https://example.com/win.exe', size: 100 },
+      { name: 'OpenStudio_0.1.2_x64_en-US.msi', browser_download_url: 'https://example.com/win.msi', size: 100 },
+    ];
+    assert.equal(pickReleaseAssetForPlatform(assets, 'darwin', 'arm64')?.name, 'OpenStudio-0.1.2-macos-arm64.dmg');
+    assert.equal(pickReleaseAssetForPlatform(assets, 'darwin', 'x64')?.name, 'OpenStudio-0.1.2-macos-x64.dmg');
+    assert.equal(pickReleaseAssetForPlatform(assets, 'win32', 'x64')?.name, 'OpenStudio_0.1.2_x64-setup.exe');
   });
 });

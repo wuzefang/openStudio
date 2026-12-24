@@ -10,7 +10,7 @@ interface SkillPackPanelProps {
 
 export const SkillPackPanel: React.FC<SkillPackPanelProps> = ({ onWorkspaceUpdated, onToast }) => {
   const [packs, setPacks] = useState<
-    Array<{ id: string; name: string; category: string; description: string; skills: Array<{ id: string; name: string }> }>
+    Array<{ id: string; name: string; category: string; description: string }>
   >([]);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [exporting, setExporting] = useState(false);
@@ -32,7 +32,7 @@ export const SkillPackPanel: React.FC<SkillPackPanelProps> = ({ onWorkspaceUpdat
     try {
       const res = await api.importSkillPack({ packId });
       if (res.state) onWorkspaceUpdated?.(res.state);
-      const msg = `已安装 Skill 包「${packName}」（新增 ${res.added} / 更新 ${res.updated}）`;
+      const msg = `已安装「${packName}」`;
       setFeedback(msg);
       onToast?.(msg);
     } catch (err) {
@@ -53,9 +53,7 @@ export const SkillPackPanel: React.FC<SkillPackPanelProps> = ({ onWorkspaceUpdat
       a.download = `${(pack.sourceProject || 'openstudio').replace(/[^a-zA-Z0-9\u4e00-\u9fa5_-]+/g, '_')}.openstudio-skill.json`;
       a.click();
       URL.revokeObjectURL(url);
-      const msg = `已导出 ${pack.skills.length} 条导演 Skill 为 .openstudio-skill.json`;
-      setFeedback(msg);
-      onToast?.(msg);
+      setFeedback(`已导出 ${pack.skills.length} 条技能`);
     } catch (err) {
       setFeedback(`导出失败：${(err as Error).message}`);
     } finally {
@@ -73,9 +71,7 @@ export const SkillPackPanel: React.FC<SkillPackPanelProps> = ({ onWorkspaceUpdat
       const parsed = JSON.parse(raw);
       const res = await api.importSkillPack(parsed);
       if (res.state) onWorkspaceUpdated?.(res.state);
-      const msg = `已导入外部 Skill 包（新增 ${res.added} / 更新 ${res.updated}）`;
-      setFeedback(msg);
-      onToast?.(msg);
+      setFeedback(`已导入 ${res.added + res.updated} 条技能`);
     } catch (err) {
       setFeedback(`导入失败：${(err as Error).message}`);
     } finally {
@@ -84,18 +80,13 @@ export const SkillPackPanel: React.FC<SkillPackPanelProps> = ({ onWorkspaceUpdat
   };
 
   return (
-    <div className="surface-card" style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+    <div className="surface-card" style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10, flexWrap: 'wrap' }}>
-        <div>
-          <div style={{ fontWeight: 700, fontSize: 14.5, display: 'flex', alignItems: 'center', gap: 6 }}>
-            <PackagePlus size={15} color="var(--accent)" />
-            导演工作流 Skill 包 · 一键分享与复用
-          </div>
-          <div style={{ fontSize: 12, color: 'var(--ink-secondary)', marginTop: 2 }}>
-            将团队验证过的拆镜规则、轴线铁律与控本路由策略打包为 <code>.openstudio-skill.json</code> 跨项目复用。
-          </div>
+        <div style={{ fontWeight: 700, fontSize: 14.5, display: 'flex', alignItems: 'center', gap: 6 }}>
+          <PackagePlus size={15} color="var(--accent)" />
+          导演 Skill 包
         </div>
-        <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
           <input
             ref={fileRef}
             type="file"
@@ -110,7 +101,7 @@ export const SkillPackPanel: React.FC<SkillPackPanelProps> = ({ onWorkspaceUpdat
             onClick={() => fileRef.current?.click()}
           >
             {busyId === 'file' ? <Loader2 size={12} className="studio-spin" /> : <Upload size={12} />}
-            导入 Skill 包
+            导入
           </button>
           <button
             type="button"
@@ -119,39 +110,37 @@ export const SkillPackPanel: React.FC<SkillPackPanelProps> = ({ onWorkspaceUpdat
             onClick={() => void handleExport()}
           >
             {exporting ? <Loader2 size={12} className="studio-spin" /> : <Download size={12} />}
-            导出当前 Skills
+            导出
           </button>
         </div>
       </div>
 
       {packs.length > 0 && (
-        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(230px, 1fr))', gap: 10 }}>
+        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(210px, 1fr))', gap: 8 }}>
           {packs.map((p) => (
             <div
               key={p.id}
               style={{
-                padding: '10px 12px',
+                padding: '9px 11px',
                 borderRadius: 10,
                 background: 'var(--bg-canvas)',
                 border: '1px solid var(--border-hairline)',
                 display: 'flex',
-                flexDirection: 'column',
-                gap: 6,
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                gap: 8,
               }}
+              title={p.description}
             >
-              <div style={{ fontWeight: 700, fontSize: 12.5 }}>{p.name}</div>
-              <div style={{ fontSize: 11.5, color: 'var(--ink-secondary)', lineHeight: 1.45, flex: 1 }}>
-                {p.description}
-              </div>
+              <span style={{ fontWeight: 600, fontSize: 12.5 }}>{p.name}</span>
               <button
                 type="button"
                 className="btn btn-secondary btn-sm"
-                style={{ alignSelf: 'flex-start' }}
+                style={{ flexShrink: 0 }}
                 disabled={busyId === p.id}
                 onClick={() => void handleInstallPack(p.id, p.name)}
               >
-                {busyId === p.id ? <Loader2 size={12} className="studio-spin" /> : <PackagePlus size={12} />}
-                一键装入工程
+                {busyId === p.id ? <Loader2 size={12} className="studio-spin" /> : '安装'}
               </button>
             </div>
           ))}

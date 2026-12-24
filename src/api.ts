@@ -1190,6 +1190,28 @@ export const api = {
       cached?: boolean;
       error?: string;
     }>(`/api/app/update-check${force ? '?force=1' : ''}`),
+  runShotInpaintOrExtend: (payload: {
+    episodeId?: string;
+    shotId: string;
+    mode: 'reroll' | 'inpaint' | 'extend';
+    editPrompt?: string;
+    count?: number;
+  }) =>
+    request<{
+      ok: boolean;
+      mode: string;
+      takes: Array<{ id: string; label: string; previewUrl: string; model: string; costUsd: number; createdAt: string }>;
+      state?: WorkspaceState;
+      error?: string;
+    }>('/api/shots/inpaint-extend', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  selectShotTake: (payload: { episodeId?: string; shotId: string; takeIndex: number }) =>
+    request<{ ok: boolean; activeTakeIndex: number; state?: WorkspaceState }>('/api/shots/select-take', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
 
   abortAgentChat: () =>
     authFetch('/api/agent/chat/abort', {

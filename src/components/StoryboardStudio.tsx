@@ -2337,6 +2337,7 @@ export const StoryboardStudio: React.FC<Props> = ({
               <ProductionIntelligenceBar
                 episodeId={episode.id}
                 shots={episode.shots}
+                canvasNodes={episode.canvasNodes}
                 selectedShot={selectedShot}
                 onPatchShot={onUpdateShot}
               />

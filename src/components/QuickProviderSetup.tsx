@@ -21,7 +21,6 @@ interface QuickVendorSpec {
   id: string;
   name: string;
   badge: string;
-  tagline: string;
   capabilities: string[];
   needsKey: boolean;
   defaultBaseUrl: string;
@@ -40,10 +39,9 @@ interface QuickVendorSpec {
 const QUICK_VENDORS: QuickVendorSpec[] = [
   {
     id: 'volc_ark',
-    name: '火山方舟 · Seedream 5 / Seedance 2.6',
-    badge: '短剧主力',
-    tagline: 'Seedream 5.0/4.5 生图 + Seedance 2.6（4K/30s/多模态参考/原生音画）',
-    capabilities: ['生图', '视频', '多模态参考', '原生音画'],
+    name: '火山方舟',
+    badge: 'Seedream 5 · Seedance 2.6',
+    capabilities: ['生图', '视频', '原生音画'],
     needsKey: true,
     defaultBaseUrl: 'https://ark.cn-beijing.volces.com/api/v3',
     channelProtocol: 'openai_compat',
@@ -64,7 +62,7 @@ const QUICK_VENDORS: QuickVendorSpec[] = [
     defaultModels: (tier) => [
       {
         id: 'quick_seedream',
-        name: tier === 'draft' ? 'Seedream 4.5 (草稿档)' : 'Seedream 5.0 (方舟旗舰)',
+        name: tier === 'draft' ? 'Seedream 4.5' : 'Seedream 5.0',
         modelId: tier === 'draft' ? 'doubao-seedream-4-5' : 'doubao-seedream-5-0',
         category: 'image',
         protocol: 'openai_compat',
@@ -72,7 +70,7 @@ const QUICK_VENDORS: QuickVendorSpec[] = [
       },
       {
         id: 'quick_seedance',
-        name: tier === 'draft' ? 'Seedance 2.0 Flash (省钱档)' : 'Seedance 2.6 Pro (4K原生音画)',
+        name: tier === 'draft' ? 'Seedance 2.0 Flash' : 'Seedance 2.6 Pro',
         modelId: tier === 'draft' ? 'doubao-seedance-2-0-fast' : 'doubao-seedance-2-6-pro',
         category: 'video',
         protocol: 'openai_compat',
@@ -82,10 +80,9 @@ const QUICK_VENDORS: QuickVendorSpec[] = [
   },
   {
     id: 'google_gemini',
-    name: 'Google · Nano Banana 3 + Veo 3.1',
-    badge: '写实对白',
-    tagline: 'Nano Banana 3 原生多图锁脸 + Veo 3.1 4K 原生音画口型对白视频',
-    capabilities: ['Nano Banana 3', 'Veo 3.1', '原生对白'],
+    name: 'Google',
+    badge: 'Nano Banana 3 · Veo 3.1',
+    capabilities: ['生图', '视频', '原生对白'],
     needsKey: true,
     defaultBaseUrl: 'https://generativelanguage.googleapis.com/v1beta',
     channelProtocol: 'generic_rest',
@@ -102,10 +99,9 @@ const QUICK_VENDORS: QuickVendorSpec[] = [
   },
   {
     id: 'kling_ai',
-    name: '可灵 Kling 4.0 · 30s 运镜 + 对口型',
-    badge: '4K / 30s',
-    tagline: 'Kling 4.0 Pro（30s/4K/10参考图/原生立体声）或 3.0 Turbo，并打通 Kling Lipsync v2',
-    capabilities: ['Kling 4.0', '首尾帧', '对口型'],
+    name: '可灵 Kling',
+    badge: 'Kling 4.0 · Lipsync v2',
+    capabilities: ['视频', '首尾帧', '对口型'],
     needsKey: true,
     defaultBaseUrl: 'https://api.klingai.com/v1',
     channelProtocol: 'async_poll',
@@ -126,7 +122,7 @@ const QUICK_VENDORS: QuickVendorSpec[] = [
     defaultModels: (tier) => [
       {
         id: 'quick_kling_v4',
-        name: tier === 'draft' ? 'Kling 3.0 Turbo (快速档)' : 'Kling 4.0 Pro (4K/30s)',
+        name: tier === 'draft' ? 'Kling 3.0 Turbo' : 'Kling 4.0 Pro',
         modelId: tier === 'draft' ? 'kling-v3-turbo' : 'kling-v4-pro',
         category: 'video',
         protocol: 'async_poll',
@@ -136,10 +132,9 @@ const QUICK_VENDORS: QuickVendorSpec[] = [
   },
   {
     id: 'minimax_voice',
-    name: 'MiniMax 海螺 · 角色配音 TTS',
-    badge: '中文配音',
-    tagline: '支持多角色专属音色绑定（speech-02-hd），一键生成对白音轨并驱动对口型',
-    capabilities: ['配音 TTS', '角色音色'],
+    name: 'MiniMax 海螺',
+    badge: 'Speech 02 HD',
+    capabilities: ['配音 TTS', '多角色音色'],
     needsKey: true,
     defaultBaseUrl: 'https://api.minimax.chat/v1',
     channelProtocol: 'generic_rest',
@@ -156,10 +151,9 @@ const QUICK_VENDORS: QuickVendorSpec[] = [
   },
   {
     id: 'fal_ai',
-    name: 'Fal.ai · 聚合通道 + Sync Lipsync 3',
-    badge: '全能聚合',
-    tagline: '单 Key 聚合 FLUX 3、Kling 4.0 / Wan 3.0 与 4K 任意语种 Sync Lipsync 3',
-    capabilities: ['FLUX 3', 'Kling 4 / Wan 3', '4K对口型'],
+    name: 'Fal.ai',
+    badge: 'FLUX 3 · Kling 4 · Sync 3',
+    capabilities: ['生图', '视频', '对口型'],
     needsKey: true,
     defaultBaseUrl: 'https://queue.fal.run',
     channelProtocol: 'async_poll',
@@ -190,10 +184,9 @@ const QUICK_VENDORS: QuickVendorSpec[] = [
   },
   {
     id: 'openai_relay',
-    name: 'OpenAI / OneAPI · GPT Image 2.5',
-    badge: '生图 + 配音',
-    tagline: '接入 GPT Image 2.5 Flare/Sunburst 与 TTS（OpenAI 原生视频 API 已于 2026.09 下线，视频请配可灵/方舟/Veo）',
-    capabilities: ['GPT Image 2.5', '配音'],
+    name: 'OpenAI / 中转',
+    badge: 'GPT Image 2.5 · TTS',
+    capabilities: ['生图', '配音'],
     needsKey: true,
     defaultBaseUrl: 'https://api.openai.com/v1',
     channelProtocol: 'openai_compat',
@@ -219,10 +212,9 @@ const QUICK_VENDORS: QuickVendorSpec[] = [
   },
   {
     id: 'local_comfyui',
-    name: '本机 ComfyUI（$0 免费算力）',
-    badge: '$0 本地音画',
-    tagline: '免 API Key 直连本机 GPU 跑 FLUX 2 / LTX-2.5 原生音画 / Wan 3.0 首尾帧',
-    capabilities: ['FLUX 2', 'LTX-2.5', '$0 本地'],
+    name: '本机 ComfyUI',
+    badge: 'FLUX 2 · LTX-2.5',
+    capabilities: ['生图', '视频', '$0 本地'],
     needsKey: false,
     defaultBaseUrl: 'http://127.0.0.1:8188',
     channelProtocol: 'comfyui',
@@ -248,10 +240,9 @@ export const QuickProviderSetup: React.FC<QuickProviderSetupProps> = ({ mediaPro
   const [saving, setSaving] = useState(false);
   const [feedback, setFeedback] = useState<{ ok: boolean; text: string } | null>(null);
   const [probe, setProbe] = useState<{
-    ffmpeg: { available: boolean; detail: string };
-    comfyui: { available: boolean; detail: string };
-    ollama: { available: boolean; detail: string };
-    zeroCostReady: boolean;
+    ffmpeg: { available: boolean };
+    comfyui: { available: boolean };
+    ollama: { available: boolean };
   } | null>(null);
   const [probing, setProbing] = useState(false);
 
@@ -263,7 +254,7 @@ export const QuickProviderSetup: React.FC<QuickProviderSetupProps> = ({ mediaPro
       const res = await api.probeOnboardingEnv();
       if (res?.ok && res.probe) setProbe(res.probe);
     } catch {
-      // ignore probe failure
+      // silent
     } finally {
       setProbing(false);
     }
@@ -284,7 +275,7 @@ export const QuickProviderSetup: React.FC<QuickProviderSetupProps> = ({ mediaPro
     const cleanUrl = baseUrl.trim() || selected.defaultBaseUrl;
     const cleanKey = apiKey.trim();
     if (selected.needsKey && !cleanKey) {
-      setFeedback({ ok: false, text: `请先粘贴 ${selected.name} 的 API Key` });
+      setFeedback({ ok: false, text: `请输入 ${selected.name} API Key` });
       return;
     }
 
@@ -333,15 +324,9 @@ export const QuickProviderSetup: React.FC<QuickProviderSetupProps> = ({ mediaPro
 
       onSaved({ registry: latestRegistry, models: latestModels, mediaProviders: nextMedia });
       setApiKey('');
-      setFeedback({
-        ok: true,
-        text: `已一键接通「${selected.name}（${tier === 'draft' ? '草稿省钱档' : '成片精修档'}）」并设为默认通道（密钥已加密落盘）。`,
-      });
+      setFeedback({ ok: true, text: `已接入 ${selected.name}` });
     } catch (err) {
-      setFeedback({
-        ok: false,
-        text: `保存失败：${(err as Error).message}`,
-      });
+      setFeedback({ ok: false, text: (err as Error).message });
     } finally {
       setSaving(false);
     }
@@ -353,88 +338,81 @@ export const QuickProviderSetup: React.FC<QuickProviderSetupProps> = ({ mediaPro
   const lipReady = Boolean(mediaProviders?.lipsync?.provider && mediaProviders.lipsync.provider !== 'unconfigured');
 
   return (
-    <div className="surface-card" style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
-      <div style={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', gap: 10, flexWrap: 'wrap' }}>
-        <div>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 8, fontWeight: 700, fontSize: 15, color: 'var(--ink-primary)' }}>
-            <Zap size={16} color="var(--accent)" />
-            1 分钟快速接入 · 2026 主流模型 & 配音对口型一键打通
-          </div>
-          <div style={{ fontSize: 12.5, color: 'var(--ink-secondary)', marginTop: 3 }}>
-            支持 Seedance 2.6（12 路参考+原生音画）、Veo 3.1、Kling 3.0、MiniMax 配音、Sync Lipsync 3 与本机 ComfyUI LTX-2.3。
-          </div>
+    <div className="surface-card" style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10, flexWrap: 'wrap' }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 8, fontWeight: 700, fontSize: 15, color: 'var(--ink-primary)' }}>
+          <Zap size={16} color="var(--accent)" />
+          快速接入
         </div>
+
         <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
           <span className={`own-pill ${imgReady ? 'own-user_edited' : 'own-agent_draft'}`}>
             <ImageIcon size={10} />
-            生图：{imgReady ? mediaProviders?.image?.model || mediaProviders?.image?.provider : '待接入'}
+            {imgReady ? mediaProviders?.image?.model || '生图就绪' : '生图未配'}
           </span>
           <span className={`own-pill ${vidReady ? 'own-user_edited' : 'own-agent_draft'}`}>
             <Film size={10} />
-            视频：{vidReady ? mediaProviders?.video?.model || mediaProviders?.video?.provider : '待接入'}
+            {vidReady ? mediaProviders?.video?.model || '视频就绪' : '视频未配'}
           </span>
           <span className={`own-pill ${audReady ? 'own-user_edited' : 'own-agent_draft'}`}>
             <Mic size={10} />
-            配音：{audReady ? mediaProviders?.audio?.model || mediaProviders?.audio?.provider : '待接入'}
+            {audReady ? mediaProviders?.audio?.model || '配音就绪' : '配音未配'}
           </span>
           <span className={`own-pill ${lipReady ? 'own-user_edited' : 'own-agent_draft'}`}>
             <AudioLines size={10} />
-            对口型：{lipReady ? mediaProviders?.lipsync?.model || mediaProviders?.lipsync?.provider : '待接入'}
+            {lipReady ? mediaProviders?.lipsync?.model || '对口型就绪' : '对口型未配'}
           </span>
         </div>
       </div>
 
-      {/* Draft vs Pro Tier Switcher */}
-      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10, flexWrap: 'wrap' }}>
-        <div style={{ display: 'inline-flex', gap: 6, padding: 3, borderRadius: 10, background: 'var(--bg-canvas)', border: '1px solid var(--border-hairline)' }}>
+      {/* Tier Switcher + Local Env */}
+      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap' }}>
+        <div style={{ display: 'inline-flex', gap: 4, padding: 3, borderRadius: 10, background: 'var(--bg-canvas)', border: '1px solid var(--border-hairline)' }}>
           <button
             type="button"
             className={`btn btn-sm ${tier === 'pro' ? 'btn-primary' : 'btn-ghost'}`}
             onClick={() => setTier('pro')}
           >
-            成片精修档（Pro / 4K / 旗舰）
+            精修档
           </button>
           <button
             type="button"
             className={`btn btn-sm ${tier === 'draft' ? 'btn-primary' : 'btn-ghost'}`}
             onClick={() => setTier('draft')}
           >
-            草稿省钱档（Flash / Turbo）
+            草稿档
           </button>
         </div>
 
-        {/* Local Zero-Cost Environment Probe Strip */}
         <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap', fontSize: 11.5 }}>
-          <span style={{ color: 'var(--ink-tertiary)' }}>本机零成本环境：</span>
           <span className={`runtime-pill mono ${probe?.ffmpeg?.available ? 'is-ready' : ''}`}>
-            FFmpeg {probe?.ffmpeg?.available ? '✓' : '未装'}
+            FFmpeg {probe?.ffmpeg?.available ? '✓' : '×'}
           </span>
           <span className={`runtime-pill mono ${probe?.comfyui?.available ? 'is-ready' : ''}`}>
-            ComfyUI {probe?.comfyui?.available ? '在线' : '离线'}
+            ComfyUI {probe?.comfyui?.available ? '✓' : '×'}
           </span>
           <span className={`runtime-pill mono ${probe?.ollama?.available ? 'is-ready' : ''}`}>
-            Ollama {probe?.ollama?.available ? '在线' : '离线'}
+            Ollama {probe?.ollama?.available ? '✓' : '×'}
           </span>
           <button
             type="button"
             className="btn btn-ghost btn-sm"
-            style={{ padding: '2px 6px', fontSize: 11 }}
+            style={{ padding: '2px 6px' }}
             disabled={probing}
             onClick={() => void runProbe()}
-            title="重新检测本机 FFmpeg / ComfyUI / Ollama"
+            title="检测本机 FFmpeg / ComfyUI / Ollama"
           >
             <RefreshCw size={11} className={probing ? 'studio-spin' : ''} />
-            自检
           </button>
         </div>
       </div>
 
-      {/* Vendor Preset Grid */}
+      {/* Clean Scannable Vendor Grid */}
       <div
         style={{
           display: 'grid',
-          gridTemplateColumns: 'repeat(auto-fill, minmax(220px, 1fr))',
-          gap: 10,
+          gridTemplateColumns: 'repeat(auto-fill, minmax(190px, 1fr))',
+          gap: 8,
         }}
       >
         {QUICK_VENDORS.map((v) => {
@@ -449,8 +427,8 @@ export const QuickProviderSetup: React.FC<QuickProviderSetupProps> = ({ mediaPro
                 flexDirection: 'column',
                 alignItems: 'flex-start',
                 gap: 6,
-                padding: '11px 12px',
-                borderRadius: 12,
+                padding: '10px 12px',
+                borderRadius: 11,
                 textAlign: 'left',
                 cursor: 'pointer',
                 background: active ? 'var(--accent-soft)' : 'var(--bg-canvas)',
@@ -459,16 +437,11 @@ export const QuickProviderSetup: React.FC<QuickProviderSetupProps> = ({ mediaPro
                 transition: 'all 140ms ease',
               }}
             >
-              <div style={{ width: '100%', display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
-                <span style={{ fontWeight: 700, fontSize: 12.5, lineHeight: 1.3 }}>{v.name}</span>
-                <span className="runtime-pill mono" style={{ fontSize: 10, padding: '2px 6px' }}>
-                  {v.badge}
-                </span>
+              <div style={{ fontWeight: 700, fontSize: 13 }}>{v.name}</div>
+              <div className="mono" style={{ fontSize: 11, color: 'var(--ink-secondary)' }}>
+                {v.badge}
               </div>
-              <div style={{ fontSize: 11.5, color: 'var(--ink-secondary)', lineHeight: 1.45 }}>
-                {v.tagline}
-              </div>
-              <div style={{ display: 'flex', gap: 5, flexWrap: 'wrap', marginTop: 'auto', paddingTop: 2 }}>
+              <div style={{ display: 'flex', gap: 4, flexWrap: 'wrap', marginTop: 'auto' }}>
                 {v.capabilities.map((cap) => (
                   <span
                     key={cap}
@@ -489,29 +462,29 @@ export const QuickProviderSetup: React.FC<QuickProviderSetupProps> = ({ mediaPro
         })}
       </div>
 
-      {/* Minimal 1-Step Credential Bar */}
+      {/* 1-Row Credential Bar */}
       <div
         style={{
-          padding: '12px 14px',
-          borderRadius: 12,
+          padding: '10px 12px',
+          borderRadius: 11,
           background: 'var(--bg-canvas)',
           border: '1px solid var(--border-hairline)',
           display: 'flex',
           flexDirection: 'column',
-          gap: 10,
+          gap: 8,
         }}
       >
         <div style={{ display: 'grid', gridTemplateColumns: selected.needsKey ? '1.2fr 1fr auto' : '1fr auto', gap: 10, alignItems: 'end' }}>
           {selected.needsKey && (
             <div>
-              <label className="field-label" style={{ display: 'inline-flex', alignItems: 'center', gap: 5, marginBottom: 5 }}>
+              <label className="field-label" style={{ display: 'inline-flex', alignItems: 'center', gap: 5, marginBottom: 4 }}>
                 <KeyRound size={12} color="var(--accent)" />
-                <span>{selected.name} API Key</span>
+                <span>API Key</span>
               </label>
               <input
                 type="password"
                 className="apple-input mono"
-                placeholder="粘贴 API Key（仅加密存于本机保险箱）"
+                placeholder="粘贴 API Key"
                 value={apiKey}
                 onChange={(e) => setApiKey(e.target.value)}
               />
@@ -519,9 +492,9 @@ export const QuickProviderSetup: React.FC<QuickProviderSetupProps> = ({ mediaPro
           )}
 
           <div>
-            <label className="field-label" style={{ display: 'inline-flex', alignItems: 'center', gap: 5, marginBottom: 5 }}>
+            <label className="field-label" style={{ display: 'inline-flex', alignItems: 'center', gap: 5, marginBottom: 4 }}>
               <Cpu size={12} color="var(--ink-tertiary)" />
-              <span>接口地址 (Base URL · 可保持默认)</span>
+              <span>接口地址</span>
             </label>
             <input
               type="text"
@@ -539,7 +512,7 @@ export const QuickProviderSetup: React.FC<QuickProviderSetupProps> = ({ mediaPro
             onClick={() => void handleOneClickConnect()}
           >
             {saving ? <Loader2 size={13} className="studio-spin" /> : <Sparkles size={13} />}
-            {saving ? '接入中…' : '一键接入并设为默认'}
+            {saving ? '接入中…' : '接入'}
           </button>
         </div>
 
@@ -548,9 +521,9 @@ export const QuickProviderSetup: React.FC<QuickProviderSetupProps> = ({ mediaPro
             style={{
               display: 'flex',
               alignItems: 'center',
-              gap: 7,
-              padding: '8px 10px',
-              borderRadius: 9,
+              gap: 6,
+              padding: '6px 9px',
+              borderRadius: 8,
               fontSize: 12,
               background: feedback.ok ? 'var(--status-edited-bg)' : 'var(--danger-bg)',
               color: feedback.ok ? 'var(--status-edited)' : 'var(--danger)',

@@ -375,6 +375,13 @@ body,
   background: var(--accent-hover);
   border-color: transparent;
 }
+.btn-primary:disabled {
+  background: var(--bg-subtle);
+  color: var(--ink-tertiary);
+  border-color: var(--border-hairline);
+  box-shadow: none;
+  opacity: 1;
+}
 
 .btn-ghost {
   background: transparent;

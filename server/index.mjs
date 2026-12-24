@@ -72,7 +72,7 @@ import {
   validateAndNormalizeSkillPack,
   mergeSkillsIntoList,
 } from './skillPackService.mjs';
-import { checkAppUpdate } from './appUpdater.mjs';
+import { checkAppUpdate, getLocalAppVersion } from './appUpdater.mjs';
 import { parseLocalDocumentFile } from './docParser.mjs';
 import {
   extractIndustrialBreakdown,
@@ -2957,7 +2957,7 @@ const server = http.createServer(async (req, res) => {
       sendJson(res, 200, {
         ok: true,
         name: 'OpenStudio',
-        version: '0.1.0',
+        version: getLocalAppVersion(),
         port: PORT,
         hasDist: fs.existsSync(path.join(DIST_DIR, 'index.html')),
       });
@@ -5460,6 +5460,158 @@ const server = http.createServer(async (req, res) => {
       const force = urlObj.searchParams.get('force') === '1';
       const result = await checkAppUpdate({ force });
       sendJson(res, 200, result);
+      return;
+    }
+
+    // Multi-Take Reroll / Inpaint / Video Extend for a Shot
+    if (req.method === 'POST' && pathname === '/api/shots/inpaint-extend') {
+      const body = await readJsonBody(req);
+      const ep = (body?.episodeId && state.episodes.find((e) => e.id === body.episodeId)) || getActiveEpisode();
+      const shot = body?.shotId ? (ep?.shots || []).find((s) => s.id === body.shotId) : null;
+      if (!ep || !shot) {
+        sendJson(res, 404, { ok: false, error: '未找到目标分镜' });
+        return;
+      }
+      if (shot.ownership === 'locked') {
+        sendJson(res, 409, { ok: false, error: '该分镜已锁定定稿，请先解锁再重绘或延展' });
+        return;
+      }
+      const mode = ['inpaint', 'extend', 'reroll'].includes(body?.mode) ? body.mode : 'reroll';
+      const count = mode === 'reroll' ? Math.max(1, Math.min(4, Number(body?.count || 2))) : 1;
+      const editPrompt = String(body?.editPrompt || '').trim();
+      const channel = mode === 'extend' || (mode === 'reroll' && shot.mediaType === 'video') ? 'video' : 'image';
+
+      if (!Array.isArray(ep.canvasNodes)) ep.canvasNodes = [];
+      let linkedNode = ep.canvasNodes.find((n) => n.refId === shot.id);
+      if (!linkedNode) {
+        linkedNode = {
+          id: `node_${shot.id}`,
+          type: channel,
+          title: `${shot.code} · ${shot.title}`,
+          subtitle: shot.scene || '',
+          x: 120,
+          y: 120,
+          refId: shot.id,
+          data: {
+            prompt: channel === 'video' ? shot.videoPrompt || shot.visualPrompt : shot.visualPrompt,
+            model: shot.model,
+            previewUrl: shot.previewUrl,
+            takeHistory: shot.previewUrl
+              ? [
+                  {
+                    id: `take_init_${Date.now().toString(36)}`,
+                    label: 'Take 1',
+                    previewUrl: shot.previewUrl,
+                    model: shot.model || '',
+                    costUsd: Number(shot.costUsd || 0),
+                    createdAt: shot.updatedAt || new Date().toISOString(),
+                  },
+                ]
+              : [],
+            activeTakeIndex: 0,
+          },
+        };
+        ep.canvasNodes.push(linkedNode);
+      }
+      if (!linkedNode.data) linkedNode.data = {};
+      if (!Array.isArray(linkedNode.data.takeHistory)) linkedNode.data.takeHistory = [];
+
+      const basePrompt = channel === 'video' ? shot.videoPrompt || shot.visualPrompt : shot.visualPrompt;
+      const effectivePrompt =
+        mode === 'inpaint'
+          ? `${basePrompt}\n[Inpaint / Localized Edit]: ${editPrompt || '修复画面细节并保持主体一致'}`
+          : mode === 'extend'
+            ? `${basePrompt}\n[Video Extend]: ${editPrompt || '自然延续当前镜头动作与运镜节奏'}`
+            : editPrompt
+              ? `${basePrompt}\n${editPrompt}`
+              : basePrompt;
+
+      const mediaCfg = loadMediaProviderConfig(WORKSPACES_BASE);
+      const customRegistry = loadModelRegistry(WORKSPACES_BASE);
+      const generated = [];
+      pushUndo();
+
+      for (let i = 0; i < count; i += 1) {
+        const tempNode = {
+          ...linkedNode,
+          type: channel,
+          data: {
+            ...linkedNode.data,
+            prompt: effectivePrompt,
+            mode,
+            referenceImageUrl: shot.previewUrl || linkedNode.data.previewUrl || '',
+            endFrameUrl: shot.endFrameUrl || '',
+            generateAudio: Boolean(shot.generateAudio),
+          },
+        };
+        const execRes = await executeMediaNode({
+          node: tempNode,
+          episode: ep,
+          project: state.project,
+          assets: state.assets || [],
+          workspaceDir: activeWorkspaceDir,
+          workspacesBase: WORKSPACES_BASE,
+          mediaConfig: mediaCfg,
+          customModelRegistry: customRegistry,
+        });
+        const unitCost = estimateShotCost(shot, { stage: channel === 'video' ? 'video' : 'image' });
+        const take = {
+          id: `take_${Date.now().toString(36)}_${i}`,
+          label:
+            mode === 'inpaint'
+              ? `重绘 #${linkedNode.data.takeHistory.length + 1}`
+              : mode === 'extend'
+                ? `延展 #${linkedNode.data.takeHistory.length + 1}`
+                : `Take ${linkedNode.data.takeHistory.length + 1}`,
+          previewUrl: execRes.previewUrl,
+          model: execRes.model || shot.model || '',
+          costUsd: unitCost,
+          createdAt: new Date().toISOString(),
+        };
+        linkedNode.data.takeHistory.push(take);
+        generated.push(take);
+        shot.costUsd = Number((Number(shot.costUsd || 0) + unitCost).toFixed(4));
+      }
+
+      if (generated.length > 0) {
+        const latest = generated[generated.length - 1];
+        linkedNode.data.activeTakeIndex = linkedNode.data.takeHistory.length - 1;
+        linkedNode.data.previewUrl = latest.previewUrl;
+        shot.previewUrl = latest.previewUrl;
+        shot.mediaType = channel;
+        shot.dirtyReason = '';
+        shot.updatedAt = new Date().toISOString();
+      }
+
+      flushWorkspace();
+      broadcastState('shot_takes_updated');
+      sendJson(res, 200, { ok: true, mode, generated, takes: linkedNode.data.takeHistory, state });
+      return;
+    }
+
+    // Select active take for a shot from A/B compare grid
+    if (req.method === 'POST' && pathname === '/api/shots/select-take') {
+      const body = await readJsonBody(req);
+      const ep = (body?.episodeId && state.episodes.find((e) => e.id === body.episodeId)) || getActiveEpisode();
+      const shot = body?.shotId ? (ep?.shots || []).find((s) => s.id === body.shotId) : null;
+      const linkedNode = (ep?.canvasNodes || []).find((n) => n.refId === shot?.id);
+      const takes = Array.isArray(linkedNode?.data?.takeHistory) ? linkedNode.data.takeHistory : [];
+      const idx = Number(body?.takeIndex);
+      if (!shot || !linkedNode || !Number.isInteger(idx) || idx < 0 || idx >= takes.length) {
+        sendJson(res, 400, { ok: false, error: '无效的 Take 索引' });
+        return;
+      }
+      pushUndo();
+      const picked = takes[idx];
+      linkedNode.data.activeTakeIndex = idx;
+      linkedNode.data.previewUrl = picked.previewUrl;
+      shot.previewUrl = picked.previewUrl;
+      shot.mediaType = /\.mp4(\?|$)/i.test(picked.previewUrl) ? 'video' : 'image';
+      shot.dirtyReason = '';
+      shot.updatedAt = new Date().toISOString();
+      flushWorkspace();
+      broadcastState('shot_take_selected');
+      sendJson(res, 200, { ok: true, activeTakeIndex: idx, picked, state });
       return;
     }
 

@@ -415,29 +415,33 @@ export default function App() {
 
   const handleOpenProject = useCallback(
     async (projectId: string, targetSection?: NavSection) => {
-      const res = await api.openProject(projectId);
-      setState(res.state);
-      setCatalog((prev) =>
-        prev ? { ...prev, activeProjectId: res.activeProjectId, projects: res.projects } : prev
-      );
-      setOpenTabs((prev) => {
-        if (prev.some((t) => t.id === projectId)) {
-          return prev.map((t) => (t.id === projectId ? { id: projectId, title: res.state.project.title } : t));
-        }
-        return [...prev, { id: projectId, title: res.state.project.title }];
-      });
-      const ep = res.state.episodes[0];
-      setSelectedShotId(ep?.shots[0]?.id || null);
-      setShowSeriesModules(false);
-      setLastExportedVideoUrl(null);
-      setLastExportDownloadUrl(null);
-      void refreshStripboard();
-      void refreshStorageTelemetry();
-      void refreshMediaPool();
-      void refreshExportHistory();
-      const nextLens = resolveProjectLens(res.state.project);
-      setSection(targetSection || defaultSectionForLens(nextLens));
-      showToast(`已打开项目《${res.state.project.title}》（${LENS_LABELS[nextLens]}）`);
+      try {
+        const res = await api.openProject(projectId);
+        setState(res.state);
+        setCatalog((prev) =>
+          prev ? { ...prev, activeProjectId: res.activeProjectId, projects: res.projects } : prev
+        );
+        setOpenTabs((prev) => {
+          if (prev.some((t) => t.id === projectId)) {
+            return prev.map((t) => (t.id === projectId ? { id: projectId, title: res.state.project.title } : t));
+          }
+          return [...prev, { id: projectId, title: res.state.project.title }];
+        });
+        const ep = res.state.episodes[0];
+        setSelectedShotId(ep?.shots[0]?.id || null);
+        setShowSeriesModules(false);
+        setLastExportedVideoUrl(null);
+        setLastExportDownloadUrl(null);
+        void refreshStripboard();
+        void refreshStorageTelemetry();
+        void refreshMediaPool();
+        void refreshExportHistory();
+        const nextLens = resolveProjectLens(res.state.project);
+        setSection(targetSection || defaultSectionForLens(nextLens));
+        showToast(`已打开项目《${res.state.project.title}》（${LENS_LABELS[nextLens]}）`);
+      } catch (err) {
+        showToast(`打开项目失败：${(err as Error).message || '请稍后重试'}`);
+      }
     },
     [refreshExportHistory, refreshMediaPool, refreshStorageTelemetry, refreshStripboard, showToast]
   );

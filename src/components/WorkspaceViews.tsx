@@ -1441,13 +1441,13 @@ export const AssetsView: React.FC<{
               {asset.kind === 'character' && (
                 <div style={{ display: 'flex', alignItems: 'center', gap: 6, marginTop: 4 }}>
                   <span style={{ fontSize: 11, color: 'var(--ink-secondary)', whiteSpace: 'nowrap' }}>
-                    TTS 音色 ID：
+                    音色 ID
                   </span>
                   <input
                     type="text"
                     className="apple-input mono"
                     style={{ height: 26, fontSize: 11 }}
-                    placeholder="如 male-qn-qingse / ElevenLabs voice_id"
+                    placeholder="绑定 TTS 音色 ID"
                     defaultValue={asset.voiceId || ''}
                     onBlur={(e) => {
                       const nextId = e.target.value.trim();
@@ -2561,7 +2561,9 @@ export const SkillsMemoryView: React.FC<{
           <div className="surface-card" style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
               <div>
-                <div style={{ fontWeight: 700, fontSize: 14.5 }}>Personal Memory (`memory.md`)</div>
+                <div style={{ fontWeight: 700, fontSize: 14.5 }}>
+                  Personal Memory (<code className="mono">memory.md</code>)
+                </div>
                 <div style={{ fontSize: 11.5, color: 'var(--ink-secondary)' }}>
                   记录你的审美偏好、常用模型路由、预算红线
                 </div>
@@ -2711,7 +2713,9 @@ export const SkillsMemoryView: React.FC<{
         <div className="surface-card" style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
             <div>
-              <div style={{ fontWeight: 700, fontSize: 14.5 }}>导演技能包 (`skills/*.md`)</div>
+              <div style={{ fontWeight: 700, fontSize: 14.5 }}>
+                导演技能包 (<code className="mono">skills/*.md</code>)
+              </div>
               <div style={{ fontSize: 11.5, color: 'var(--ink-secondary)' }}>
                 随时启停或改写你的分镜原则、运镜词典、防覆写守卫
               </div>

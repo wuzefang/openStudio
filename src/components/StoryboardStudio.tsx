@@ -53,6 +53,7 @@ import {
 } from './DirectorDeckBlocking';
 import { AppleSelect } from './AppleSelect';
 import { CinemaOpticalBar } from './CinemaOpticalBar';
+import { ProductionIntelligenceBar } from './ProductionIntelligenceBar';
 import {
   DEFAULT_OPTICAL_STACK,
   type OpticalStackConfig,
@@ -2331,6 +2332,14 @@ export const StoryboardStudio: React.FC<Props> = ({
                   </div>
                 )}
               </div>
+
+              {/* ── MODULE B1.5: 2026 Production Intelligence (Budget, Smart Router, End-Frame, TTS & Lip-Sync) ── */}
+              <ProductionIntelligenceBar
+                episodeId={episode.id}
+                shots={episode.shots}
+                selectedShot={selectedShot}
+                onPatchShot={onUpdateShot}
+              />
 
               {/* ── MODULE B2: Cinema Studio Optical Stack & DoP Visual Motion Cards ── */}
               <CinemaOpticalBar

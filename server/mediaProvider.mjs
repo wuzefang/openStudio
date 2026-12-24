@@ -19,14 +19,26 @@ import {
   encryptSecretsBatch,
   migrateConfigSecrets,
 } from './storage/secretVault.mjs';
-import { resolveNodeAssetReferences } from './assetReferenceResolver.mjs';
+import { resolveNodeAssetReferences, resolveRasterImageDiskPath } from './assetReferenceResolver.mjs';
+import { getMaxReferenceImagesForModel } from './smartRouter.mjs';
+import { synthesizeCharacterDialogue } from './lipsyncProvider.mjs';
 
-const MEDIA_SECRET_KEY_PATHS = ['image.apiKey', 'video.apiKey', 'audio.apiKey'];
+const MEDIA_SECRET_KEY_PATHS = ['image.apiKey', 'video.apiKey', 'audio.apiKey', 'lipsync.apiKey'];
 
-const IMAGE_PROVIDERS = new Set(['unconfigured', 'openai_compat', 'gemini', 'comfyui', 'custom_http']);
-const VIDEO_PROVIDERS = new Set(['unconfigured', 'openai_compat', 'kling_compat', 'comfyui', 'custom_http']);
-const AUDIO_PROVIDERS = new Set(['unconfigured', 'openai_compat', 'elevenlabs', 'custom_http']);
-const VALID_CHANNELS = new Set(['image', 'video', 'audio', 'comfyui']);
+const IMAGE_PROVIDERS = new Set(['unconfigured', 'openai_compat', 'gemini', 'comfyui', 'custom_http', 'fal_ai']);
+const VIDEO_PROVIDERS = new Set(['unconfigured', 'openai_compat', 'kling_compat', 'veo', 'fal_ai', 'comfyui', 'custom_http']);
+const AUDIO_PROVIDERS = new Set([
+  'unconfigured',
+  'openai_compat',
+  'elevenlabs',
+  'minimax_tts',
+  'fish_audio',
+  'volc_tts',
+  'cosyvoice_local',
+  'custom_http',
+]);
+const LIPSYNC_PROVIDERS = new Set(['unconfigured', 'kling_lipsync', 'fal_sync_lipsync', 'custom_http']);
+const VALID_CHANNELS = new Set(['image', 'video', 'audio', 'lipsync', 'comfyui']);
 
 export const UNCONFIGURED_PROVIDER_ERROR =
   '尚未配置该模态的真实模型 Provider，请前往「连接中心 → 模型网关」填入你自己的 API Key 或本地 ComfyUI 地址。';
@@ -50,6 +62,12 @@ export const DEFAULT_MEDIA_PROVIDER_CONFIG = Object.freeze({
     apiKey: '',
     model: '',
     voice: '',
+  }),
+  lipsync: Object.freeze({
+    provider: 'unconfigured',
+    baseUrl: '',
+    apiKey: '',
+    model: '',
   }),
   comfyui: Object.freeze({
     baseUrl: 'http://127.0.0.1:8188',
@@ -124,6 +142,14 @@ function normalizeChannelConfig(channel, raw = {}) {
       voice: normalizeString(src.voice, ''),
     };
   }
+  if (channel === 'lipsync') {
+    return {
+      provider: LIPSYNC_PROVIDERS.has(src.provider) ? src.provider : 'unconfigured',
+      baseUrl: normalizeString(src.baseUrl, ''),
+      apiKey: normalizeString(src.apiKey, ''),
+      model: normalizeString(src.model, ''),
+    };
+  }
   return {
     baseUrl: normalizeString(src.baseUrl, DEFAULT_MEDIA_PROVIDER_CONFIG.comfyui.baseUrl) || 'http://127.0.0.1:8188',
     defaultImageWorkflowJson: normalizeWorkflowJsonField(src.defaultImageWorkflowJson, ''),
@@ -137,6 +163,7 @@ function normalizeAllConfig(raw = {}) {
     image: normalizeChannelConfig('image', src.image),
     video: normalizeChannelConfig('video', src.video),
     audio: normalizeChannelConfig('audio', src.audio),
+    lipsync: normalizeChannelConfig('lipsync', src.lipsync),
     comfyui: normalizeChannelConfig('comfyui', src.comfyui),
   };
 }
@@ -181,10 +208,11 @@ export function saveMediaProviderConfig(workspacesBase, patch = {}) {
     image: { ...current.image },
     video: { ...current.video },
     audio: { ...current.audio },
+    lipsync: { ...current.lipsync },
     comfyui: { ...current.comfyui },
   };
 
-  for (const ch of ['image', 'video', 'audio']) {
+  for (const ch of ['image', 'video', 'audio', 'lipsync']) {
     const chPatch = src[ch];
     if (!chPatch || typeof chPatch !== 'object') continue;
     const merged = { ...current[ch], ...chPatch };
@@ -211,15 +239,17 @@ export function saveMediaProviderConfig(workspacesBase, patch = {}) {
   }
 
   const normalized = normalizeAllConfig(next);
-  const [encImageKey, encVideoKey, encAudioKey] = encryptSecretsBatch([
+  const [encImageKey, encVideoKey, encAudioKey, encLipSyncKey] = encryptSecretsBatch([
     normalized.image.apiKey,
     normalized.video.apiKey,
     normalized.audio.apiKey,
+    normalized.lipsync.apiKey,
   ]);
   const persisted = {
     image: { ...normalized.image, apiKey: encImageKey || '' },
     video: { ...normalized.video, apiKey: encVideoKey || '' },
     audio: { ...normalized.audio, apiKey: encAudioKey || '' },
+    lipsync: { ...normalized.lipsync, apiKey: encLipSyncKey || '' },
     comfyui: { ...normalized.comfyui },
   };
   writeJsonAtomic(getConfigFilePath(workspacesBase), persisted);
@@ -243,6 +273,7 @@ export function sanitizeMediaProviderConfig(cfg) {
     image: sanitizeCh(norm.image),
     video: sanitizeCh(norm.video),
     audio: sanitizeCh(norm.audio),
+    lipsync: sanitizeCh(norm.lipsync),
     comfyui: { ...norm.comfyui },
   };
 }
@@ -664,6 +695,8 @@ function resolveNodePromptAndContext({
   }
 
   // Resolve @asset mentions, shot castIds, consistencyLock & upstream visual nodes into multi-image refs + anchors
+  const targetModelHint = String(nd.model || linkedShot?.model || '').trim();
+  const dynamicMaxImages = Math.max(4, getMaxReferenceImagesForModel(targetModelHint));
   const assetRefs =
     channel === 'image' || channel === 'video'
       ? resolveNodeAssetReferences({
@@ -675,7 +708,7 @@ function resolveNodePromptAndContext({
           prompt,
           workspaceDir,
           workspacesBase,
-          maxImages: 4,
+          maxImages: dynamicMaxImages,
         })
       : {
           referenceImages: [],
@@ -699,6 +732,30 @@ function resolveNodePromptAndContext({
   const referenceImagePath = assetRefs.primaryImage?.path || null;
   const referenceImageBase64 = assetRefs.primaryImage?.dataUrl || null;
 
+  // Explicit End-Frame (尾帧) resolution for First+Last Frame video generation
+  const endFrameUrl = String(nd.endFrameUrl || linkedShot?.endFrameUrl || '').trim();
+  let endFrameBase64 = null;
+  if (endFrameUrl) {
+    if (endFrameUrl.startsWith('data:') || /^https?:\/\//i.test(endFrameUrl)) {
+      endFrameBase64 = endFrameUrl;
+    } else {
+      const endDisk = resolveRasterImageDiskPath(endFrameUrl, { workspaceDir, workspacesBase });
+      if (endDisk) {
+        try {
+          const buf = fs.readFileSync(endDisk);
+          const ext = path.extname(endDisk).toLowerCase();
+          const mime = ext === '.png' ? 'image/png' : ext === '.webp' ? 'image/webp' : 'image/jpeg';
+          endFrameBase64 = `data:${mime};base64,${buf.toString('base64')}`;
+        } catch {
+          endFrameBase64 = null;
+        }
+      }
+    }
+  }
+
+  const generateAudio = Boolean(nd.generateAudio ?? linkedShot?.generateAudio ?? false);
+  const multiShotCount = Math.max(1, Math.min(6, Number(nd.multiShotCount || 1) || 1));
+
   const aspectRatio = String(nd.aspectRatio || project?.aspectRatio || '16:9').trim();
   const durationSec = Math.max(1, Math.min(15, Number(nd.durationSec || linkedShot?.durationSec || 4) || 4));
   const negativePrompt = String(nd.negativePrompt || '').trim();
@@ -711,6 +768,10 @@ function resolveNodePromptAndContext({
     referenceImagePath,
     referenceImageBase64,
     referenceImages,
+    endFrameUrl: endFrameUrl || null,
+    endFrameBase64,
+    generateAudio,
+    multiShotCount,
     assetAnchors: assetRefs.anchorText,
     referencesUsed: assetRefs.summary,
     linkedShot,
@@ -1239,27 +1300,24 @@ async function executeVideoChannel({ chCfg, comfyCfg, ctx, workspaceDir, node })
     submitUrl = /\/(videos|generations|text2video|image2video)/i.test(cleanBase)
       ? cleanBase
       : `${cleanBase}/videos/generations`;
+  } else if (chCfg.provider === 'veo') {
+    submitUrl = /predictLongRunning/i.test(cleanBase)
+      ? cleanBase
+      : `${cleanBase || 'https://generativelanguage.googleapis.com/v1beta'}/models/${encodeURIComponent(usedModel || 'veo-3.1-generate-preview')}:predictLongRunning`;
   }
 
   const headers = { 'Content-Type': 'application/json' };
-  if (chCfg.apiKey) headers.Authorization = `Bearer ${chCfg.apiKey}`;
-
-  const payload = {
-    model: usedModel,
-    prompt: ctx.prompt,
-    duration: ctx.durationSec,
-    aspect_ratio: ctx.aspectRatio,
-  };
-  if (ctx.referenceImageBase64) {
-    payload.image = ctx.referenceImageBase64;
-    payload.image_url = ctx.referenceImageBase64;
-  }
-  if (Array.isArray(ctx.referenceImages) && ctx.referenceImages.length > 1) {
-    payload.reference_images = ctx.referenceImages.map((r) => r.dataUrl);
-    if (chCfg.provider === 'kling_compat' && ctx.referenceImages[1]?.dataUrl) {
-      payload.image_tail = ctx.referenceImages[1].dataUrl;
+  if (chCfg.apiKey) {
+    if (chCfg.provider === 'fal_ai' || cleanBase.includes('fal.run')) {
+      headers.Authorization = `Key ${chCfg.apiKey}`;
+    } else if (chCfg.provider === 'veo') {
+      headers['x-goog-api-key'] = chCfg.apiKey;
+    } else {
+      headers.Authorization = `Bearer ${chCfg.apiKey}`;
     }
   }
+
+  const payload = buildVideoGenerationPayload({ chCfg, ctx, usedModel });
 
   const res = await fetch(submitUrl, {
     method: 'POST',
@@ -1289,9 +1347,62 @@ async function executeVideoChannel({ chCfg, comfyCfg, ctx, workspaceDir, node })
   });
 }
 
+/**
+ * Pure helper to build a 2026-ready video generation payload with explicit First+Last Frame,
+ * native audio toggle (`generate_audio` / `with_audio`), multi-shot count, and up to 12 multi-ref images.
+ */
+export function buildVideoGenerationPayload({ chCfg = {}, ctx = {}, usedModel = '' } = {}) {
+  const payload = {
+    model: usedModel,
+    prompt: ctx.prompt || '',
+    duration: ctx.durationSec || 5,
+    aspect_ratio: ctx.aspectRatio || '16:9',
+  };
+  if (ctx.referenceImageBase64) {
+    payload.image = ctx.referenceImageBase64;
+    payload.image_url = ctx.referenceImageBase64;
+  }
+  if (Array.isArray(ctx.referenceImages) && ctx.referenceImages.length > 0) {
+    payload.reference_images = ctx.referenceImages.map((r) => (typeof r === 'string' ? r : r.dataUrl)).filter(Boolean);
+  }
+  // Explicit End-Frame (尾帧) — never hijacks referenceImages[1]
+  if (ctx.endFrameBase64) {
+    payload.image_tail = ctx.endFrameBase64;
+    payload.last_frame_image = ctx.endFrameBase64;
+    payload.end_frame = ctx.endFrameBase64;
+  }
+  // Native audio + video joint synthesis (Seedance 2.x, Kling 3.0, Veo 3.1, LTX-2.3)
+  if (ctx.generateAudio) {
+    payload.generate_audio = true;
+    payload.with_audio = true;
+  }
+  // Multi-shot sequential generation (Kling 3.0 up to 6 connected shots)
+  if (Number(ctx.multiShotCount || 1) > 1) {
+    payload.multi_shot = true;
+    payload.shot_count = Math.min(6, Number(ctx.multiShotCount));
+  }
+  return payload;
+}
+
 async function executeAudioChannel({ chCfg, ctx, workspaceDir, node }) {
   const usedModel = chCfg.model || node?.data?.model || (chCfg.provider === 'elevenlabs' ? 'eleven_multilingual_v2' : 'tts-1');
-  const usedVoice = chCfg.voice || node?.data?.voice || (chCfg.provider === 'elevenlabs' ? '21m00Tcm4TlvDq8ikWAM' : 'alloy');
+  const usedVoice = node?.data?.voiceId || node?.data?.voice || chCfg.voice || (chCfg.provider === 'elevenlabs' ? '21m00Tcm4TlvDq8ikWAM' : 'alloy');
+
+  if (['minimax_tts', 'fish_audio', 'volc_tts', 'cosyvoice_local'].includes(chCfg.provider)) {
+    const res = await synthesizeCharacterDialogue({
+      text: ctx.prompt,
+      voiceId: usedVoice,
+      providerConfig: { ...chCfg, model: usedModel },
+      workspaceDir,
+      filePrefix: `aud_${node?.id || 'node'}`,
+    });
+    return {
+      diskPath: res.diskPath,
+      fileName: res.fileName,
+      previewUrl: res.previewUrl,
+      model: res.model,
+    };
+  }
 
   if (chCfg.provider === 'openai_compat') {
     const cleanBase = trimTrailingSlashes(chCfg.baseUrl || 'https://api.openai.com/v1');

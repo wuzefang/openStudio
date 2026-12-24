@@ -18,6 +18,7 @@
     "mcp:stdio": "node server/mcp-stdio.mjs",
     "cli": "node server/cli.mjs",
     "build": "tsc --noEmit && vite build",
+    "test": "node --test tests/openstudio.test.mjs",
     "build:mac": "bash scripts/build-mac-app.sh",
     "preview": "vite preview",
     "tauri": "tauri",

@@ -1,0 +1,205 @@
+import { describe, it } from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  getMaxReferenceImagesForModel,
+  resolveSmartModelRoute,
+} from '../server/smartRouter.mjs';
+import {
+  estimateShotCost,
+  summarizeEpisodeBudget,
+  markDependentShotsDirty,
+} from '../server/costTracker.mjs';
+import { buildVideoGenerationPayload } from '../server/mediaProvider.mjs';
+import {
+  resolveCharacterVoiceBinding,
+  probeLocalOnboardingEnv,
+} from '../server/lipsyncProvider.mjs';
+import {
+  BUILTIN_SKILL_PACKS,
+  SKILL_PACK_SCHEMA,
+  exportSkillPack,
+  validateAndNormalizeSkillPack,
+  mergeSkillsIntoList,
+} from '../server/skillPackService.mjs';
+
+describe('2026 Smart Shot Router (server/smartRouter.mjs)', () => {
+  it('returns model-aware reference limits up to 12 for Seedance 2.x', () => {
+    assert.equal(getMaxReferenceImagesForModel('doubao-seedance-2-6-pro'), 12);
+    assert.equal(getMaxReferenceImagesForModel('doubao-seedance-2-0-pro'), 12);
+    assert.equal(getMaxReferenceImagesForModel('doubao-seedream-4-0'), 8);
+    assert.equal(getMaxReferenceImagesForModel('kling-v3-pro'), 6);
+    assert.equal(getMaxReferenceImagesForModel('unknown-legacy-model'), 4);
+  });
+
+  it('routes dialogue closeup / lipSync shots to Veo 3.1', () => {
+    const route = resolveSmartModelRoute({
+      framing: '特写',
+      dialogue: '你早就知道真相，对不对？',
+      lipSync: true,
+      durationSec: 5,
+    });
+    assert.equal(route.recommendedModel, 'veo-3.1-generate-preview');
+    assert.equal(route.supportsNativeAudio, true);
+    assert.equal(route.needsLipSync, true);
+  });
+
+  it('routes high-action shots to Kling 3.0 Pro', () => {
+    const route = resolveSmartModelRoute({
+      framing: '全景',
+      cameraMove: 'FPV 高速穿越跟拍',
+      visualPrompt: '雨夜屋顶追逐打斗',
+      durationSec: 6,
+    });
+    assert.equal(route.recommendedModel, 'kling-v3-pro');
+  });
+
+  it('routes draft budget mode to low-cost Flash / Turbo tiers', () => {
+    const route = resolveSmartModelRoute(
+      { framing: '中景', visualPrompt: '咖啡馆对话', durationSec: 5 },
+      { budgetMode: 'draft' }
+    );
+    assert.equal(route.recommendedModel, 'doubao-seedance-2-0-fast');
+    assert.equal(route.tier, 'draft');
+    assert.ok(route.estimatedCostUsd <= 0.5);
+  });
+
+  it('routes local zero-cost mode to ComfyUI LTX-2.3 with $0 cost', () => {
+    const route = resolveSmartModelRoute({ durationSec: 5 }, { preferLocal: true });
+    assert.equal(route.recommendedModel, 'comfyui-ltx-2.3');
+    assert.equal(route.estimatedCostUsd, 0);
+  });
+});
+
+describe('2026 Video Payload Builder (server/mediaProvider.mjs)', () => {
+  it('uses explicit endFrameBase64 without hijacking referenceImages[1] and sets native audio + multi-shot', () => {
+    const payload = buildVideoGenerationPayload({
+      chCfg: { provider: 'kling_compat' },
+      usedModel: 'kling-v3-pro',
+      ctx: {
+        prompt: 'Cyberpunk rain chase',
+        durationSec: 6,
+        aspectRatio: '16:9',
+        referenceImageBase64: 'data:image/png;base64,FIRST',
+        referenceImages: [
+          { dataUrl: 'data:image/png;base64,REF1' },
+          { dataUrl: 'data:image/png;base64,REF2' },
+        ],
+        endFrameBase64: 'data:image/png;base64,EXPLICIT_END',
+        generateAudio: true,
+        multiShotCount: 3,
+      },
+    });
+    assert.equal(payload.image_tail, 'data:image/png;base64,EXPLICIT_END');
+    assert.equal(payload.last_frame_image, 'data:image/png;base64,EXPLICIT_END');
+    assert.equal(payload.generate_audio, true);
+    assert.equal(payload.with_audio, true);
+    assert.equal(payload.multi_shot, true);
+    assert.equal(payload.shot_count, 3);
+    assert.deepEqual(payload.reference_images, ['data:image/png;base64,REF1', 'data:image/png;base64,REF2']);
+  });
+
+  it('does not set image_tail when endFrameBase64 is absent even if multiple referenceImages exist', () => {
+    const payload = buildVideoGenerationPayload({
+      chCfg: { provider: 'kling_compat' },
+      usedModel: 'kling-v3-pro',
+      ctx: {
+        prompt: 'Two characters talking',
+        referenceImages: [
+          { dataUrl: 'data:image/png;base64,CHAR_A' },
+          { dataUrl: 'data:image/png;base64,CHAR_B' },
+        ],
+      },
+    });
+    assert.equal(payload.image_tail, undefined);
+    assert.equal(payload.reference_images.length, 2);
+  });
+});
+
+describe('Cost Tracker & Asset Dirty Propagation (server/costTracker.mjs)', () => {
+  it('summarizes actual spend, reroll waste, and remaining estimates accurately', () => {
+    const ep = {
+      budgetCapUsd: 10,
+      shots: [
+        { id: 's1', code: 'S01', title: '开场', model: 'doubao-seedance-2-0-pro', durationSec: 5, mediaType: 'video', previewUrl: '/media/s1.mp4', costUsd: 1.1 },
+        { id: 's2', code: 'S02', title: '对白', model: 'veo-3.1-generate-preview', durationSec: 5, mediaType: 'image', previewUrl: '/media/s2.png', lipSync: true },
+      ],
+      canvasNodes: [
+        {
+          id: 'n1',
+          refId: 's1',
+          data: {
+            activeTakeIndex: 1,
+            takeHistory: [
+              { id: 't1', model: 'doubao-seedance-2-0-pro', costUsd: 1.1 },
+              { id: 't2', model: 'doubao-seedance-2-0-pro', costUsd: 1.1 },
+            ],
+          },
+        },
+      ],
+    };
+    const summary = summarizeEpisodeBudget(ep);
+    assert.equal(summary.actualSpentUsd, 2.2);
+    assert.equal(summary.rerollCostUsd, 1.1);
+    assert.ok(summary.estimatedRemainingUsd > 0);
+    assert.equal(summary.shotCount, 2);
+  });
+
+  it('marks dependent shots dirty across episodes by castIds or @mention without unlocking locked shots', () => {
+    const episodes = [
+      {
+        id: 'ep1',
+        shots: [
+          { id: 's1', castIds: ['char_1'], visualPrompt: '普通镜头', ownership: 'locked' },
+          { id: 's2', castIds: [], visualPrompt: '@林晚 推开雨夜的门', ownership: 'agent_draft' },
+          { id: 's3', castIds: [], visualPrompt: '空镜雨滴', ownership: 'agent_draft' },
+        ],
+      },
+    ];
+    const res = markDependentShotsDirty(episodes, { id: 'char_1', name: '林晚' });
+    assert.deepEqual(res.affectedShotIds, ['s1', 's2']);
+    assert.equal(episodes[0].shots[0].ownership, 'locked');
+    assert.ok(episodes[0].shots[0].dirtyReason.includes('林晚'));
+    assert.equal(episodes[0].shots[2].dirtyReason, undefined);
+  });
+
+  it('estimates $0 for local ComfyUI models', () => {
+    assert.equal(estimateShotCost({ model: 'comfyui-ltx-2.3', durationSec: 6 }, { stage: 'video' }), 0);
+  });
+});
+
+describe('Voice Binding, Skill Packs & Local Probe', () => {
+  it('resolves character-bound voiceId from assets by speaker name', () => {
+    const binding = resolveCharacterVoiceBinding(
+      { speaker: '林晚', castIds: [] },
+      [{ id: 'a1', kind: 'character', name: '林晚', voiceId: 'female-shaonv', voiceProvider: 'minimax_tts' }]
+    );
+    assert.equal(binding.voiceId, 'female-shaonv');
+    assert.equal(binding.assetId, 'a1');
+  });
+
+  it('exports, validates, and merges skill packs cleanly', () => {
+    assert.ok(BUILTIN_SKILL_PACKS.length >= 4);
+    const exported = exportSkillPack({
+      projectTitle: 'Demo',
+      skills: [{ id: 's1', name: '轴线规范', content: '# Rule\n- 180 deg' }],
+    });
+    assert.equal(exported.schema, SKILL_PACK_SCHEMA);
+    const validated = validateAndNormalizeSkillPack(exported);
+    const merged = mergeSkillsIntoList(
+      [{ id: 's0', name: '旧规范', content: 'old' }],
+      validated.skills
+    );
+    assert.equal(merged.added, 1);
+    assert.equal(merged.skills.length, 2);
+  });
+
+  it('probes local onboarding environment without throwing', async () => {
+    const probe = await probeLocalOnboardingEnv({
+      comfyuiUrl: 'http://127.0.0.1:19999',
+      ollamaUrl: 'http://127.0.0.1:19998',
+    });
+    assert.equal(typeof probe.ffmpeg.available, 'boolean');
+    assert.equal(typeof probe.comfyui.available, 'boolean');
+    assert.equal(typeof probe.ollama.available, 'boolean');
+  });
+});

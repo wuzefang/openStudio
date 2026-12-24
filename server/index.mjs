@@ -58,6 +58,20 @@ import {
 } from './storage/atomicFs.mjs';
 import { createLocalSqliteFsStorage } from './storage/studioDb.mjs';
 import { createMediaPoolService } from './mediaPool.mjs';
+import { MODEL_CAPABILITIES_2026, resolveSmartModelRoute } from './smartRouter.mjs';
+import { estimateShotCost, summarizeEpisodeBudget, markDependentShotsDirty } from './costTracker.mjs';
+import {
+  resolveCharacterVoiceBinding,
+  synthesizeCharacterDialogue,
+  executeLipSyncTask,
+  probeLocalOnboardingEnv,
+} from './lipsyncProvider.mjs';
+import {
+  BUILTIN_SKILL_PACKS,
+  exportSkillPack,
+  validateAndNormalizeSkillPack,
+  mergeSkillsIntoList,
+} from './skillPackService.mjs';
 import { parseLocalDocumentFile } from './docParser.mjs';
 import {
   extractIndustrialBreakdown,
@@ -5223,12 +5237,220 @@ const server = http.createServer(async (req, res) => {
       const body = await readJsonBody(req);
       const item = state.assets.find((a) => a.id === assetMatch[1]);
       if (item) {
+        const visualChanged =
+          (body.previewUrl !== undefined && body.previewUrl !== item.previewUrl) ||
+          (body.visualAnchor !== undefined && body.visualAnchor !== item.visualAnchor) ||
+          (body.turnaroundSpec !== undefined && body.turnaroundSpec !== item.turnaroundSpec) ||
+          (body.outfits !== undefined && JSON.stringify(body.outfits) !== JSON.stringify(item.outfits));
         pushUndo();
         Object.assign(item, body);
+        if (visualChanged) {
+          markDependentShotsDirty(
+            state.episodes,
+            item,
+            `资产「${item.name}」视觉/定妆已更新，建议复核或重绘下游镜头`
+          );
+        }
         flushWorkspace();
         broadcastState('asset_updated');
       }
       sendJson(res, 200, state);
+      return;
+    }
+
+    // Skill Packs: Built-in catalog, Export, and Import
+    if (req.method === 'GET' && pathname === '/api/skills/packs') {
+      sendJson(res, 200, { ok: true, packs: BUILTIN_SKILL_PACKS });
+      return;
+    }
+
+    if (req.method === 'GET' && pathname === '/api/skills/export') {
+      const pack = exportSkillPack({
+        projectTitle: state.project?.title || 'OpenStudio',
+        skills: state.skills || [],
+      });
+      sendJson(res, 200, pack);
+      return;
+    }
+
+    if (req.method === 'POST' && pathname === '/api/skills/import') {
+      const body = await readJsonBody(req);
+      let sourcePayload = body;
+      if (body?.packId) {
+        const builtin = BUILTIN_SKILL_PACKS.find((p) => p.id === body.packId);
+        if (!builtin) {
+          sendJson(res, 404, { ok: false, error: `未找到内置 Skill 包：${body.packId}` });
+          return;
+        }
+        sourcePayload = { schema: 'openstudio.skillpack.v1', skills: builtin.skills };
+      }
+      const validated = validateAndNormalizeSkillPack(sourcePayload);
+      pushUndo();
+      const merged = mergeSkillsIntoList(state.skills || [], validated.skills);
+      state.skills = merged.skills;
+      flushWorkspace();
+      broadcastState('skills_imported');
+      sendJson(res, 200, {
+        ok: true,
+        added: merged.added,
+        updated: merged.updated,
+        total: state.skills.length,
+        state,
+      });
+      return;
+    }
+
+    // Episode Budget & Shot-Level Cost Ledger
+    if (req.method === 'GET' && pathname === '/api/budget/summary') {
+      const epId = urlObj.searchParams.get('episodeId');
+      const ep = (epId && state.episodes.find((e) => e.id === epId)) || getActiveEpisode();
+      const registry = loadModelRegistry(WORKSPACES_BASE);
+      const summary = summarizeEpisodeBudget(ep, {
+        budgetCapUsd: ep?.budgetCapUsd ?? state.project?.budgetCapUsd ?? 25,
+        customModels: registry?.models || [],
+      });
+      sendJson(res, 200, { ok: true, episodeId: ep?.id || '', summary, models2026: MODEL_CAPABILITIES_2026 });
+      return;
+    }
+
+    // Smart Multi-Model Shot Routing (per-shot or full-episode)
+    if (req.method === 'POST' && pathname === '/api/shots/smart-route') {
+      const body = await readJsonBody(req);
+      const ep = (body?.episodeId && state.episodes.find((e) => e.id === body.episodeId)) || getActiveEpisode();
+      const budgetMode = body?.budgetMode || 'balanced';
+      const preferLocal = Boolean(body?.preferLocal);
+      const apply = Boolean(body?.apply);
+      const targetShots = body?.shotId
+        ? (ep?.shots || []).filter((s) => s.id === body.shotId)
+        : ep?.shots || [];
+
+      if (apply && targetShots.length > 0) pushUndo();
+      const routes = targetShots.map((shot) => {
+        const route = resolveSmartModelRoute(shot, { budgetMode, preferLocal });
+        if (apply && shot.ownership !== 'locked') {
+          shot.model = route.recommendedModel;
+          if (route.supportsNativeAudio && shot.dialogue) {
+            shot.generateAudio = true;
+          }
+        }
+        return {
+          shotId: shot.id,
+          code: shot.code,
+          title: shot.title,
+          ...route,
+        };
+      });
+
+      if (apply && targetShots.length > 0) {
+        flushWorkspace();
+        broadcastState('shots_smart_routed');
+      }
+      sendJson(res, 200, { ok: true, applied: apply, budgetMode, routes, state: apply ? state : undefined });
+      return;
+    }
+
+    // Character-Bound Dialogue TTS Synthesis
+    if (req.method === 'POST' && pathname === '/api/media/tts-dialogue') {
+      const body = await readJsonBody(req);
+      const ep = (body?.episodeId && state.episodes.find((e) => e.id === body.episodeId)) || getActiveEpisode();
+      const shot = body?.shotId ? (ep?.shots || []).find((s) => s.id === body.shotId) : null;
+      const text = String(body?.text || shot?.dialogue || '').trim();
+      if (!text) {
+        sendJson(res, 400, { ok: false, error: '该镜头没有台词文本，无法生成配音' });
+        return;
+      }
+      const binding = resolveCharacterVoiceBinding(shot || { speaker: body?.speaker || '' }, state.assets || []);
+      const mediaCfg = loadMediaProviderConfig(WORKSPACES_BASE);
+      const audioCfg = mediaCfg.audio || {};
+      if (!audioCfg.provider || audioCfg.provider === 'unconfigured') {
+        sendJson(res, 400, { ok: false, error: '尚未配置配音 TTS 通道，请先前往「快速接入」配置 MiniMax / ElevenLabs / OpenAI TTS 或本机 CosyVoice' });
+        return;
+      }
+      const ttsRes = await synthesizeCharacterDialogue({
+        text,
+        voiceId: body?.voiceId || binding.voiceId || audioCfg.voice,
+        providerConfig: audioCfg,
+        workspaceDir: activeWorkspaceDir,
+        filePrefix: `tts_${shot?.code || 'shot'}`,
+      });
+
+      if (ep && shot) {
+        pushUndo();
+        if (!Array.isArray(ep.audioClips)) ep.audioClips = [];
+        const clip = {
+          id: `aud_${Date.now().toString(36)}`,
+          track: 'dialogue',
+          title: `${shot.code || ''} · ${binding.assetName || shot.speaker || '对白'}`,
+          shotId: shot.id,
+          startSec: 0,
+          durationSec: ttsRes.durationSec,
+          volume: 0.95,
+          muted: false,
+          voiceOrSource: `${ttsRes.provider}:${ttsRes.voiceId}`,
+          text,
+          fileUrl: ttsRes.previewUrl,
+        };
+        ep.audioClips.push(clip);
+        shot.dialogueAudioUrl = ttsRes.previewUrl;
+        shot.costUsd = Number((Number(shot.costUsd || 0) + Number(ttsRes.costUsd || 0)).toFixed(4));
+        flushWorkspace();
+        broadcastState('dialogue_tts_done');
+      }
+      sendJson(res, 200, { ok: true, binding, result: ttsRes, state });
+      return;
+    }
+
+    // Real Lip-Sync Video Generation for a Shot
+    if (req.method === 'POST' && pathname === '/api/media/lipsync') {
+      const body = await readJsonBody(req);
+      const ep = (body?.episodeId && state.episodes.find((e) => e.id === body.episodeId)) || getActiveEpisode();
+      const shot = body?.shotId ? (ep?.shots || []).find((s) => s.id === body.shotId) : null;
+      const sourceVisualUrl = String(body?.sourceVisualUrl || shot?.previewUrl || '').trim();
+      let audioUrl = String(body?.audioUrl || shot?.dialogueAudioUrl || '').trim();
+      if (!audioUrl && ep && shot) {
+        const linkedAudio = (ep.audioClips || []).find((c) => c.shotId === shot.id && c.fileUrl);
+        if (linkedAudio) audioUrl = linkedAudio.fileUrl;
+      }
+      const mediaCfg = loadMediaProviderConfig(WORKSPACES_BASE);
+      const lipCfg = mediaCfg.lipsync && mediaCfg.lipsync.provider !== 'unconfigured'
+        ? mediaCfg.lipsync
+        : mediaCfg.video;
+      if (!lipCfg || lipCfg.provider === 'unconfigured') {
+        sendJson(res, 400, { ok: false, error: '尚未配置 Lip-Sync 通道，请前往「快速接入」配置可灵 LipSync 或 Fal Sync Lipsync 3' });
+        return;
+      }
+      const lipRes = await executeLipSyncTask({
+        sourceVisualUrl,
+        audioUrl,
+        providerConfig: lipCfg,
+        workspaceDir: activeWorkspaceDir,
+        filePrefix: `lipsync_${shot?.code || 'shot'}`,
+        durationSec: shot?.durationSec || body?.durationSec || 5,
+      });
+
+      if (shot) {
+        pushUndo();
+        shot.lipSync = true;
+        shot.lipSyncVideoUrl = lipRes.previewUrl;
+        shot.previewUrl = lipRes.previewUrl;
+        shot.mediaType = 'video';
+        shot.dirtyReason = '';
+        shot.costUsd = Number((Number(shot.costUsd || 0) + Number(lipRes.costUsd || 0)).toFixed(4));
+        shot.updatedAt = new Date().toISOString();
+        flushWorkspace();
+        broadcastState('lipsync_done');
+      }
+      sendJson(res, 200, { ok: true, result: lipRes, state });
+      return;
+    }
+
+    // Local Zero-Cost Onboarding Environment Probe (FFmpeg / ComfyUI / Ollama)
+    if (req.method === 'GET' && pathname === '/api/onboarding/probe') {
+      const mediaCfg = loadMediaProviderConfig(WORKSPACES_BASE);
+      const probe = await probeLocalOnboardingEnv({
+        comfyuiUrl: mediaCfg?.comfyui?.baseUrl || 'http://127.0.0.1:8188',
+      });
+      sendJson(res, 200, { ok: true, probe });
       return;
     }
 

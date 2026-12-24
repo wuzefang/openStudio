@@ -150,6 +150,13 @@ export interface Shot {
   notes: string;
   qcStatus?: 'pass' | 'needs_fix' | 'pending' | string;
   lipSync?: boolean;
+  endFrameUrl?: string;
+  generateAudio?: boolean;
+  dialogueAudioUrl?: string;
+  lipSyncVideoUrl?: string;
+  costUsd?: number;
+  dirtyReason?: string;
+  dirtyAt?: string;
   previz?: PrevizBlocking;
   dailiesNotes?: DailiesNote[];
 }
@@ -240,6 +247,8 @@ export interface AssetCard {
   episodeStates?: AssetEpisodeState[];
   consistencySeed?: string;
   voiceProfile: string;
+  voiceId?: string;
+  voiceProvider?: string;
   ownership: Ownership;
   previewUrl: string;
   scope?: 'project' | 'shared';

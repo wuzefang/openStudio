@@ -31,6 +31,7 @@ import {
 } from 'lucide-react';
 import { AppleSelect } from './AppleSelect';
 import { MediaPoolPanel, type MediaPoolPanelProps } from './MediaPoolPanel';
+import { SkillPackPanel } from './SkillPackPanel';
 import type {
   AssetCard,
   Episode,
@@ -1437,6 +1438,26 @@ export const AssetsView: React.FC<{
               >
                 SEED/LoRA: {asset.consistencySeed || 'LOCK-ANCHOR'} · 声线：{asset.voiceProfile || '未指定'}
               </div>
+              {asset.kind === 'character' && (
+                <div style={{ display: 'flex', alignItems: 'center', gap: 6, marginTop: 4 }}>
+                  <span style={{ fontSize: 11, color: 'var(--ink-secondary)', whiteSpace: 'nowrap' }}>
+                    TTS 音色 ID：
+                  </span>
+                  <input
+                    type="text"
+                    className="apple-input mono"
+                    style={{ height: 26, fontSize: 11 }}
+                    placeholder="如 male-qn-qingse / ElevenLabs voice_id"
+                    defaultValue={asset.voiceId || ''}
+                    onBlur={(e) => {
+                      const nextId = e.target.value.trim();
+                      if (nextId !== (asset.voiceId || '')) {
+                        void onUpdateAsset(asset.id, { voiceId: nextId });
+                      }
+                    }}
+                  />
+                </div>
+              )}
             </div>
           </details>
         </div>
@@ -2684,6 +2705,8 @@ export const SkillsMemoryView: React.FC<{
             </div>
           </div>
         </div>
+
+        <SkillPackPanel />
 
         <div className="surface-card" style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>

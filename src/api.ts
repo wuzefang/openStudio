@@ -1064,6 +1064,116 @@ export const api = {
     }),
   getOpenApiSpec: () => request<unknown>('/api/openapi.json'),
 
+  getSkillPacks: () =>
+    request<{
+      ok: boolean;
+      packs: Array<{
+        id: string;
+        name: string;
+        category: string;
+        description: string;
+        skills: Array<{ id: string; name: string; category: string; enabled: boolean; content: string }>;
+      }>;
+    }>('/api/skills/packs'),
+  exportSkillPack: () =>
+    request<{ schema: string; exportedAt: string; sourceProject: string; skills: SkillDoc[] }>('/api/skills/export'),
+  importSkillPack: (payload: Record<string, unknown>) =>
+    request<{ ok: boolean; added: number; updated: number; total: number; state: WorkspaceState }>('/api/skills/import', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  getBudgetSummary: (episodeId?: string) =>
+    request<{
+      ok: boolean;
+      episodeId: string;
+      summary: {
+        budgetCapUsd: number;
+        actualSpentUsd: number;
+        rerollCostUsd: number;
+        estimatedRemainingUsd: number;
+        projectedTotalUsd: number;
+        utilizationPct: number;
+        overBudget: boolean;
+        shotCount: number;
+        dirtyShotCount: number;
+        byModel: Array<{ model: string; spentUsd: number }>;
+        shotBreakdown: Array<{
+          shotId: string;
+          code: string;
+          title: string;
+          model: string;
+          durationSec: number;
+          spentUsd: number;
+          estimatedRemainingUsd: number;
+          dirty: boolean;
+          locked: boolean;
+        }>;
+      };
+    }>(`/api/budget/summary${episodeId ? `?episodeId=${encodeURIComponent(episodeId)}` : ''}`),
+  smartRouteShots: (payload: {
+    episodeId?: string;
+    shotId?: string;
+    budgetMode?: 'draft' | 'balanced' | 'cinema';
+    preferLocal?: boolean;
+    apply?: boolean;
+  }) =>
+    request<{
+      ok: boolean;
+      applied: boolean;
+      budgetMode: string;
+      routes: Array<{
+        shotId: string;
+        code: string;
+        title: string;
+        recommendedModel: string;
+        recommendedLabel: string;
+        tier: string;
+        reason: string;
+        maxReferenceImages: number;
+        supportsNativeAudio: boolean;
+        supportsFirstLastFrame: boolean;
+        needsLipSync?: boolean;
+        estimatedCostUsd: number;
+      }>;
+      state?: WorkspaceState;
+    }>('/api/shots/smart-route', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  synthesizeShotDialogue: (payload: { episodeId?: string; shotId?: string; text?: string; speaker?: string; voiceId?: string }) =>
+    request<{
+      ok: boolean;
+      binding?: { assetId: string | null; assetName: string; voiceId: string; voiceProvider: string };
+      result?: { previewUrl: string; durationSec: number; costUsd: number; provider: string; voiceId: string };
+      state?: WorkspaceState;
+      error?: string;
+    }>('/api/media/tts-dialogue', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  runShotLipSync: (payload: { episodeId?: string; shotId?: string; sourceVisualUrl?: string; audioUrl?: string; durationSec?: number }) =>
+    request<{
+      ok: boolean;
+      result?: { previewUrl: string; durationSec: number; costUsd: number; provider: string; model: string };
+      state?: WorkspaceState;
+      error?: string;
+    }>('/api/media/lipsync', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  probeOnboardingEnv: () =>
+    request<{
+      ok: boolean;
+      probe: {
+        checkedAt: string;
+        ffmpeg: { available: boolean; detail: string };
+        ffprobe: { available: boolean; detail: string };
+        comfyui: { available: boolean; url: string; detail: string };
+        ollama: { available: boolean; url: string; detail: string };
+        zeroCostReady: boolean;
+      };
+    }>('/api/onboarding/probe'),
+
   abortAgentChat: () =>
     authFetch('/api/agent/chat/abort', {
       method: 'POST',

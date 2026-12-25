@@ -33,6 +33,7 @@ import { AppleSelect } from './AppleSelect';
 import { MediaPoolPanel, type MediaPoolPanelProps } from './MediaPoolPanel';
 import { NovelSplitterModal } from './NovelSplitterModal';
 import { SkillPackPanel } from './SkillPackPanel';
+import { useI18n } from '../i18n';
 import type {
   AssetCard,
   Episode,
@@ -162,6 +163,7 @@ export const ScriptView: React.FC<{
   onWorkspaceUpdated,
   onToast,
 }) => {
+  const { t } = useI18n();
   const [draft, setDraft] = useState(episode.scriptMd);
   const [dirty, setDirty] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -355,7 +357,7 @@ export const ScriptView: React.FC<{
     <>
       <div className="stage-header">
         <div>
-          <h1 className="stage-title">剧本正文 ({episode.code})</h1>
+          <h1 className="stage-title">{t('剧本正文', 'Script')} ({episode.code})</h1>
         </div>
         <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
           <button
@@ -363,20 +365,20 @@ export const ScriptView: React.FC<{
             className="btn btn-secondary"
             data-testid="open-novel-splitter"
             onClick={() => setNovelModalOpen(true)}
-            title="粘贴小说章节或大纲，一键拆分多集、角色与分镜"
+            title={t('粘贴小说章节或大纲，一键拆分多集、角色与分镜', 'Paste chapters or outline to split into episodes, assets & shots')}
           >
             <BookOpen size={13} color="var(--accent)" />
-            小说拆剧
+            {t('小说拆剧', 'Split Story')}
           </button>
           {onAskAgent && (
             <button
               type="button"
               className="btn"
               onClick={() => onAskAgent(buildContextAgentPrompt())}
-              title="打开 AI 助手协助写剧本、润色或拆分集数"
+              title={t('打开 AI 助手协助写剧本、润色或拆分集数', 'Ask AI Director to write, polish, or break down scenes')}
             >
               <Sparkles size={13} color="var(--accent)" />
-              AI 帮写 / 拆场
+              {t('AI 帮写 / 拆场', 'AI Assist')}
             </button>
           )}
           <button
@@ -386,7 +388,7 @@ export const ScriptView: React.FC<{
             onClick={() => void handleSave()}
           >
             <Save size={13} />
-            {saving ? '保存中…' : dirty ? '保存剧本' : '已保存'}
+            {saving ? t('保存中…', 'Saving…') : dirty ? t('保存剧本', 'Save') : t('已保存', 'Saved')}
           </button>
         </div>
       </div>
@@ -401,7 +403,7 @@ export const ScriptView: React.FC<{
             tone: 'info',
             text: summary,
             jumpStage: onNavigateStage ? 'matrix' : undefined,
-            jumpLabel: '查看分集表',
+            jumpLabel: t('查看分集表', 'View Episodes'),
           });
         }}
       />
@@ -462,18 +464,24 @@ export const ScriptView: React.FC<{
                 onClick={() => scriptFileInputRef.current?.click()}
               >
                 {uploadingScript ? <Loader2 size={13} /> : <Upload size={13} />}
-                {uploadingScript ? '上传解析中…' : '上传剧本 (.docx / .txt / .md)'}
+                {uploadingScript
+                  ? t('上传解析中…', 'Parsing…')
+                  : t('上传剧本 (.docx / .txt / .md)', 'Upload Script (.docx / .txt / .md)')}
               </button>
 
               <button
                 type="button"
                 className="btn btn-sm"
                 disabled={isPipelineBusy || !draft.trim()}
-                title={!draft.trim() ? '请先上传或编写剧本正文' : '自动理解剧本、分集并提取场次拆解表'}
+                title={!draft.trim() ? t('请先上传或编写剧本正文', 'Write or upload a script first') : t('自动理解剧本、分集并提取场次拆解表', 'Parse script into scenes & breakdown')}
                 onClick={() => void handleIngestCurrent()}
               >
                 {understanding || extracting ? <Loader2 size={13} /> : <Wand2 size={13} />}
-                {understanding ? '解析拆场中…' : isEpisodic ? 'AI 理解并分集拆场' : 'AI 理解并拆场'}
+                {understanding
+                  ? t('解析拆场中…', 'Parsing…')
+                  : isEpisodic
+                    ? t('AI 理解并分集拆场', 'AI Parse & Split')
+                    : t('AI 理解并拆场', 'AI Parse Scenes')}
               </button>
             </div>
 

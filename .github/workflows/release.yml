@@ -178,21 +178,21 @@ jobs:
           prerelease: false
           generate_release_notes: true
           body: |
-            ## OpenStudio ${{ steps.meta.outputs.tag }} 桌面版发布
+            ## OpenStudio ${{ steps.meta.outputs.tag }} — Open-Source Cursor for Filmmaking & AI Video
 
-            **开箱即用的本地优先 AI 影视 / 漫剧 / 短剧 / 无限画布创作工作室**（内置 Node 24 LTS 与静态 FFmpeg / FFprobe 运行时，无需安装任何命令行环境）。
+            **Local-first AI filmmaking workstation** with bundled **Node 24 LTS + static FFmpeg/FFprobe**, **51 MCP tools** (Claude Code / Cursor / Codex), **EN / 中文 bilingual UI**, hybrid **BYOK + Local ComfyUI `$0`** smart routing, and **FCPXML 1.11 / CapCut** export.
 
-            ### 安装包下载
-            - **macOS (Apple Silicon 全系 M1–M6+)**：`OpenStudio-*-macos-arm64.dmg`
-            - **macOS (Intel)**：`OpenStudio-*-macos-x64.dmg`
-            - **Windows (64-bit)**：`OpenStudio_*_x64-setup.exe` 或 `.msi`
+            ### Downloads / 安装包下载
+            - **macOS (Apple Silicon M1–M6+)**：`OpenStudio-*-macos-arm64.dmg`
+            - **macOS (Intel x86_64)**：`OpenStudio-*-macos-x64.dmg`
+            - **Windows (64-bit)**：`OpenStudio_*_x64-setup.exe` / `.msi`
 
-            > **macOS 首次打开提示**：开源免费版暂未附带 Apple Developer 付费公证签名。如果双击提示“无法验证开发者”，右键应用选择「打开」或在终端执行 `xattr -cr /Applications/OpenStudio.app` 即可正常启动。
+            > **macOS first-launch tip / 首次打开提示**：Community builds are unsigned. Right-click `OpenStudio.app` → **Open**, or run `xattr -cr /Applications/OpenStudio.app`.
 
-            ### 核心特性
-            - **原生官方视频协议适配器**：原生支持火山方舟 Seedance 2.6（`content[]` 首尾帧/多图参考互斥）、Google Veo 3.1 GA（`veo-3.1-generate-001` LRO 轮询）、可灵 Kling 4.0（`AccessKey:SecretKey` 自动签发 HS256 JWT + 原生音效）
-            - **内置静态 FFmpeg / FFprobe**：开箱即用支持一键 MP4 成片合成、2 秒草稿预演、参考视频扒片抽帧与口型音视频合流
-            - **小说一键拆剧 + 10 套视觉画风锁**：粘贴小说章节/大纲一键拆出多集、角色与分镜，支持国漫厚涂、日漫赛璐璐、韩漫都市、3D 虚幻国风、35mm 电影实拍等 10 套一键锁定画风
-            - **全局并发渲染队列 & 全集角色配音**：后台并发执行批量出图/转视频/全集 TTS，支持单镜重试、任务取消与悬浮队列监控
-            - **通用 Agent 控制面（51 个 MCP 工具）+ Skill 包导入导出**：支持 Claude Code / Codex / Antigravity (AGY) / Cursor 协同，严格守护 `locked` 定稿红线
+            ### Highlights / 核心更新
+            - **Top-Bar `MCP · 51` Quick Connect**：1-click copy stdio/HTTP config for Claude Code, Cursor, Codex CLI & Antigravity + reveal local Git-friendly workspace folder
+            - **Bilingual `EN / 中文` UI + Global Starters**：System-language auto-detection + top-bar switcher, plus built-in `Cyberpunk Noir Trailer (MCP + Hybrid)` and `ComfyUI $0 Indie Short (100% Local)` templates
+            - **Native 2026 Video Protocols**：Volcengine Ark Seedance 2.6 (`content[]`), Google Veo 3.1 GA (`veo-3.1-generate-001` LRO), Kling 4.0 (auto HS256 JWT + native sound), Fal.ai & Local ComfyUI (`$0`)
+            - **Bundled Static FFmpeg / FFprobe + Pro NLE Export**：MP4 Master, 2s draft animatic, **DaVinci / FCPXML 1.11**, and self-contained **CapCut / 剪映** drafts
+            - **Concurrent Batch Queue, Novel Splitter & 10 Style Locks**：Background batch frames/video/TTS dubbing with per-shot retry, multi-episode story splitting, and 1-click visual style lock
           files: dist-release/*

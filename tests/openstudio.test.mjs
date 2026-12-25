@@ -372,3 +372,22 @@ describe('In-App Update Checker (server/appUpdater.mjs)', async () => {
     assert.equal(pickReleaseAssetForPlatform(assets, 'win32', 'x64')?.name, 'OpenStudio_0.1.2_x64-setup.exe');
   });
 });
+
+describe('Global English Starter Templates (server/templates.mjs)', async () => {
+  const { PROJECT_TEMPLATES, buildTemplateSeedData } = await import('../server/templates.mjs');
+
+  it('includes Cyberpunk Noir Trailer (with locked hero shot) and ComfyUI $0 Indie Short', () => {
+    assert.ok(PROJECT_TEMPLATES.some((t) => t.id === 'tpl_cyberpunk_noir_en'));
+    assert.ok(PROJECT_TEMPLATES.some((t) => t.id === 'tpl_comfyui_indie_en'));
+
+    const noir = buildTemplateSeedData('tpl_cyberpunk_noir_en');
+    assert.equal(noir.projectMeta.aspectRatio, '2.39:1');
+    assert.ok(noir.episode.shots.some((s) => s.ownership === 'locked'));
+    assert.ok(noir.episode.shots.some((s) => s.model === 'veo-3.1-generate-001'));
+    assert.ok(noir.episode.shots.some((s) => s.model === 'kling-v4-pro'));
+
+    const local = buildTemplateSeedData('tpl_comfyui_indie_en');
+    assert.equal(local.episode.estimatedCostUsd, 0);
+    assert.ok(local.episode.shots.every((s) => s.model.startsWith('comfyui-')));
+  });
+});

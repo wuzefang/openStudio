@@ -1,7 +1,7 @@
 {
   "name": "openstudio",
   "private": true,
-  "version": "0.1.4",
+  "version": "0.1.5",
   "description": "OpenStudio — The Open-Source, Local-First Cursor for Filmmaking & AI Video (51 MCP Tools · Node Canvas · Hybrid BYOK + ComfyUI $0 · Bundled FFmpeg)",
   "license": "Apache-2.0",
   "homepage": "https://wuzefang.github.io/openStudio/",

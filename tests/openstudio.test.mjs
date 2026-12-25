@@ -544,3 +544,120 @@ describe('Live-Action + AI Hybrid Film Workflow (server/hybridPipeline.mjs)', as
   });
 });
 
+describe('Open SKILL.md Engine & 4-Layer Prompt Composer (server/openSkillsEngine.mjs)', async () => {
+  const fs = await import('node:fs');
+  const os = await import('node:os');
+  const path = await import('node:path');
+  const {
+    CREW_ROLES,
+    parseSkillMarkdown,
+    serializeSkillMarkdown,
+    discoverAllOpenSkills,
+    saveProjectSkillFile,
+    deleteProjectSkillFile,
+    saveSkillPreferences,
+    composeSpecialistPrompt,
+  } = await import('../server/openSkillsEngine.mjs');
+
+  it('discovers all 14 built-in SKILL.md files (7 roles, 3 rhythm, 4 dialect) with rhythm cards opt-in', () => {
+    assert.equal(CREW_ROLES.length, 7);
+    const cat = discoverAllOpenSkills();
+    const roles = cat.skills.filter((s) => s.kind === 'role');
+    const rhythms = cat.skills.filter((s) => s.kind === 'rhythm');
+    const dialects = cat.skills.filter((s) => s.kind === 'dialect');
+    assert.equal(roles.length, 7);
+    assert.equal(rhythms.length, 3);
+    assert.equal(dialects.length, 4);
+    assert.ok(rhythms.every((r) => r.enabled === false), 'rhythm cards must be opt-in by default');
+  });
+
+  it('roundtrips YAML frontmatter with pacing block and supports project override, external mount & append/override/bypass modes', () => {
+    const tmpBase = fs.mkdtempSync(path.join(os.tmpdir(), 'openstudio-skills-'));
+    const wsDir = path.join(tmpBase, 'proj_a');
+    const extDir = path.join(tmpBase, 'nas_skills', 'wong-kar-wai');
+    fs.mkdirSync(wsDir, { recursive: true });
+    fs.mkdirSync(extDir, { recursive: true });
+
+    // External mounted NAS/Claude skill
+    const md = serializeSkillMarkdown({
+      name: 'wong-kar-wai-pace',
+      title: '王家卫抽帧慢镜节奏',
+      kind: 'rhythm',
+      roles: ['storyboard_dp'],
+      mode: 'append',
+      pacing: { avg_shot_sec: 4.5, hook_rule: '霓虹雨夜慢镜切入' },
+      description: '香港电影抽帧与独白节奏',
+      content: '# 王家卫节奏\n- 使用 18fps 抽帧慢镜与霓虹拖影。',
+    });
+    const reparsed = parseSkillMarkdown(md);
+    assert.equal(reparsed.name, 'wong-kar-wai-pace');
+    assert.equal(reparsed.pacing?.avg_shot_sec, 4.5);
+    assert.equal(reparsed.pacing?.hook_rule, '霓虹雨夜慢镜切入');
+    fs.writeFileSync(path.join(extDir, 'SKILL.md'), md, 'utf8');
+
+    // Mount external dir
+    saveSkillPreferences(tmpBase, { mountedDirs: [path.join(tmpBase, 'nas_skills')] });
+
+    // 1. Append mode: combines builtin storyboard-dp + mounted rhythm + project bible + memoryMd + Seedance dialect
+    const app = composeSpecialistPrompt({
+      roleId: 'storyboard_dp',
+      project: { styleBible: '35mm Kodak Vision3' },
+      memoryMd: '导演偏好克制冷暖对比',
+      workspaceDir: wsDir,
+      workspacesBase: tmpBase,
+      targetModel: 'doubao-seedance-2-6-pro',
+      modeOverride: 'append',
+    });
+    assert.equal(app.mode, 'append');
+    assert.ok(app.appliedSkills.some((s) => s.name === 'storyboard-dp'));
+    assert.ok(app.appliedSkills.some((s) => s.name === 'wong-kar-wai-pace' && s.source === 'mounted'));
+    assert.ok(app.appliedSkills.some((s) => s.name === 'dialect-seedance-2'));
+    assert.ok(app.systemPrompt.includes('王家卫抽帧慢镜节奏'));
+    assert.ok(app.systemPrompt.includes('导演偏好克制冷暖对比'));
+
+    // 2. Override mode: excludes built-in skills, uses ONLY user's custom skills
+    const ovr = composeSpecialistPrompt({
+      roleId: 'storyboard_dp',
+      workspaceDir: wsDir,
+      workspacesBase: tmpBase,
+      targetModel: 'doubao-seedance-2-6-pro',
+      modeOverride: 'override',
+    });
+    assert.equal(ovr.mode, 'override');
+    assert.ok(ovr.appliedSkills.every((s) => s.source !== 'builtin'));
+    assert.ok(ovr.appliedSkills.some((s) => s.name === 'wong-kar-wai-pace'));
+
+    // 3. Bypass mode: zero skills applied, bare contract only
+    const byp = composeSpecialistPrompt({
+      roleId: 'storyboard_dp',
+      workspaceDir: wsDir,
+      workspacesBase: tmpBase,
+      modeOverride: 'bypass',
+      extraContract: '{"shots":[]}',
+    });
+    assert.equal(byp.mode, 'bypass');
+    assert.equal(byp.appliedSkills.length, 0);
+    assert.ok(byp.systemPrompt.includes('{"shots":[]}'));
+
+    // 4. Project-local save & delete
+    const saved = saveProjectSkillFile({
+      workspaceDir: wsDir,
+      slug: 'asset-extractor',
+      title: '团队自定义资产提取规范',
+      kind: 'role',
+      roles: ['asset_extractor'],
+      content: '# 自定义资产提取\n- 仅输出写实风格角色锚点。',
+    });
+    assert.equal(saved.source, 'project');
+    const afterSave = discoverAllOpenSkills({ workspaceDir: wsDir, workspacesBase: tmpBase });
+    const overridden = afterSave.skills.find((s) => s.name === 'asset-extractor');
+    assert.equal(overridden?.source, 'project');
+    assert.equal(overridden?.overridesBuiltin, true);
+
+    const del = deleteProjectSkillFile({ workspaceDir: wsDir, slug: 'asset-extractor' });
+    assert.equal(del.ok, true);
+    fs.rmSync(tmpBase, { recursive: true, force: true });
+  });
+});
+
+

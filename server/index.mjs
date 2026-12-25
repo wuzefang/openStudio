@@ -88,6 +88,14 @@ import {
   parseNleTimelineToShots,
   extractLiveBridgeFrames,
 } from './hybridPipeline.mjs';
+import {
+  CREW_ROLES,
+  discoverAllOpenSkills,
+  saveProjectSkillFile,
+  deleteProjectSkillFile,
+  saveSkillPreferences,
+  composeSpecialistPrompt,
+} from './openSkillsEngine.mjs';
 import { parseLocalDocumentFile } from './docParser.mjs';
 import {
   extractIndustrialBreakdown,
@@ -5695,6 +5703,95 @@ const server = http.createServer(async (req, res) => {
         shots: parsed.shots,
         state,
       });
+      return;
+    }
+
+    // Open SKILL.md Engine: List all built-in + project + mounted external skills & preferences
+    if (req.method === 'GET' && pathname === '/api/open-skills') {
+      const catalog = discoverAllOpenSkills({
+        workspaceDir: activeWorkspaceDir,
+        workspacesBase: WORKSPACES_BASE,
+        stateSkills: state.skills || [],
+      });
+      sendJson(res, 200, { ok: true, ...catalog });
+      return;
+    }
+
+    // Open SKILL.md Engine: Save or fork a portable SKILL.md into <workspaceDir>/skills/<slug>/SKILL.md
+    if (req.method === 'POST' && pathname === '/api/open-skills/save') {
+      const body = await readJsonBody(req);
+      const saved = saveProjectSkillFile({
+        workspaceDir: activeWorkspaceDir,
+        slug: body?.slug || body?.name,
+        name: body?.name || body?.slug,
+        title: body?.title,
+        titleEn: body?.titleEn,
+        kind: body?.kind,
+        roles: body?.roles,
+        models: body?.models,
+        mode: body?.mode,
+        description: body?.description,
+        pacing: body?.pacing,
+        content: body?.content,
+        rawMarkdown: body?.rawMarkdown,
+      });
+      const catalog = discoverAllOpenSkills({
+        workspaceDir: activeWorkspaceDir,
+        workspacesBase: WORKSPACES_BASE,
+        stateSkills: state.skills || [],
+      });
+      sendJson(res, 200, { ok: true, skill: saved, catalog });
+      return;
+    }
+
+    // Open SKILL.md Engine: Delete a project-local SKILL.md folder
+    const openSkillDelMatch = pathname.match(/^\/api\/open-skills\/([^/]+)$/);
+    if (openSkillDelMatch && req.method === 'DELETE') {
+      const slug = decodeURIComponent(openSkillDelMatch[1]);
+      const delRes = deleteProjectSkillFile({ workspaceDir: activeWorkspaceDir, slug });
+      const catalog = discoverAllOpenSkills({
+        workspaceDir: activeWorkspaceDir,
+        workspacesBase: WORKSPACES_BASE,
+        stateSkills: state.skills || [],
+      });
+      sendJson(res, delRes.ok ? 200 : 404, { ...delRes, catalog });
+      return;
+    }
+
+    // Open SKILL.md Engine: Update mounted external skill dirs, per-role freedom modes (append/override/bypass) & skill toggles
+    if (req.method === 'POST' && pathname === '/api/open-skills/sources') {
+      const body = await readJsonBody(req);
+      const preferences = saveSkillPreferences(WORKSPACES_BASE, body || {});
+      const catalog = discoverAllOpenSkills({
+        workspaceDir: activeWorkspaceDir,
+        workspacesBase: WORKSPACES_BASE,
+        stateSkills: state.skills || [],
+      });
+      sendJson(res, 200, { ok: true, preferences, catalog });
+      return;
+    }
+
+    // Open SKILL.md Engine: Transparent Prompt Inspector (preview exact compiled system prompt for any crew role)
+    if (req.method === 'POST' && pathname === '/api/open-skills/preview-prompt') {
+      const body = await readJsonBody(req);
+      const roleId = String(body?.roleId || 'storyboard_dp');
+      const targetModel =
+        body?.targetModel ||
+        (roleId === 'asset_extractor' || roleId === 'concept_art'
+          ? state.providers?.defaultImageModel || 'seedream'
+          : state.providers?.defaultVideoModel || 'doubao-seedance-2-6-pro');
+      const composed = composeSpecialistPrompt({
+        roleId,
+        project: state.project,
+        bible: state.bible,
+        memoryMd: state.memoryMd || '',
+        stateSkills: state.skills || [],
+        workspaceDir: activeWorkspaceDir,
+        workspacesBase: WORKSPACES_BASE,
+        targetModel,
+        modeOverride: body?.modeOverride || '',
+      });
+      sendJson(res, 200, { ok: true, ...composed });
       return;
     }
 

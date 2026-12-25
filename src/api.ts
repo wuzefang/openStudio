@@ -1370,6 +1370,106 @@ export const api = {
       body: JSON.stringify(payload),
     }),
 
+  // Open SKILL.md Engine & Transparent Prompt Composer
+  getOpenSkills: () =>
+    request<{
+      ok: boolean;
+      skills: Array<{
+        id: string;
+        name: string;
+        slug: string;
+        title: string;
+        titleEn: string;
+        description: string;
+        kind: 'role' | 'rhythm' | 'dialect' | 'custom';
+        roles: string[];
+        models: string[];
+        mode: 'append' | 'override';
+        enabled: boolean;
+        enabledByDefault: boolean;
+        overridesBuiltin: boolean;
+        pacing?: Record<string, string | number | boolean> | null;
+        content: string;
+        rawMarkdown: string;
+        source: 'project' | 'mounted' | 'workspace_state' | 'builtin';
+        sourceLabel: string;
+        filePath: string;
+        editable: boolean;
+      }>;
+      roles: Array<{ id: string; zh: string; en: string; defaultSkill: string }>;
+      preferences: {
+        mountedDirs: string[];
+        mountUserSkills: boolean;
+        mountClaudeSkills: boolean;
+        mountCodexSkills: boolean;
+        roleModes: Record<string, 'append' | 'override' | 'bypass'>;
+        skillToggles: Record<string, boolean>;
+      };
+      externalPresets: Array<{ id: string; label: string; dir: string; key: string; exists: boolean }>;
+    }>('/api/open-skills'),
+  saveOpenSkill: (payload: {
+    slug?: string;
+    name?: string;
+    title?: string;
+    titleEn?: string;
+    kind?: 'role' | 'rhythm' | 'dialect' | 'custom';
+    roles?: string[];
+    models?: string[];
+    mode?: 'append' | 'override';
+    description?: string;
+    pacing?: Record<string, string | number | boolean> | null;
+    content?: string;
+    rawMarkdown?: string;
+  }) =>
+    request<{ ok: boolean; skill: any; catalog: any }>('/api/open-skills/save', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  deleteOpenSkill: (slug: string) =>
+    request<{ ok: boolean; slug?: string; catalog?: any; error?: string }>(
+      `/api/open-skills/${encodeURIComponent(slug)}`,
+      { method: 'DELETE' }
+    ),
+  updateOpenSkillSources: (patch: {
+    mountedDirs?: string[];
+    mountUserSkills?: boolean;
+    mountClaudeSkills?: boolean;
+    mountCodexSkills?: boolean;
+    roleModes?: Record<string, 'append' | 'override' | 'bypass'>;
+    skillToggles?: Record<string, boolean>;
+  }) =>
+    request<{ ok: boolean; preferences: any; catalog: any }>('/api/open-skills/sources', {
+      method: 'POST',
+      body: JSON.stringify(patch),
+    }),
+  previewSpecialistPrompt: (payload: {
+    roleId: string;
+    targetModel?: string;
+    modeOverride?: 'append' | 'override' | 'bypass';
+  }) =>
+    request<{
+      ok: boolean;
+      roleId: string;
+      roleTitle: string;
+      mode: 'append' | 'override' | 'bypass';
+      systemPrompt: string;
+      appliedSkills: Array<{
+        id: string;
+        name: string;
+        title: string;
+        titleEn: string;
+        kind: string;
+        source: string;
+        sourceLabel: string;
+        mode: string;
+      }>;
+      pacingSummary: Record<string, unknown> | null;
+      charCount: number;
+    }>('/api/open-skills/preview-prompt', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
   abortAgentChat: () =>
     authFetch('/api/agent/chat/abort', {
       method: 'POST',

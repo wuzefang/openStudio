@@ -70,7 +70,7 @@ export const BUILTIN_SKILL_PACKS = Object.freeze([
     id: 'pack_smart_cost_routing',
     name: '多模型智能路由 · 控本提质制片策略',
     category: 'production',
-    description: '按镜头类型自动分级调度模型：草稿用 Turbo/Flash 省钱试错，对白走 Veo 3.1，打戏走 Kling 3.0，多角锁脸走 Seedance 2.x。',
+    description: '按镜头类型自动分级调度模型：草稿用 Turbo/Flash 省钱试错，对白走 Veo 3.1，打戏走 Kling 4.0，实拍混制走 Kling O1 / Aleph，多角锁脸走 Seedance 2.6。',
     skills: [
       {
         id: 'skill_smart_cost_routing',
@@ -80,7 +80,7 @@ export const BUILTIN_SKILL_PACKS = Object.freeze([
         content:
           '# Skill: 多模型分级路由与预算红线\n\n' +
           '- 批量出片前先执行草稿档静帧审图，未锁定的分镜禁止直接跑 4K 视频。\n' +
-          '- 对白近景/口型镜头优先路由 Veo 3.1 或配音+LipSync；高动态打戏路由 Kling 3.0；多角色锁脸路由 Seedance 2.x。\n' +
+          '- 对白近景/口型镜头优先路由 Veo 3.1 或配音+LipSync；高动态打戏路由 Kling 4.0；实拍混制路由 Kling O1 / Runway Aleph；多角色锁脸路由 Seedance 2.6。\n' +
           '- 单集预计超出预算上限（budgetCapUsd）时自动切换非关键空镜为 Turbo/Flash 档位。',
       },
     ],

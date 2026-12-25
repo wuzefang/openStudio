@@ -15,6 +15,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { parseDocumentBuffer } from './docParser.mjs';
 import { callSingleTurnVision } from './agent/providers.mjs';
+import { composeSpecialistPrompt } from './openSkillsEngine.mjs';
 
 const NON_SPEAKER_LABELS = new Set([
   '场次', '场景', '时间', '地点', '人物', '角色', '演员', '出镜', '道具', '服装', '服化道',
@@ -798,10 +799,22 @@ export async function ingestAndSplitScript({
         .join('\n\n---\n\n')
         .slice(0, 7500);
 
+      const wsDir = state?.project?.workspaceDir || '';
+      const composedBreakdown = composeSpecialistPrompt({
+        roleId: 'script_breakdown',
+        project: state?.project,
+        bible: state?.bible,
+        memoryMd: state?.memoryMd || '',
+        stateSkills: state?.skills || [],
+        workspaceDir: wsDir,
+        workspacesBase: wsDir ? path.dirname(wsDir) : '',
+        extraContract:
+          '请根据输入剧本严格输出 JSON，不要输出任何额外说明或 Markdown 以外的文字。JSON 结构：{"logline":"一句话核心故事梗概(<=90字)","genre":"题材类型(如悬疑推理/都市商战/古装仙侠)","theme":"核心主题","visualBible":"视觉影调与镜头风格规范(<=120字)","episodeSummaries":[{"index":1,"title":"分集标题","logline":"单集梗概与钩子(<=70字)","primaryLocation":"主场景名"}]}',
+      });
+
       const aiRes = await callSingleTurnVision({
         cfg: agentConfig,
-        systemPrompt:
-          '你是资深影视制片统筹与剧本分析专家。请根据输入剧本严格输出 JSON，不要输出任何额外说明或 Markdown 以外的文字。JSON 结构：{"logline":"一句话核心故事梗概(<=90字)","genre":"题材类型(如悬疑推理/都市商战/古装仙侠)","theme":"核心主题","visualBible":"视觉影调与镜头风格规范(<=120字)","episodeSummaries":[{"index":1,"title":"分集标题","logline":"单集梗概与钩子(<=70字)","primaryLocation":"主场景名"}]}',
+        systemPrompt: composedBreakdown.systemPrompt,
         userText: `共 ${splits.length} 集，文件名：${safeName}\n\n${epPreview}`,
         images: [],
         maxTokens: 1600,
@@ -1100,10 +1113,22 @@ export async function extractAssetsFromScripts({
       const directiveHeader = bibleDirective.promptBlock
         ? `【全剧世界观与视觉基准（所有资产 visualAnchor 必须严格继承）】\n${bibleDirective.promptBlock}\n\n`
         : '';
+      const wsDir = state?.project?.workspaceDir || '';
+      const composedAsset = composeSpecialistPrompt({
+        roleId: 'asset_extractor',
+        project: state?.project,
+        bible: state?.bible,
+        memoryMd: state?.memoryMd || '',
+        stateSkills: state?.skills || [],
+        workspaceDir: wsDir,
+        workspacesBase: wsDir ? path.dirname(wsDir) : '',
+        targetModel: state?.providers?.defaultImageModel || 'seedream',
+        extraContract:
+          '严格输出 JSON，不要输出额外说明：{"characters":[{"name":"","role":"","summary":"","visualAnchor":"外貌、服装、气质、标志性配饰","voiceProfile":"声线质感与情绪语态"}],"scenes":[{"name":"","role":"","summary":"","visualAnchor":"空间建筑、材质、主光影色温"}],"props":[{"name":"","role":"","summary":"","visualAnchor":"材质细节与戏剧功能"}]}',
+      });
       const aiRes = await callSingleTurnVision({
         cfg: agentConfig,
-        systemPrompt:
-          '你是影视美术指导与选角导演。请根据全剧世界观与视觉基准、剧本片段和候选资产列表，为每个角色、场景、道具补全影视级视觉锚点与声音特征（严格统一时代质感、服装材质、光影色温与世界观设定）。严格输出 JSON：{"characters":[{"name":"","role":"","summary":"","visualAnchor":"外貌、服装、气质、标志性配饰","voiceProfile":"声线质感与情绪语态"}],"scenes":[{"name":"","role":"","summary":"","visualAnchor":"空间建筑、材质、主光影色温"}],"props":[{"name":"","role":"","summary":"","visualAnchor":"材质细节与戏剧功能"}]}',
+        systemPrompt: composedAsset.systemPrompt,
         userText: `${directiveHeader}候选角色：${candidateChars.map((c) => c.name).join('、') || '无'}\n候选场景：${candidateScenes.map((s) => s.name).join('、') || '无'}\n候选道具：${candidateProps.map((p) => p.name).join('、') || '无'}\n\n剧本节选：\n${excerpt}`,
         images: [],
         maxTokens: 1800,
@@ -1596,10 +1621,23 @@ export async function generateStoryboardFromScript({
         ? `【全剧世界观与视觉基准（所有镜头提示词必须严格继承）】\n${bibleDirective.promptBlock}\n`
         : '';
 
+      const wsDir = state?.project?.workspaceDir || '';
+      const composedStoryboard = composeSpecialistPrompt({
+        roleId: 'storyboard_dp',
+        project: state?.project,
+        bible: state?.bible,
+        memoryMd: state?.memoryMd || '',
+        stateSkills: state?.skills || [],
+        workspaceDir: wsDir,
+        workspacesBase: wsDir ? path.dirname(wsDir) : '',
+        targetModel: state?.providers?.defaultVideoModel || 'doubao-seedance-2-6-pro',
+        extraContract:
+          '严格输出 JSON，不要输出额外说明：{"shots":[{"scene":"所属场次","title":"镜头标题","framing":"景别","cameraMove":"运镜","durationSec":3.5,"speaker":"说话人(无对白留空)","dialogue":"台词(无则留空)","visualPrompt":"含@角色名和@场景名的关键帧提示词","videoPrompt":"含@角色名和@场景名的视频动态提示词","audioNote":"音效与对白备注","castNames":["角色名"]}]}。',
+      });
+
       const aiRes = await callSingleTurnVision({
         cfg: agentConfig,
-        systemPrompt:
-          '你是资深影视分镜导演。请根据全剧世界观与视觉基准、剧本和资产库严格输出 JSON：{"shots":[{"scene":"所属场次","title":"镜头标题","framing":"景别","cameraMove":"运镜","durationSec":3.5,"speaker":"说话人(无对白留空)","dialogue":"台词(无则留空)","visualPrompt":"含@角色名和@场景名的中文关键帧提示词","videoPrompt":"含@角色名和@场景名的视频动态提示词","audioNote":"音效与对白备注","castNames":["角色名"]}]}。规则：1) visualPrompt 与 videoPrompt 必须显式使用 @角色名 / @场景名 绑定资产；2) 中文对白时长严格按 3.5~4.5 字/秒计算（2.5s~8s）；3) 所有镜头必须严格继承全剧世界观与视觉风格基准（色调、光影、时代质感与构图语言统一）。',
+        systemPrompt: composedStoryboard.systemPrompt,
         userText: `${directiveHeader}项目画幅：${state.project?.aspectRatio || '16:9'}\n已有角色资产：${charList || '无'}\n已有场景资产：${sceneList || '无'}\n${countHint}\n\n本集剧本（${ep.code} ${ep.title}）：\n${scriptMd.slice(0, 7000)}`,
         images: [],
         maxTokens: 2400,

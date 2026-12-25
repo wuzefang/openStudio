@@ -190,9 +190,9 @@ jobs:
             > **macOS first-launch tip / 首次打开提示**：Community builds are unsigned. Right-click `OpenStudio.app` → **Open**, or run `xattr -cr /Applications/OpenStudio.app`.
 
             ### Highlights / 核心更新
-            - **Top-Bar `MCP · 51` Quick Connect**：1-click copy stdio/HTTP config for Claude Code, Cursor, Codex CLI & Antigravity + reveal local Git-friendly workspace folder
-            - **Bilingual `EN / 中文` UI + Global Starters**：System-language auto-detection + top-bar switcher, plus built-in `Cyberpunk Noir Trailer (MCP + Hybrid)` and `ComfyUI $0 Indie Short (100% Local)` templates
-            - **Native 2026 Video Protocols**：Volcengine Ark Seedance 2.6 (`content[]`), Google Veo 3.1 GA (`veo-3.1-generate-001` LRO), Kling 4.0 (auto HS256 JWT + native sound), Fal.ai & Local ComfyUI (`$0`)
-            - **Bundled Static FFmpeg / FFprobe + Pro NLE Export**：MP4 Master, 2s draft animatic, **DaVinci / FCPXML 1.11**, and self-contained **CapCut / 剪映** drafts
-            - **Concurrent Batch Queue, Novel Splitter & 10 Style Locks**：Background batch frames/video/TTS dubbing with per-shot retry, multi-episode story splitting, and 1-click visual style lock
+            - **Open `SKILL.md` Engine (`agentskills.io` standard)**: 14 built-in skills (7 crew specialist roles, 3 opt-in rhythm & craft cards, 4 2026 model dialects), external/NAS/`~/.claude/skills`/`~/.codex/skills` directory mounting, per-role `Append / Override / Bypass` freedom switches, and a transparent live **Prompt Inspector**
+            - **Live-Action + AI Hybrid Pipeline & Dual-Track NLE Roundtrip**: 4-mode shot triage (`live_plate` / `hybrid_v2v` / `pure_ai` / `ai_pickup`), Edit-First V2V (Runway Gen-4 Aleph / Kling O1 / ComfyUI), Raw vs AI Wipe QC, FFmpeg `Source In/Out + Handles` precision plate trimmer, and Dual-Track `.otio` + `FCPXML 1.11` roundtrip
+            - **Zero-Copy NAS Storage & Direct NLE Rough-Cut Ingest**: Cross-platform macOS ↔ Windows ↔ Linux NAS path mapping, 1-click 5-tier studio directory tree (`00_SKILLS` → `05_DELIVERABLES`), Watch Folder + 720p H.264 proxy queue, homepage direct `.otio`/`.fcpxml` project ingest (skip script), and **2026 AI Provenance & Compliance Disclosure Report (JSON/CSV/MD)**
+            - **Pre-Script Concept Art, Lookdev & Grouped Stripboard**: Moodboard & location scouting wall, multi-version `v1/v2/v3` asset approval locks, standalone HTML Lookbook pitch deck export, on-set Plate Pack metadata (Slate/Take, Log color space, Clean Plate, Gray-Ball), and auto-grouped Shooting Stripboard
+            - **Zero-Cloud LAN Frame-Accurate Review & NLE Markers**: 1-click PIN-protected LAN review link (iPad/phone/laptop ready), J/K/L SMPTE 24fps stepping, Canvas draw-on-frame overlays, V1/V2 compare, and DaVinci Resolve / Premiere Timeline Markers (`CSV + CMX 3600 EDL`)
           files: dist-release/*

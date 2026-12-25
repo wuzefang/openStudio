@@ -1,78 +1,144 @@
+<div align="center">
+
 # OpenStudio
 
-> 支持无限画布的短剧 · 影视剧 · 影片级本地创作工作室  
-> *Local-first AI-Native Desktop Creative Workstation for Short Dramas, Film/TV Production & Infinite Canvas Workflows.*
+### The Open-Source, Local-First **Cursor for Filmmaking & AI Video**
+
+*Edit video projects like codebases — local Git-friendly workspace, infinite node canvas + storyboard, **51 MCP tools** for Claude Code / Cursor / Codex, hard `locked` shot protection, and **BYOK + Local ComfyUI `$0`** hybrid routing.*
 
 [![Download Desktop](https://img.shields.io/badge/Download-macOS%20%2F%20Windows-0a84ff?style=for-the-badge)](https://wuzefang.github.io/openStudio/)
-[![GitHub Releases](https://img.shields.io/github/v/release/wuzefang/openStudio?style=for-the-badge&color=34d399)](https://github.com/wuzefang/openStudio/releases/latest)
+[![GitHub Release](https://img.shields.io/github/v/release/wuzefang/openStudio?style=for-the-badge&color=34d399)](https://github.com/wuzefang/openStudio/releases/latest)
+[![CI](https://img.shields.io/github/actions/workflow/status/wuzefang/openStudio/ci.yml?style=for-the-badge&label=CI)](https://github.com/wuzefang/openStudio/actions/workflows/ci.yml)
+[![License](https://img.shields.io/badge/License-Apache%202.0-f59e0b?style=for-the-badge)](./LICENSE)
 
-OpenStudio 是一个 **本地优先、Human + Agent 同权** 的开源桌面级 AI 视听创作工作台——既支持普通创作者**直接下载桌面安装包开箱即用**，也支持开发者拉取源码二次开发。
+**English** · [简体中文](./README.zh-CN.md) · [Download Page](https://wuzefang.github.io/openStudio/) · [Releases](https://github.com/wuzefang/openStudio/releases/latest)
 
-## 一键下载桌面版（推荐创作者）
+</div>
 
-👉 **下载官网页**：[https://wuzefang.github.io/openStudio/](https://wuzefang.github.io/openStudio/)  
-👉 **GitHub Releases 全部安装包**：[https://github.com/wuzefang/openStudio/releases/latest](https://github.com/wuzefang/openStudio/releases/latest)
+---
 
-| 平台 | 安装包 | 说明 |
+## Why OpenStudio?
+
+Closed web AI video platforms lock your media behind proprietary credits and single-vendor models. Raw ComfyUI gives you power, but no project structure for scripts, character consistency, cost tracking, or NLE delivery.
+
+**OpenStudio bridges the gap — treat a film or series like a local software repository:**
+
+| Capability | Closed Web SaaS (Runway / Kling / Dreamina) | Raw ComfyUI | **OpenStudio** |
+| :--- | :---: | :---: | :---: |
+| **100% Local Files & Git-Friendly Project** | ❌ | Partial | ✅ `workspace.json` + `script.md` + `AGENTS.md` |
+| **Mix Multiple Video Models in One Project** | ❌ Locked to 1 vendor | Local only | ✅ Seedance 2.6 + Kling 4.0 + Veo 3.1 + ComfyUI `$0` |
+| **Coding Agent Co-Editing (MCP)** | ❌ | ❌ | ✅ **51 MCP Tools** (Claude Code / Cursor / Codex / AGY) |
+| **Hard `locked` Shot Redline & Approval Queue** | ❌ | ❌ | ✅ Agents can never overwrite human-locked finals |
+| **Per-Shot Cost Ledger & Dirty Propagation** | ❌ | ❌ | ✅ Track spend/rerolls; asset edits flag downstream shots |
+| **Zero-Setup Pro NLE Export** | MP4 only | Manual | ✅ **Bundled FFmpeg** + **FCPXML 1.11** (DaVinci/FCP) + **CapCut/Jianying** |
+
+---
+
+## Connect Claude Code / Cursor / Codex in 30 Seconds
+
+Every OpenStudio workspace automatically maintains `STUDIO_CONTEXT.md` and `AGENTS.md`, and exposes **51 unified MCP (Model Context Protocol 2025-03-26)** tools over stdio or HTTP.
+
+### Claude Code / Cursor / Antigravity (`mcpServers`)
+
+```json
+{
+  "mcpServers": {
+    "openstudio": {
+      "command": "node",
+      "args": ["/path/to/openStudio/server/mcp-stdio.mjs"],
+      "env": {
+        "AUTEUR_URL": "http://127.0.0.1:4789"
+      }
+    }
+  }
+}
+```
+
+Once connected, tell your coding agent:
+> *"Read `STUDIO_CONTEXT.md`, split my outline into 3 episodes, lock a Neo-Noir style, route dialogue close-ups to Veo 3.1 and chase shots to Kling 4.0, then queue keyframe generation without touching any `locked` shots."*
+
+---
+
+## Architecture
+
+```mermaid
+flowchart LR
+  H["Human Director\n(Desktop UI / Canvas / Deck)"] <--> Core["OpenStudio Local Core\n(Node 24 · SQLite · Batch Queue · Cost Ledger)"]
+  A["External Agents\n(Claude Code · Cursor · Codex · AGY)"] <-->|"51 MCP Tools (stdio/HTTP)"| Core
+  Core -->|"Smart Model Router"| Cloud["Cloud BYOK\n(Ark Seedance 2.6 · Veo 3.1 GA · Kling 4.0 · Fal · OpenAI)"]
+  Core -->|"$0 Local Route"| Local["Local Runtime\n(ComfyUI Flux/Wan/LTX · Ollama · CosyVoice)"]
+  Core -->|"Bundled Static FFmpeg"| Export["Pro Delivery\n(MP4 Master · FCPXML 1.11 · CapCut/Jianying)"]
+```
+
+---
+
+## Desktop Installers (Zero CLI Required)
+
+Every desktop installer bundles **Node 24 LTS** + **static FFmpeg & FFprobe** — double-click to launch, zero terminal setup required.
+
+👉 **Landing Page:** [https://wuzefang.github.io/openStudio/](https://wuzefang.github.io/openStudio/)  
+👉 **All Releases:** [https://github.com/wuzefang/openStudio/releases/latest](https://github.com/wuzefang/openStudio/releases/latest)
+
+| Platform | Installer | Notes |
 | :--- | :--- | :--- |
-| **macOS (Apple Silicon 全系)** | `OpenStudio-*-macos-arm64.dmg` | 原生 `arm64` 支持 M1–M6 及后续全系 M 芯片（含 macOS 27），内置 Node 24 LTS 运行时，拖入「应用程序」双击即用 |
-| **macOS (Intel)** | `OpenStudio-*-macos-x64.dmg` | 适配 Intel 芯片 Mac，内置 Node 24 LTS 运行时 |
-| **Windows (64-bit)** | `OpenStudio_*_x64-setup.exe` / `.msi` | Tauri v2 桌面安装包，内置 Node 24 LTS 与 DPAPI 密钥保险箱 |
+| **macOS (Apple Silicon M1–M6+)** | `OpenStudio-*-macos-arm64.dmg` | Native `arm64`, bundled Node 24 LTS + static FFmpeg/FFprobe |
+| **macOS (Intel)** | `OpenStudio-*-macos-x64.dmg` | `x86_64`, bundled Node 24 LTS + static FFmpeg/FFprobe |
+| **Windows (64-bit)** | `OpenStudio_*_x64-setup.exe` / `.msi` | Tauri v2 installer, bundled Node 24 LTS + static FFmpeg/FFprobe + DPAPI vault |
 
-> **macOS 首次启动提示**：开源社区版未附带付费 Apple 公证签名。若系统拦截，右键 `OpenStudio.app` 选择「打开」，或在终端运行一次 `xattr -cr /Applications/OpenStudio.app`。
-
----
-
-## 核心架构与特性
-
-### 1. 剧集工作台 vs 自由画布清晰分流
-- **剧集 / 影片工作台**：左侧可折叠经典桌面工作台导航栏，打通 **剧本与分集（剧本正文 / 分集与顺场表 / 扒片参考）**、**资产库**、**分镜台**、**无限画布**、**审片与剪辑**、**本地素材**、**导出管理**，并自带多集目录与快速新建分集。
-- **自由画布工作台**：零剧集干扰的纯净沉浸工作台，支持多模态节点自由连线与实验。
-
-### 2. Cinema Studio 光学栈 + 12 张 DoP 视觉运镜卡 + Popcorn 两阶段并发出片
-- **Cinema Studio 导演光学台**：6 款电影机身/胶片（ARRI Alexa 35、35mm Kodak 500T、RED V-Raptor 等）、6 档定焦镜段、5 档光圈、6 套片场布光，搭配 **12 张带矢量轨迹图的 DoP 视觉运镜卡**（缓推、希区柯克变焦、360° 环绕、FPV 穿越、子弹时间等），按目标视频模型方言自动编译提示词。
-- **Popcorn 两阶段并发出片 + `@资产` 多图锁脸**：第 1 阶段批量并发出关键静帧（自动注入上游图 + `@角色/@场景` 多图参考，最多 4 张）→ 人类审图锁定定稿 → 第 2 阶段自动带入关键帧作为首帧批量转视频。
-
-### 3. 1 分钟快速接入 6 大主流模型 + 通用 Agent 控制面（51 个 MCP 工具）
-- **1 分钟快速接入**：内置火山方舟（Seedream / Seedance）、Google Gemini（Nano Banana 原生多图参考）、可灵 Kling、OpenAI / OneAPI 中转、Fal.ai 与本机 `$0` ComfyUI 预设，选厂商填 1 个 Key 即可出片；同时保留折叠式开发者高级自定义 REST / JSON 模板中心。
-- **外部 Agent 通用协同**：每次工程保存自动同步 `STUDIO_CONTEXT.md` 与 `AGENTS.md`，完整暴露 **51 个统一 MCP JSON-RPC 工具**（含 `director_production_brief`、`episode_bootstrap_pipeline` 高层垂直导演入口），支持 **Claude Code、Codex CLI、Antigravity (AGY)、Cursor** 一键接入，并严格守护 `locked` 定稿红线与 Co-pilot 审批队列。
-
-### 4. 本地优先存储与自包含专业交付
-- **本地存储 + 会话鉴权**：所有工程文件（`workspace.json`、`script.md`、`STUDIO_CONTEXT.md`、`AGENTS.md`）与 SQLite 索引 100% 落在本地，API Key 经本机保险箱加密落盘；本地 HTTP/MCP 控制面默认开启会话令牌与严格 Origin/Host 护栏。
-- **自包含专业交付**：一键导出 **剪映专业版草稿**（含 `draft_content.json`、`draft_meta_info.json`、`draft_settings` 及 `Resources/` 素材包，未出图镜头自动生成标准 PNG 占位卡）、**FCPXML 1.11**、成片 MP4、2 秒动态预演、分镜图包与混音 MP3。
+> **macOS first-launch note:** Community builds are unsigned. If macOS Gatekeeper warns on first open, right-click `OpenStudio.app` → **Open**, or run `xattr -cr /Applications/OpenStudio.app`.
 
 ---
 
-## 开发者从源码运行（Node 22+）
+## Core Capabilities
+
+- **Dual Workspace Modes:** Switch seamlessly between **Series / Film Studio** (Script → Assets → Storyboard → Review → Timeline) and a distraction-free **Infinite Node Canvas** without losing project data.
+- **Native 2026 Video Protocols:** First-class protocol adapters for **Volcengine Ark Seedance 2.6** (native `content[]` first/last frame vs multi-ref), **Google Veo 3.1 GA** (`veo-3.1-generate-001` LRO polling), **Kling 4.0** (auto HS256 JWT signing for `AccessKey:SecretKey` + native sound), **Fal.ai**, **OpenAI**, and **Local ComfyUI (`$0`)**.
+- **Smart Shot Router & Cost Ledger:** Auto-assigns models per shot type (dialogue close-ups, action, establishing, `$0` local draft), tracks actual + reroll costs, and flags downstream shots dirty whenever a character or scene asset changes.
+- **Cinema Studio Optical Stack & Multi-Take Compare:** 6 camera/film stocks, focal lengths, apertures, lighting presets, 12 DoP motion cards, side-by-side multi-take A/B compare, inpaint/reroll, and extend.
+- **Novel-to-Episodes Splitter & 10 Visual Style Locks:** Paste chapters or outlines to generate multi-episode scripts, extracted characters, and shots with 1-click visual style locking.
+- **Concurrent Batch Queue & Episode Dubbing:** Background worker queue for batch keyframes, batch video, and character-bound TTS dubbing with per-shot retry and cancel.
+- **Pro NLE & Master Export:** Export **FCPXML 1.11** (DaVinci Resolve / Final Cut Pro / Premiere Pro), **CapCut / Jianying** self-contained drafts, 2-second draft animatics, or full **MP4 masters** via bundled FFmpeg.
+- **Bilingual UI (`EN / 中文`):** Auto-detects system language with 1-click toggle in the top bar.
+
+---
+
+## Run from Source (Node 22+)
 
 ```bash
 git clone https://github.com/wuzefang/openStudio.git
 cd openStudio
 pnpm install
 
-# 开发模式（UI: http://localhost:1420 · API: http://127.0.0.1:4789）
+# Development mode (UI: http://localhost:1420 · API: http://127.0.0.1:4789)
 pnpm dev
+
+# Production single-process mode (http://127.0.0.1:4789)
+pnpm build && pnpm start
 ```
 
-生产单进程启动（前后端合一，访问 `http://127.0.0.1:4789`）：
+### Tests, Evals & Packaging
 
 ```bash
-pnpm build
-pnpm start
-```
+# Run unit test suite
+pnpm test
 
-## 验证与桌面端本地打包
-
-```bash
-# 生产构建（TypeScript 类型检查 + Vite 打包）
+# Type-check & production Vite build
 pnpm build
 
-# 运行原生 Creative Agent 评测套件（8 项核心能力）
+# Run Native Creative Agent evaluation suite (8/8 checks)
 node scripts/eval-agent.mjs
 
-# macOS 本地一键打包独立 OpenStudio.app 与可拖拽安装的 .dmg（无需 Rust）
+# Build standalone macOS .app & .dmg locally
 pnpm build:mac
 
-# Tauri v2 跨平台打包（需安装 Rust 工具链）
+# Build cross-platform desktop installers via Tauri v2
 pnpm tauri:build
 ```
+
+---
+
+## Contributing & License
+
+Contributions, custom provider adapters, Skill packs, and MCP workflow integrations are welcome! See [CONTRIBUTING.md](./CONTRIBUTING.md) to get started.
+
+Licensed under the [Apache-2.0 License](./LICENSE).

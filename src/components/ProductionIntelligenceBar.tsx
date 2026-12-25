@@ -17,6 +17,7 @@ import {
   Volume2,
 } from 'lucide-react';
 import { api } from '../api';
+import { useI18n } from '../i18n';
 import type { CanvasNode, Shot, WorkspaceState } from '../types';
 import { triggerBatchJobsRefresh } from './BatchQueueDrawer';
 import { TakeCompareModal } from './TakeCompareModal';
@@ -40,6 +41,7 @@ export const ProductionIntelligenceBar: React.FC<ProductionIntelligenceBarProps>
   onWorkspaceUpdated,
   onToast,
 }) => {
+  const { t } = useI18n();
   const [expanded, setExpanded] = useState(false);
   const [compareOpen, setCompareOpen] = useState(false);
   const [budgetMode, setBudgetMode] = useState<'draft' | 'balanced' | 'cinema'>('balanced');
@@ -98,10 +100,15 @@ export const ProductionIntelligenceBar: React.FC<ProductionIntelligenceBarProps>
     try {
       const res = await api.smartRouteShots({ episodeId, budgetMode, preferLocal, apply: true });
       if (res.state) onWorkspaceUpdated?.(res.state);
-      onToast?.(`已为 ${res.routes?.length || 0} 个分镜分配最优模型`);
+      onToast?.(
+        t(
+          `已为 ${res.routes?.length || 0} 个分镜分配最优模型`,
+          `Smart-routed ${res.routes?.length || 0} shots`
+        )
+      );
       void refreshBudget();
     } catch (err) {
-      onToast?.(`选模失败：${(err as Error).message}`);
+      onToast?.(`${t('选模失败', 'Route failed')}: ${(err as Error).message}`);
     } finally {
       setRouting(false);
     }
@@ -118,10 +125,10 @@ export const ProductionIntelligenceBar: React.FC<ProductionIntelligenceBarProps>
         speaker: selectedShot.speaker,
       });
       if (res.state) onWorkspaceUpdated?.(res.state);
-      onToast?.(`${selectedShot.code} 配音已生成`);
+      onToast?.(t(`${selectedShot.code} 配音已生成`, `${selectedShot.code} voiceover ready`));
       void refreshBudget();
     } catch (err) {
-      onToast?.(`配音失败：${(err as Error).message}`);
+      onToast?.(`${t('配音失败', 'TTS failed')}: ${(err as Error).message}`);
     } finally {
       setTtsBusy(false);
     }
@@ -132,9 +139,14 @@ export const ProductionIntelligenceBar: React.FC<ProductionIntelligenceBarProps>
     try {
       const res = await api.enqueueBatchTts({ episodeId });
       triggerBatchJobsRefresh();
-      onToast?.(`全集配音已入队（${res.job?.total || 0} 镜）`);
+      onToast?.(
+        t(
+          `全集配音已入队（${res.job?.total || 0} 镜）`,
+          `Queued episode dubbing (${res.job?.total || 0} shots)`
+        )
+      );
     } catch (err) {
-      onToast?.(`全集配音失败：${(err as Error).message}`);
+      onToast?.(`${t('全集配音失败', 'Batch dubbing failed')}: ${(err as Error).message}`);
     } finally {
       setBatchTtsBusy(false);
     }
@@ -145,9 +157,14 @@ export const ProductionIntelligenceBar: React.FC<ProductionIntelligenceBarProps>
     try {
       const res = await api.enqueueBatchShots({ episodeId, kind });
       triggerBatchJobsRefresh();
-      onToast?.(`已入队并发生成 ${res.job?.total || 0} 个${kind === 'image' ? '关键帧' : '视频'}`);
+      onToast?.(
+        t(
+          `已入队并发生成 ${res.job?.total || 0} 个${kind === 'image' ? '关键帧' : '视频'}`,
+          `Queued ${res.job?.total || 0} ${kind === 'image' ? 'keyframes' : 'videos'}`
+        )
+      );
     } catch (err) {
-      onToast?.(`入队失败：${(err as Error).message}`);
+      onToast?.(`${t('入队失败', 'Enqueue failed')}: ${(err as Error).message}`);
     } finally {
       setQueueBusy(null);
     }
@@ -159,9 +176,9 @@ export const ProductionIntelligenceBar: React.FC<ProductionIntelligenceBarProps>
       const res = await api.applyStylePreset({ presetId, applyAll: true });
       if (res.state) onWorkspaceUpdated?.(res.state);
       setActiveStyleId(presetId);
-      onToast?.(`已锁定画风：${name}`);
+      onToast?.(t(`已锁定画风：${name}`, `Style locked: ${name}`));
     } catch (err) {
-      onToast?.(`画风锁定失败：${(err as Error).message}`);
+      onToast?.(`${t('画风锁定失败', 'Style lock failed')}: ${(err as Error).message}`);
     } finally {
       setApplyingStyle(false);
     }
@@ -179,10 +196,10 @@ export const ProductionIntelligenceBar: React.FC<ProductionIntelligenceBarProps>
         durationSec: selectedShot.durationSec,
       });
       if (res.state) onWorkspaceUpdated?.(res.state);
-      onToast?.(`${selectedShot.code} 对口型已完成`);
+      onToast?.(t(`${selectedShot.code} 对口型已完成`, `${selectedShot.code} lip-sync complete`));
       void refreshBudget();
     } catch (err) {
-      onToast?.(`对口型失败：${(err as Error).message}`);
+      onToast?.(`${t('对口型失败', 'Lip-sync failed')}: ${(err as Error).message}`);
     } finally {
       setLipBusy(false);
     }
@@ -215,7 +232,10 @@ export const ProductionIntelligenceBar: React.FC<ProductionIntelligenceBarProps>
                   gap: 5,
                   ...(summary.overBudget ? { color: 'var(--danger)', borderColor: 'var(--danger)' } : {}),
                 }}
-                title={`已花 $${summary.actualSpentUsd.toFixed(2)} · 返工 $${summary.rerollCostUsd.toFixed(2)} · 预算 $${summary.budgetCapUsd}`}
+                title={t(
+                  `已花 $${summary.actualSpentUsd.toFixed(2)} · 返工 $${summary.rerollCostUsd.toFixed(2)} · 预算 $${summary.budgetCapUsd}`,
+                  `Spent $${summary.actualSpentUsd.toFixed(2)} · Rerolls $${summary.rerollCostUsd.toFixed(2)} · Cap $${summary.budgetCapUsd}`
+                )}
               >
                 <Coins size={11} style={{ flexShrink: 0 }} />
                 <span>
@@ -227,10 +247,10 @@ export const ProductionIntelligenceBar: React.FC<ProductionIntelligenceBarProps>
               <span
                 className="runtime-pill"
                 style={{ color: '#d97706', background: 'rgba(245, 158, 11, 0.12)', borderColor: 'rgba(245, 158, 11, 0.35)' }}
-                title="关联角色或场景资产已更新"
+                title={t('关联角色或场景资产已更新', 'Linked character or scene asset updated')}
               >
                 <AlertTriangle size={11} />
-                {dirtyCount} 镜需复核
+                {dirtyCount} {t('镜需复核', 'dirty')}
               </span>
             )}
           </div>
@@ -242,30 +262,30 @@ export const ProductionIntelligenceBar: React.FC<ProductionIntelligenceBarProps>
                   type="button"
                   className="btn btn-secondary btn-sm"
                   onClick={() => setCompareOpen(true)}
-                  title="多版本抽卡对比、局部重绘与视频延展"
+                  title={t('多版本抽卡对比、局部重绘与视频延展', 'Multi-take A/B compare, inpaint & extend')}
                 >
                   <Layers size={12} />
-                  多版对比{takes.length > 1 ? ` (${takes.length})` : ''}
+                  {t('多版对比', 'Takes')}{takes.length > 1 ? ` (${takes.length})` : ''}
                 </button>
                 <button
                   type="button"
                   className="btn btn-secondary btn-sm"
                   disabled={ttsBusy || !selectedShot.dialogue?.trim()}
                   onClick={() => void handleSynthesizeTts()}
-                  title="生成角色对白配音"
+                  title={t('生成角色对白配音', 'Synthesize character voiceover')}
                 >
                   {ttsBusy ? <Loader2 size={12} className="studio-spin" /> : <Mic size={12} />}
-                  配音
+                  {t('配音', 'TTS')}
                 </button>
                 <button
                   type="button"
                   className="btn btn-secondary btn-sm"
                   disabled={lipBusy || !selectedShot.previewUrl}
                   onClick={() => void handleRunLipSync()}
-                  title="驱动对口型视频"
+                  title={t('驱动对口型视频', 'Run lip-sync video')}
                 >
                   {lipBusy ? <Loader2 size={12} className="studio-spin" /> : <AudioLines size={12} />}
-                  对口型
+                  {t('对口型', 'Lip-Sync')}
                 </button>
               </>
             )}
@@ -275,10 +295,10 @@ export const ProductionIntelligenceBar: React.FC<ProductionIntelligenceBarProps>
               className="btn btn-secondary btn-sm"
               disabled={batchTtsBusy || dialogueShotsCount === 0}
               onClick={() => void handleBatchTts()}
-              title="按角色声线并发生成本集全部对白配音"
+              title={t('按角色声线并发生成本集全部对白配音', 'Batch dub all dialogue shots in episode')}
             >
               {batchTtsBusy ? <Loader2 size={12} className="studio-spin" /> : <Mic size={12} />}
-              全集配音
+              {t('全集配音', 'Batch Dub')}
             </button>
 
             <button
@@ -286,17 +306,17 @@ export const ProductionIntelligenceBar: React.FC<ProductionIntelligenceBarProps>
               className="btn btn-primary btn-sm"
               disabled={routing || shots.length === 0}
               onClick={() => void handleSmartRouteEpisode()}
-              title="按镜头类型自动分配最优视频模型"
+              title={t('按镜头类型自动分配最优视频模型', 'Auto-route optimal model per shot')}
             >
               {routing ? <Loader2 size={12} className="studio-spin" /> : <Sparkles size={12} />}
-              智能选模
+              {t('智能选模', 'Smart Route')}
             </button>
 
             <button
               type="button"
               className="btn btn-ghost btn-sm"
               onClick={() => setExpanded((v) => !v)}
-              title="展开画风锁、并发队列、档位策略与首尾帧设置"
+              title={t('展开画风锁、并发队列、档位策略与首尾帧设置', 'Expand style lock, batch queue, routing tier & end-frame')}
             >
               {expanded ? <ChevronUp size={13} /> : <ChevronDown size={13} />}
             </button>
@@ -327,7 +347,7 @@ export const ProductionIntelligenceBar: React.FC<ProductionIntelligenceBarProps>
               className="btn btn-ghost btn-sm"
               onClick={() => void onPatchShot(selectedShot.id, { dirtyReason: '', dirtyAt: '' })}
             >
-              已复核
+              {t('已复核', 'Mark Reviewed')}
             </button>
           </div>
         )}
@@ -356,7 +376,7 @@ export const ProductionIntelligenceBar: React.FC<ProductionIntelligenceBarProps>
                       setBudgetMode(m);
                     }}
                   >
-                    {m === 'draft' ? '草稿' : m === 'balanced' ? '均衡' : '旗舰'}
+                    {m === 'draft' ? t('草稿', 'Draft') : m === 'balanced' ? t('均衡', 'Balanced') : t('旗舰', 'Cinema')}
                   </button>
                 ))}
                 <button
@@ -364,7 +384,7 @@ export const ProductionIntelligenceBar: React.FC<ProductionIntelligenceBarProps>
                   className={`btn btn-sm ${preferLocal ? 'btn-primary' : 'btn-ghost'}`}
                   onClick={() => setPreferLocal((v) => !v)}
                 >
-                  本机 $0
+                  {t('本机 $0', 'Local $0')}
                 </button>
               </div>
 
@@ -374,20 +394,20 @@ export const ProductionIntelligenceBar: React.FC<ProductionIntelligenceBarProps>
                   className="btn btn-secondary btn-sm"
                   disabled={queueBusy !== null || shots.length === 0}
                   onClick={() => void handleEnqueueBatch('image')}
-                  title="将本集未锁定分镜送入后台并发队列出关键帧"
+                  title={t('将本集未锁定分镜送入后台并发队列出关键帧', 'Queue unlocked shots for keyframe generation')}
                 >
                   {queueBusy === 'image' ? <Loader2 size={11} className="studio-spin" /> : <ImageIcon size={11} />}
-                  队列出图
+                  {t('队列出图', 'Queue Frames')}
                 </button>
                 <button
                   type="button"
                   className="btn btn-secondary btn-sm"
                   disabled={queueBusy !== null || shots.length === 0}
                   onClick={() => void handleEnqueueBatch('video')}
-                  title="将本集未锁定分镜送入后台并发队列转视频"
+                  title={t('将本集未锁定分镜送入后台并发队列转视频', 'Queue unlocked shots for video generation')}
                 >
                   {queueBusy === 'video' ? <Loader2 size={11} className="studio-spin" /> : <Video size={11} />}
-                  队列转视频
+                  {t('队列转视频', 'Queue Video')}
                 </button>
               </div>
 
@@ -411,7 +431,7 @@ export const ProductionIntelligenceBar: React.FC<ProductionIntelligenceBarProps>
                       onChange={(e) => void onPatchShot(selectedShot.id, { generateAudio: e.target.checked })}
                     />
                     <Volume2 size={12} />
-                    原生音画
+                    {t('原生音画', 'Native Audio')}
                   </label>
 
                   <div style={{ display: 'inline-flex', alignItems: 'center', gap: 6, flex: '1 1 180px' }}>
@@ -420,7 +440,7 @@ export const ProductionIntelligenceBar: React.FC<ProductionIntelligenceBarProps>
                       type="text"
                       className="apple-input mono"
                       style={{ height: 28, fontSize: 11.5 }}
-                      placeholder="尾帧图 URL"
+                      placeholder={t('尾帧图 URL', 'End-frame URL')}
                       value={selectedShot.endFrameUrl || ''}
                       onChange={(e) => void onPatchShot(selectedShot.id, { endFrameUrl: e.target.value })}
                     />

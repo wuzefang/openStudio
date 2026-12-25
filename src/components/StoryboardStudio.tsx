@@ -3415,17 +3415,17 @@ export const StoryboardStudio: React.FC<Props> = ({
               className="btn btn-sm"
               disabled={!hasShots || exportingFmt !== null}
               onClick={() => void handleExportClick('jianying')}
-              title="导出剪映草稿工程"
+              title="Export CapCut / 剪映 Draft"
             >
               <Download size={11} />
-              {exportingFmt === 'jianying' ? '导出中…' : '剪映'}
+              {exportingFmt === 'jianying' ? '…' : 'CapCut / 剪映'}
             </button>
             <button
               type="button"
               className="btn btn-sm"
               disabled={!hasShots || exportingFmt !== null}
               onClick={() => void handleExportClick('fcpxml')}
-              title="导出 FCPXML 工程"
+              title="Export FCPXML 1.11 (DaVinci Resolve / Final Cut Pro / Premiere)"
             >
               FCPXML
             </button>

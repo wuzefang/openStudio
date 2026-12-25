@@ -10,6 +10,7 @@ import {
   XCircle,
 } from 'lucide-react';
 import { api } from '../api';
+import { useI18n } from '../i18n';
 
 type BatchJob = Awaited<ReturnType<typeof api.getBatchJobs>>['jobs'][number];
 
@@ -30,6 +31,7 @@ export const BatchQueueDrawer: React.FC<BatchQueueDrawerProps> = ({
   onWorkspaceRefresh,
   onToast,
 }) => {
+  const { t } = useI18n();
   const [jobs, setJobs] = useState<BatchJob[]>([]);
   const [open, setOpen] = useState(false);
   const [busyJobId, setBusyJobId] = useState<string | null>(null);
@@ -77,9 +79,9 @@ export const BatchQueueDrawer: React.FC<BatchQueueDrawerProps> = ({
     try {
       const res = await api.retryBatchJob(jobId, itemId);
       if (res?.jobs) setJobs(res.jobs);
-      onToast?.('已重新入队重试');
+      onToast?.(t('已重新入队重试', 'Re-queued for retry'));
     } catch (err) {
-      onToast?.(`重试失败：${(err as Error).message}`);
+      onToast?.(`${t('重试失败', 'Retry failed')}: ${(err as Error).message}`);
     } finally {
       setBusyJobId(null);
     }
@@ -90,9 +92,9 @@ export const BatchQueueDrawer: React.FC<BatchQueueDrawerProps> = ({
     try {
       const res = await api.cancelBatchJob(jobId);
       if (res?.jobs) setJobs(res.jobs);
-      onToast?.('已取消排队任务');
+      onToast?.(t('已取消排队任务', 'Cancelled queued items'));
     } catch (err) {
-      onToast?.(`取消失败：${(err as Error).message}`);
+      onToast?.(`${t('取消失败', 'Cancel failed')}: ${(err as Error).message}`);
     } finally {
       setBusyJobId(null);
     }
@@ -130,14 +132,14 @@ export const BatchQueueDrawer: React.FC<BatchQueueDrawerProps> = ({
           <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
             <span style={{ fontSize: 12.5, fontWeight: 600, display: 'inline-flex', alignItems: 'center', gap: 6 }}>
               <Layers size={13} color="var(--accent)" />
-              渲染队列 ({jobs.length})
+              {t('渲染队列', 'Render Queue')} ({jobs.length})
             </span>
             <button
               type="button"
               className="btn btn-ghost btn-sm"
               style={{ padding: '2px 6px' }}
               onClick={() => setOpen(false)}
-              title="收起队列"
+              title={t('收起队列', 'Collapse')}
             >
               <ChevronDown size={13} />
             </button>
@@ -174,7 +176,7 @@ export const BatchQueueDrawer: React.FC<BatchQueueDrawerProps> = ({
                         style={{ padding: '2px 5px' }}
                         disabled={busyJobId === job.id}
                         onClick={() => void handleRetry(job.id)}
-                        title="重试失败项"
+                        title={t('重试失败项', 'Retry failed')}
                       >
                         <RotateCcw size={11} />
                       </button>
@@ -186,7 +188,7 @@ export const BatchQueueDrawer: React.FC<BatchQueueDrawerProps> = ({
                         style={{ padding: '2px 5px', color: 'var(--danger)' }}
                         disabled={busyJobId === job.id}
                         onClick={() => void handleCancel(job.id)}
-                        title="取消未开始任务"
+                        title={t('取消未开始任务', 'Cancel queued')}
                       >
                         <XCircle size={11} />
                       </button>
@@ -254,9 +256,9 @@ export const BatchQueueDrawer: React.FC<BatchQueueDrawerProps> = ({
                             className="btn btn-ghost btn-sm"
                             style={{ padding: '1px 4px', fontSize: 10.5 }}
                             onClick={() => void handleRetry(job.id, item.id)}
-                            title={item.error || '重试该项'}
+                            title={item.error || t('重试该项', 'Retry item')}
                           >
-                            重试
+                            {t('重试', 'Retry')}
                           </button>
                         )}
                       </div>
@@ -295,10 +297,10 @@ export const BatchQueueDrawer: React.FC<BatchQueueDrawerProps> = ({
           <CheckCircle2 size={13} color="#16a34a" />
         )}
         <span className="mono">
-          队列 {doneItems}/{totalItems}
+          {t('队列', 'Queue')} {doneItems}/{totalItems}
         </span>
         {errorItems > 0 && (
-          <span style={{ color: '#d97706', fontSize: 11 }}>({errorItems} 失败)</span>
+          <span style={{ color: '#d97706', fontSize: 11 }}>({errorItems} {t('失败', 'err')})</span>
         )}
         {open ? <ChevronDown size={12} /> : <ChevronUp size={12} />}
       </button>

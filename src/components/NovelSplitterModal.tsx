@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { BookOpen, Loader2, Sparkles, X } from 'lucide-react';
 import { api } from '../api';
+import { useI18n } from '../i18n';
 import type { WorkspaceState } from '../types';
 
 type StylePreset = {
@@ -22,6 +23,7 @@ export const NovelSplitterModal: React.FC<NovelSplitterModalProps> = ({
   onClose,
   onSuccess,
 }) => {
+  const { t } = useI18n();
   const [sourceText, setSourceText] = useState('');
   const [episodeCount, setEpisodeCount] = useState(3);
   const [shotsPerEpisode, setShotsPerEpisode] = useState(5);
@@ -56,17 +58,20 @@ export const NovelSplitterModal: React.FC<NovelSplitterModalProps> = ({
         replaceExisting,
       });
       if (!res?.ok || !res.state) {
-        throw new Error('拆剧失败');
+        throw new Error(t('拆剧失败', 'Split failed'));
       }
-      const modeTag = res.mode === 'llm' ? 'AI' : '结构化';
+      const modeTag = res.mode === 'llm' ? 'AI' : t('结构化', 'Structured');
       onSuccess(
         res.state,
-        `${modeTag}拆剧完成：${res.episodesCreated} 集 · ${res.assetsCreated} 项资产`
+        t(
+          `${modeTag}拆剧完成：${res.episodesCreated} 集 · ${res.assetsCreated} 项资产`,
+          `${modeTag} split complete: ${res.episodesCreated} eps · ${res.assetsCreated} assets`
+        )
       );
       setSourceText('');
       onClose();
     } catch (err) {
-      setError((err as Error).message || '拆剧失败');
+      setError((err as Error).message || t('拆剧失败', 'Split failed'));
     } finally {
       setBusy(false);
     }
@@ -77,7 +82,7 @@ export const NovelSplitterModal: React.FC<NovelSplitterModalProps> = ({
       className="modal-backdrop"
       role="dialog"
       aria-modal="true"
-      aria-label="小说一键拆剧"
+      aria-label={t('小说一键拆剧', 'Split Story to Episodes')}
       onClick={(e) => {
         if (e.target === e.currentTarget && !busy) onClose();
       }}
@@ -109,14 +114,14 @@ export const NovelSplitterModal: React.FC<NovelSplitterModalProps> = ({
         <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
           <div style={{ display: 'inline-flex', alignItems: 'center', gap: 8, fontSize: 15, fontWeight: 600 }}>
             <BookOpen size={16} color="var(--accent)" />
-            小说一键拆剧
+            {t('小说一键拆剧', 'Split Story to Episodes')}
           </div>
           <button
             type="button"
             className="btn btn-ghost btn-sm"
             disabled={busy}
             onClick={onClose}
-            title="关闭"
+            title={t('关闭', 'Close')}
           >
             <X size={15} />
           </button>
@@ -126,7 +131,10 @@ export const NovelSplitterModal: React.FC<NovelSplitterModalProps> = ({
           className="apple-input"
           value={sourceText}
           onChange={(e) => setSourceText(e.target.value)}
-          placeholder="粘贴小说正文、章节或故事大纲，将自动分集、抽角色与生成分镜…"
+          placeholder={t(
+            '粘贴小说正文、章节或故事大纲，将自动分集、抽角色与生成分镜…',
+            'Paste novel chapters or story outline to auto-split episodes, characters, and shots…'
+          )}
           style={{
             minHeight: 170,
             resize: 'vertical',
@@ -139,7 +147,7 @@ export const NovelSplitterModal: React.FC<NovelSplitterModalProps> = ({
         {/* Compact Settings Row */}
         <div style={{ display: 'flex', alignItems: 'center', gap: 14, flexWrap: 'wrap', fontSize: 12.5 }}>
           <div style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
-            <span style={{ color: 'var(--ink-secondary)' }}>集数</span>
+            <span style={{ color: 'var(--ink-secondary)' }}>{t('集数', 'Eps')}</span>
             {[2, 3, 5, 8].map((n) => (
               <button
                 key={n}
@@ -147,13 +155,13 @@ export const NovelSplitterModal: React.FC<NovelSplitterModalProps> = ({
                 className={`btn btn-sm ${episodeCount === n ? 'btn-primary' : 'btn-ghost'}`}
                 onClick={() => setEpisodeCount(n)}
               >
-                {n} 集
+                {n} {t('集', 'ep')}
               </button>
             ))}
           </div>
 
           <div style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
-            <span style={{ color: 'var(--ink-secondary)' }}>每集</span>
+            <span style={{ color: 'var(--ink-secondary)' }}>{t('每集', 'Shots/ep')}</span>
             {[4, 6, 8].map((n) => (
               <button
                 key={n}
@@ -161,7 +169,7 @@ export const NovelSplitterModal: React.FC<NovelSplitterModalProps> = ({
                 className={`btn btn-sm ${shotsPerEpisode === n ? 'btn-primary' : 'btn-ghost'}`}
                 onClick={() => setShotsPerEpisode(n)}
               >
-                {n} 镜
+                {n} {t('镜', 'sh')}
               </button>
             ))}
           </div>
@@ -172,7 +180,7 @@ export const NovelSplitterModal: React.FC<NovelSplitterModalProps> = ({
               checked={replaceExisting}
               onChange={(e) => setReplaceExisting(e.target.checked)}
             />
-            <span>替换已有分集</span>
+            <span>{t('替换已有分集', 'Replace existing')}</span>
           </label>
         </div>
 
@@ -214,7 +222,7 @@ export const NovelSplitterModal: React.FC<NovelSplitterModalProps> = ({
 
         <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
           <button type="button" className="btn btn-secondary" disabled={busy} onClick={onClose}>
-            取消
+            {t('取消', 'Cancel')}
           </button>
           <button
             type="button"
@@ -223,7 +231,7 @@ export const NovelSplitterModal: React.FC<NovelSplitterModalProps> = ({
             onClick={() => void handleSubmit()}
           >
             {busy ? <Loader2 size={14} className="studio-spin" /> : <Sparkles size={14} />}
-            {busy ? '拆剧中…' : '开始拆剧'}
+            {busy ? t('拆剧中…', 'Splitting…') : t('开始拆剧', 'Split Story')}
           </button>
         </div>
       </div>

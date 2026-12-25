@@ -25,6 +25,7 @@ import type {
   ProjectTemplate,
 } from '../types';
 import { AppleSelect } from './AppleSelect';
+import { useI18n } from '../i18n';
 
 export type WorkspaceLensId =
   | 'free_canvas'
@@ -191,6 +192,7 @@ export const HomeHub: React.FC<Props> = ({
   onCreateProject,
   onLinkExternalFolder,
 }) => {
+  const { t } = useI18n();
   const [idea, setIdea] = useState('');
   const [category, setCategory] = useState('全部');
   const [wizardOpen, setWizardOpen] = useState(false);
@@ -548,7 +550,7 @@ export const HomeHub: React.FC<Props> = ({
               </div>
               <div style={{ minWidth: 0, flex: 1 }}>
                 <div style={{ fontWeight: 650, fontSize: 15, lineHeight: 1.3, letterSpacing: '-0.015em' }}>
-                  新建剧集 / 影片
+                  {t('新建剧集 / 影片', 'New Film / Series')}
                 </div>
                 <div
                   style={{
@@ -560,7 +562,7 @@ export const HomeHub: React.FC<Props> = ({
                     whiteSpace: 'nowrap',
                   }}
                 >
-                  标准流程：剧本 → 资产 → 分镜(含画布) → 成片
+                  {t('剧本 → 资产 → 分镜(含画布) → 成片', 'Script → Assets → Storyboard & Canvas → Export')}
                 </div>
               </div>
               <ArrowRight size={15} color="var(--ink-tertiary)" style={{ flexShrink: 0 }} />
@@ -595,7 +597,7 @@ export const HomeHub: React.FC<Props> = ({
               </div>
               <div style={{ minWidth: 0, flex: 1 }}>
                 <div style={{ fontWeight: 650, fontSize: 15, lineHeight: 1.3, letterSpacing: '-0.015em' }}>
-                  新建自由画布
+                  {t('新建自由画布', 'New Infinite Canvas')}
                 </div>
                 <div
                   style={{
@@ -607,7 +609,7 @@ export const HomeHub: React.FC<Props> = ({
                     whiteSpace: 'nowrap',
                   }}
                 >
-                  纯净无限画布：概念探索、生图与多模态节点实验
+                  {t('纯净无限画布：概念探索、生图与多模态节点实验', 'Distraction-free node graph for image, video & audio workflows')}
                 </div>
               </div>
               <ArrowRight size={15} color="var(--ink-tertiary)" style={{ flexShrink: 0 }} />
@@ -645,13 +647,16 @@ export const HomeHub: React.FC<Props> = ({
             <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
               <span className="own-pill own-agent_draft">
                 <Sparkles size={11} />
-                一句话开片
+                {t('一句话开片', 'Quick Launch')}
               </span>
             </div>
 
             <textarea
               className="home-byoa-input"
-              placeholder="输入你的故事想法或影片创意，回车直接新建项目，例如：一部悬疑竖屏短剧，凌晨三点接到失事渡轮的来电…"
+              placeholder={t(
+                '输入你的故事想法或影片创意，回车直接新建项目，例如：一部悬疑竖屏短剧，凌晨三点接到失事渡轮的来电…',
+                'Describe your film idea or paste a logline, then press Enter to spin up a local workspace…'
+              )}
               value={idea}
               onChange={(e) => setIdea(e.target.value)}
               onKeyDown={(e) => {
@@ -669,19 +674,27 @@ export const HomeHub: React.FC<Props> = ({
                 disabled={!idea.trim() || creating}
                 onClick={() => void handleIdeaLaunch()}
               >
-                {creating ? '正在创建…' : '立即创建'}
+                {creating ? t('正在创建…', 'Creating…') : t('立即创建', 'Create Project')}
                 <ArrowRight size={14} />
               </button>
             </div>
           </div>
 
           <div style={{ display: 'flex', justifyContent: 'center', gap: 7, flexWrap: 'wrap', marginTop: 10 }}>
-            {[
-              '竖屏悬疑短剧：凌晨三点接到失事渡轮的来电',
-              '16:9 精品影视：雨夜古城客栈的最后一位访客',
-              '15 秒产品短片：极简智能戒指微距光影转场',
-              '自由画布概念：新中式冷萃茶罐与赛博霓虹视觉实验',
-            ].map((sample) => (
+            {(t('zh', 'en') === 'en'
+              ? [
+                  'Neo-noir thriller short: 3 AM distress call from a sunken ferry',
+                  '16:9 cinema trailer: last visitor at a rain-soaked mountain inn',
+                  '15s macro commercial: titanium smart ring light sweep',
+                  'Free canvas experiment: cyberpunk ramen stall lighting study',
+                ]
+              : [
+                  '竖屏悬疑短剧：凌晨三点接到失事渡轮的来电',
+                  '16:9 精品影视：雨夜古城客栈的最后一位访客',
+                  '15 秒产品短片：极简智能戒指微距光影转场',
+                  '自由画布概念：新中式冷萃茶罐与赛博霓虹视觉实验',
+                ]
+            ).map((sample) => (
               <button
                 key={sample}
                 type="button"
@@ -700,11 +713,11 @@ export const HomeHub: React.FC<Props> = ({
             <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
               <FolderOpen size={16} color="var(--accent)" />
               <span style={{ fontWeight: 700, fontSize: 16 }}>
-                我的项目 ({projects.length})
+                {t('我的项目', 'Local Workspaces')} ({projects.length})
               </span>
               {filteredProjects.length !== projects.length && (
                 <span className="mono" style={{ fontSize: 11.5, color: 'var(--ink-tertiary)' }}>
-                  筛选 {filteredProjects.length} 项
+                  {t(`筛选 ${filteredProjects.length} 项`, `${filteredProjects.length} shown`)}
                 </span>
               )}
             </div>
@@ -715,10 +728,10 @@ export const HomeHub: React.FC<Props> = ({
                 className="btn btn-ghost btn-sm"
                 disabled={creating}
                 onClick={() => fileInputRef.current?.click()}
-                title="导入剧本 (.docx / .txt) 或图片、视频、音频素材"
+                title={t('导入剧本 (.docx / .txt) 或图片、视频、音频素材', 'Import script (.docx/.txt/.md) or media files')}
               >
                 <FileUp size={13} />
-                导入剧本/素材
+                {t('导入剧本/素材', 'Import')}
               </button>
               <button
                 type="button"
@@ -727,10 +740,10 @@ export const HomeHub: React.FC<Props> = ({
                   setLinkError(null);
                   setLinkModalOpen(true);
                 }}
-                title="原地链接本机任意文件夹，不搬运原文件"
+                title={t('原地链接本机任意文件夹，不搬运原文件', 'Link any local folder in place as a workspace')}
               >
                 <Link2 size={13} />
-                链接本地文件夹
+                {t('挂载目录', 'Link Folder')}
               </button>
 
               <div className="home-search-wrap">
@@ -964,7 +977,7 @@ export const HomeHub: React.FC<Props> = ({
             <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
               <Layers size={16} color="var(--accent)" />
               <span style={{ fontWeight: 700, fontSize: 16 }}>
-                灵感示例模板
+                {t('灵感示例模板', 'Starter Templates')}
               </span>
             </div>
             <div className="segmented">

@@ -2,7 +2,26 @@
   "name": "openstudio",
   "private": true,
   "version": "0.1.4",
-  "description": "OpenStudio — Local-first AI-Native Desktop Creative Workstation for Short Dramas, Film/TV & Infinite Canvas Workflows",
+  "description": "OpenStudio — The Open-Source, Local-First Cursor for Filmmaking & AI Video (51 MCP Tools · Node Canvas · Hybrid BYOK + ComfyUI $0 · Bundled FFmpeg)",
+  "license": "Apache-2.0",
+  "homepage": "https://wuzefang.github.io/openStudio/",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/wuzefang/openStudio.git"
+  },
+  "keywords": [
+    "ai-video",
+    "filmmaking",
+    "mcp",
+    "model-context-protocol",
+    "comfyui",
+    "claude-code",
+    "cursor",
+    "storyboard",
+    "local-first",
+    "ffmpeg",
+    "fcpxml"
+  ],
   "type": "module",
   "bin": {
     "openstudio": "./server/cli.mjs",

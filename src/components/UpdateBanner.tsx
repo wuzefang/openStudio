@@ -1,10 +1,12 @@
 import React, { useEffect, useState } from 'react';
 import { Download, Sparkles, X } from 'lucide-react';
 import { api } from '../api';
+import { useI18n } from '../i18n';
 
 const DISMISS_STORAGE_KEY = 'openstudio_dismissed_update_version';
 
 export const UpdateBanner: React.FC = () => {
+  const { t } = useI18n();
   const [info, setInfo] = useState<{
     latestVersion: string;
     hasUpdate: boolean;
@@ -58,7 +60,7 @@ export const UpdateBanner: React.FC = () => {
       }}
     >
       <Sparkles size={13} color="var(--accent)" />
-      <span style={{ fontWeight: 600 }}>v{info.latestVersion} 可用</span>
+      <span style={{ fontWeight: 600 }}>v{info.latestVersion} {t('可用', 'available')}</span>
       <a
         href={info.recommendedAsset?.downloadUrl || info.releaseUrl}
         target="_blank"
@@ -67,14 +69,14 @@ export const UpdateBanner: React.FC = () => {
         style={{ textDecoration: 'none', borderRadius: 999 }}
       >
         <Download size={12} />
-        更新
+        {t('更新', 'Update')}
       </a>
       <button
         type="button"
         className="btn btn-ghost btn-sm"
         style={{ padding: 2, minHeight: 20 }}
         onClick={handleDismiss}
-        title="暂不提醒"
+        title={t('暂不提醒', 'Dismiss')}
       >
         <X size={13} />
       </button>

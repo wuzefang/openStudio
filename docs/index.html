@@ -1,12 +1,12 @@
 <!doctype html>
-<html lang="zh-CN">
+<html lang="en">
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>OpenStudio — 本地优先 AI 影视 · 短剧 · 无限画布创作工作室</title>
+    <title>OpenStudio — Open-Source, Local-First Cursor for Filmmaking &amp; AI Video</title>
     <meta
       name="description"
-      content="开源、本地优先、Agent 通用协同的桌面级 AI 短剧与影视创作工作室。内置 Cinema Studio 导演光学与运镜台、无限画布、51 个 MCP 工具与自包含剪映草稿导出。"
+      content="The open-source, local-first Cursor for Filmmaking & AI Video. Local Git-friendly workspace, 51 MCP tools for Claude Code / Cursor / Codex, BYOK + Local ComfyUI $0 hybrid routing, and bundled FFmpeg + FCPXML / CapCut export."
     />
     <style>
       :root {
@@ -50,7 +50,7 @@
         z-index: 40;
         backdrop-filter: blur(18px);
         -webkit-backdrop-filter: blur(18px);
-        background: rgba(9, 10, 14, 0.82);
+        background: rgba(9, 10, 14, 0.84);
         border-bottom: 1px solid var(--border);
       }
       .nav-inner {
@@ -103,10 +103,23 @@
       .nav-links a:hover {
         color: var(--ink);
       }
+      .lang-btn {
+        background: var(--surface-2);
+        border: 1px solid var(--border-strong);
+        color: var(--ink);
+        font-size: 12px;
+        font-weight: 600;
+        padding: 4px 10px;
+        border-radius: 999px;
+        cursor: pointer;
+      }
+      .lang-btn:hover {
+        border-color: var(--accent);
+      }
       .hero {
         max-width: 1120px;
         margin: 0 auto;
-        padding: 72px 24px 48px;
+        padding: 72px 24px 44px;
         text-align: center;
         position: relative;
       }
@@ -116,9 +129,9 @@
         top: 10px;
         left: 50%;
         transform: translateX(-50%);
-        width: 680px;
-        height: 280px;
-        background: radial-gradient(ellipse at center, rgba(10, 132, 255, 0.2), transparent 70%);
+        width: 720px;
+        height: 290px;
+        background: radial-gradient(ellipse at center, rgba(10, 132, 255, 0.22), transparent 70%);
         pointer-events: none;
         z-index: 0;
       }
@@ -147,9 +160,9 @@
       }
       h1 {
         margin: 0 auto 16px;
-        max-width: 820px;
-        font-size: clamp(32px, 5vw, 54px);
-        line-height: 1.12;
+        max-width: 860px;
+        font-size: clamp(32px, 5vw, 56px);
+        line-height: 1.1;
         letter-spacing: -0.035em;
         font-weight: 800;
         background: linear-gradient(180deg, #ffffff 0%, #c8d2e6 100%);
@@ -157,8 +170,8 @@
         -webkit-text-fill-color: transparent;
       }
       .subtitle {
-        max-width: 680px;
-        margin: 0 auto 32px;
+        max-width: 700px;
+        margin: 0 auto 30px;
         font-size: 16px;
         color: var(--ink-2);
       }
@@ -199,7 +212,6 @@
       }
       .btn-primary:hover {
         background: var(--accent-hover);
-        border-color: transparent;
       }
       .release-meta {
         font-size: 12.5px;
@@ -208,7 +220,7 @@
       .section {
         max-width: 1120px;
         margin: 0 auto;
-        padding: 28px 24px 48px;
+        padding: 26px 24px 44px;
       }
       .section-title {
         font-size: 20px;
@@ -216,13 +228,15 @@
         letter-spacing: -0.02em;
         margin: 0 0 16px;
       }
-      .dl-grid {
+      .dl-grid,
+      .feat-grid {
         display: grid;
         grid-template-columns: repeat(3, minmax(0, 1fr));
         gap: 14px;
       }
       @media (max-width: 860px) {
-        .dl-grid {
+        .dl-grid,
+        .feat-grid {
           grid-template-columns: 1fr;
         }
       }
@@ -280,15 +294,8 @@
         font-size: 13px;
         border-radius: 9px;
       }
-      .feat-grid {
-        display: grid;
-        grid-template-columns: repeat(3, minmax(0, 1fr));
-        gap: 14px;
-      }
-      @media (max-width: 860px) {
-        .feat-grid {
-          grid-template-columns: 1fr;
-        }
+      .code-wrap {
+        position: relative;
       }
       .code-box {
         background: #0d1017;
@@ -299,6 +306,24 @@
         color: #d6deeb;
         overflow-x: auto;
         line-height: 1.65;
+        margin: 0;
+      }
+      .copy-btn {
+        position: absolute;
+        top: 10px;
+        right: 10px;
+        background: var(--surface-2);
+        border: 1px solid var(--border-strong);
+        color: var(--ink-2);
+        font-size: 12px;
+        font-weight: 600;
+        padding: 5px 10px;
+        border-radius: 8px;
+        cursor: pointer;
+      }
+      .copy-btn:hover {
+        color: var(--ink);
+        border-color: var(--accent);
       }
       .tip-box {
         margin-top: 14px;
@@ -332,10 +357,12 @@
           <span>OpenStudio</span>
         </a>
         <nav class="nav-links">
-          <a href="#downloads">桌面版下载</a>
-          <a href="#features">核心能力</a>
-          <a href="#source">源码运行</a>
+          <a href="#downloads" data-i18n="nav_dl">Download</a>
+          <a href="#mcp" data-i18n="nav_mcp">MCP</a>
+          <a href="#features" data-i18n="nav_feat">Features</a>
+          <a href="#source" data-i18n="nav_src">Source</a>
           <a href="https://github.com/wuzefang/openStudio" target="_blank" rel="noreferrer">GitHub ↗</a>
+          <button type="button" id="lang-toggle" class="lang-btn">中文</button>
         </nav>
       </div>
     </header>
@@ -343,38 +370,40 @@
     <section class="hero">
       <div class="pill">
         <span class="pill-dot"></span>
-        <span id="version-pill">开源本地桌面工作站 · Apache-2.0</span>
+        <span id="version-pill">Open-Source · Local-First · Apache-2.0</span>
       </div>
-      <h1>本地优先、Agent 通用的<br />AI 影视与短剧创作工作室</h1>
-      <p class="subtitle">
-        集 <strong>Cinema Studio 导演光学与 12 套 DoP 视觉运镜</strong>、<strong>无限节点画布</strong>、<strong>@资产多图锁脸</strong>、<strong>51 个外部 Agent MCP 工具</strong> 与 <strong>剪映专业版草稿直出</strong> 于一体。下载安装包双击即用，也支持开发者自由拉取源码二开。
+      <h1 data-i18n="hero_title">The Open-Source Cursor<br />for Filmmaking &amp; AI Video</h1>
+      <p class="subtitle" data-i18n="hero_sub">
+        Edit films like local codebases: <strong>51 MCP tools</strong> for Claude Code / Cursor / Codex, infinite node canvas + storyboard, hard <strong>locked</strong> shot protection, <strong>BYOK + Local ComfyUI $0</strong> smart routing, and bundled <strong>FFmpeg + FCPXML / CapCut</strong> delivery.
       </p>
       <div class="cta-row">
         <a id="primary-dl" class="btn btn-primary" href="https://github.com/wuzefang/openStudio/releases/latest">
-          <span id="primary-dl-label">下载桌面版安装包</span>
+          <span id="primary-dl-label">Download Desktop App</span>
         </a>
-        <a class="btn" href="https://github.com/wuzefang/openStudio" target="_blank" rel="noreferrer">
-          查看开源代码 (GitHub)
+        <a class="btn" href="https://github.com/wuzefang/openStudio" target="_blank" rel="noreferrer" data-i18n="cta_github">
+          Star on GitHub
         </a>
       </div>
-      <div class="release-meta mono" id="release-meta">
-        内置 Node 24 LTS 运行时 · 数据 100% 存本机 · BYOK &amp; BYOA
+      <div class="release-meta mono" data-i18n="hero_meta">
+        Bundled Node 24 LTS + Static FFmpeg · 100% Local Files · Zero Cloud Lock-In
       </div>
     </section>
 
     <section class="section" id="downloads">
-      <h2 class="section-title">下载桌面安装包（开箱即用，无需命令行）</h2>
+      <h2 class="section-title" data-i18n="dl_title">Desktop Installers (Zero CLI Required)</h2>
       <div class="dl-grid">
         <div class="card" id="card-mac-arm64">
           <div class="card-top">
             <span class="card-title">macOS · Apple Silicon</span>
-            <span class="badge mono">M1–M6+ 全系</span>
+            <span class="badge mono">M1–M6+</span>
           </div>
-          <p class="card-desc">原生 arm64 桌面应用，支持 M1–M6 及后续全系 Apple Silicon（兼容 macOS 27），内嵌 Node 24 LTS 引擎，拖入「应用程序」双击即用。</p>
+          <p class="card-desc" data-i18n="mac_arm_desc">
+            Native arm64 app with bundled Node 24 LTS and static FFmpeg/FFprobe. Drag to Applications and double-click.
+          </p>
           <div class="card-foot">
             <span class="mono" style="font-size: 11.5px; color: var(--ink-3)" id="size-mac-arm64">.dmg</span>
-            <a id="link-mac-arm64" class="btn btn-primary btn-sm" href="https://github.com/wuzefang/openStudio/releases/latest">
-              下载 arm64 DMG
+            <a id="link-mac-arm64" class="btn btn-primary btn-sm" href="https://github.com/wuzefang/openStudio/releases/latest" data-i18n="btn_arm">
+              Download arm64
             </a>
           </div>
         </div>
@@ -384,11 +413,13 @@
             <span class="card-title">macOS · Intel</span>
             <span class="badge mono">x86_64</span>
           </div>
-          <p class="card-desc">适配 Intel 芯片 Mac，内置 Node 24 LTS 引擎，完整包含本地制片工作台与 51 工具 MCP。</p>
+          <p class="card-desc" data-i18n="mac_x64_desc">
+            Intel Mac desktop build with bundled Node 24 LTS, static FFmpeg/FFprobe, and 51-tool MCP server.
+          </p>
           <div class="card-foot">
             <span class="mono" style="font-size: 11.5px; color: var(--ink-3)" id="size-mac-x64">.dmg</span>
-            <a id="link-mac-x64" class="btn btn-sm" href="https://github.com/wuzefang/openStudio/releases/latest">
-              下载 Intel DMG
+            <a id="link-mac-x64" class="btn btn-sm" href="https://github.com/wuzefang/openStudio/releases/latest" data-i18n="btn_x64">
+              Download Intel
             </a>
           </div>
         </div>
@@ -398,97 +429,232 @@
             <span class="card-title">Windows · 64-bit</span>
             <span class="badge mono">Win 10 / 11</span>
           </div>
-          <p class="card-desc">Tauri v2 原生桌面安装包，内置 Node 24 LTS 运行时与 Windows DPAPI 密钥保险箱。</p>
+          <p class="card-desc" data-i18n="win_desc">
+            Tauri v2 installer with bundled Node 24 LTS, static FFmpeg/FFprobe, and Windows DPAPI secret vault.
+          </p>
           <div class="card-foot">
             <span class="mono" style="font-size: 11.5px; color: var(--ink-3)" id="size-win-x64">.exe / .msi</span>
-            <a id="link-win-x64" class="btn btn-sm" href="https://github.com/wuzefang/openStudio/releases/latest">
-              下载 Windows 安装包
+            <a id="link-win-x64" class="btn btn-sm" href="https://github.com/wuzefang/openStudio/releases/latest" data-i18n="btn_win">
+              Download Windows
             </a>
           </div>
         </div>
       </div>
 
-      <div class="tip-box">
-        <strong>macOS 首次打开提示：</strong>开源社区版暂未附带付费 Apple Developer 公证签名。若系统提示“无法验证开发者”，请右键 <code>OpenStudio.app</code> 选择「打开」，或在终端运行一次：<code class="mono">xattr -cr /Applications/OpenStudio.app</code>。
+      <div class="tip-box" data-i18n="mac_tip">
+        <strong>macOS first-launch tip:</strong> Community builds are unsigned. Right-click <code>OpenStudio.app</code> → Open, or run <code class="mono">xattr -cr /Applications/OpenStudio.app</code> once.
+      </div>
+    </section>
+
+    <section class="section" id="mcp">
+      <h2 class="section-title" data-i18n="mcp_title">Connect Claude Code / Cursor / Codex in 30 Seconds</h2>
+      <div class="code-wrap">
+        <button type="button" class="copy-btn" id="copy-mcp" data-i18n="copy_btn">Copy JSON</button>
+        <pre class="code-box mono" id="mcp-code">{
+  "mcpServers": {
+    "openstudio": {
+      "command": "node",
+      "args": ["/path/to/openStudio/server/mcp-stdio.mjs"],
+      "env": {
+        "AUTEUR_URL": "http://127.0.0.1:4789"
+      }
+    }
+  }
+}</pre>
       </div>
     </section>
 
     <section class="section" id="features">
-      <h2 class="section-title">垂直短剧制片 × 通用 Agent 控制面</h2>
+      <h2 class="section-title" data-i18n="feat_title">Built for Local-First AI Filmmakers &amp; Builders</h2>
       <div class="feat-grid">
         <div class="card">
-          <div class="card-title">Cinema Studio 光学与 DoP 运镜台</div>
-          <p class="card-desc">内置 6 款电影机身/胶片、6 档定焦、5 档光圈、6 套布光与 12 张带矢量轨迹图的 DoP 运镜卡片，按目标模型方言自动编译。</p>
+          <div class="card-title" data-i18n="f1_t">51 Unified MCP Tools</div>
+          <p class="card-desc" data-i18n="f1_d">Co-edit scripts, assets, storyboards, and node graphs from Claude Code, Cursor, Codex, or Antigravity with hard locked-shot guards.</p>
         </div>
         <div class="card">
-          <div class="card-title">Popcorn 两阶段并发出片 + @资产锁脸</div>
-          <p class="card-desc">先批量并发出关键静帧并自动注入最多 4 张 @角色/@场景 参考图，人类锁定定稿后再一键批量转视频。</p>
+          <div class="card-title" data-i18n="f2_t">Hybrid BYOK + ComfyUI $0 Router</div>
+          <p class="card-desc" data-i18n="f2_d">Mix Seedance 2.6, Veo 3.1 GA, Kling 4.0, Fal.ai, and local ComfyUI ($0) in one project with live per-shot spend tracking.</p>
         </div>
         <div class="card">
-          <div class="card-title">51 个统一 MCP 工具（Agent 通用）</div>
-          <p class="card-desc">Claude Code、Codex CLI、Antigravity (AGY)、Cursor 均可一键接入协作，全程严格执行 locked 定稿保护与 Co-pilot 审批。</p>
+          <div class="card-title" data-i18n="f3_t">Infinite Canvas + Director Deck</div>
+          <p class="card-desc" data-i18n="f3_d">Cinema Studio optical stack, 12 DoP motion cards, multi-take A/B compare, inpaint/extend, and 10 one-click visual style locks.</p>
         </div>
         <div class="card">
-          <div class="card-title">1 分钟接入 6 大模型与本地 ComfyUI</div>
-          <p class="card-desc">火山方舟 Seedream/Seedance、Gemini Nano Banana、可灵 Kling、OpenAI 中转、Fal.ai 或 $0 本机 ComfyUI，填 1 个 Key 即可出片。</p>
+          <div class="card-title" data-i18n="f4_t">Concurrent Queue &amp; Batch Dubbing</div>
+          <p class="card-desc" data-i18n="f4_d">Background batch worker for keyframes, video shots, and character-bound TTS dubbing with per-shot retry and cancel.</p>
         </div>
         <div class="card">
-          <div class="card-title">剧集工作台 &amp; 自由画布双形态</div>
-          <p class="card-desc">拍短剧/影视剧用完整剧本→资产→分镜→审片流水线；做视觉实验切换零菜单干扰的无限节点画布。</p>
+          <div class="card-title" data-i18n="f5_t">Novel-to-Episodes &amp; Dirty Tracking</div>
+          <p class="card-desc" data-i18n="f5_d">Split chapters into structured episodes and shots; editing a character or location flags dependent downstream shots automatically.</p>
         </div>
         <div class="card">
-          <div class="card-title">自包含剪映专业版草稿 &amp; FCPXML 交付</div>
-          <p class="card-desc">导出自带 Resources/ 素材包（未出图镜头自动生成标准 PNG 占位卡）、draft_meta_info.json 与字幕轨，直通专业剪辑软件。</p>
+          <div class="card-title" data-i18n="f6_t">Bundled FFmpeg + Pro NLE Export</div>
+          <p class="card-desc" data-i18n="f6_d">Export FCPXML 1.11 (DaVinci Resolve / Final Cut / Premiere), CapCut / Jianying drafts, or master MP4s out of the box.</p>
         </div>
       </div>
     </section>
 
     <section class="section" id="source">
-      <h2 class="section-title">开发者从源码运行（标准开源方式 · Node 22+）</h2>
+      <h2 class="section-title" data-i18n="src_title">Run from Source (Node 22+)</h2>
       <pre class="code-box mono">git clone https://github.com/wuzefang/openStudio.git
 cd openStudio
 pnpm install
-
-# 开发模式（前端热更新 + 本地核心服务）
-pnpm dev
-
-# 或生产单进程启动（访问 http://127.0.0.1:4789）
-pnpm build && pnpm start
-
-# 在 macOS 本地一键打包独立 .app 与 .dmg 安装包
-pnpm build:mac</pre>
+pnpm dev          # UI :1420 + Core &amp; MCP :4789
+pnpm test         # Unit tests + pnpm build + node scripts/eval-agent.mjs</pre>
     </section>
 
     <footer>
-      <span>OpenStudio · Local-first AI-Native Creative Workstation</span>
+      <span>OpenStudio · Open-Source Cursor for Filmmaking &amp; AI Video (Apache-2.0)</span>
       <span>
-        <a href="https://github.com/wuzefang/openStudio/releases" target="_blank" rel="noreferrer">全部历史版本</a>
+        <a href="https://github.com/wuzefang/openStudio/releases" target="_blank" rel="noreferrer" data-i18n="foot_rel">Releases</a>
         &nbsp;·&nbsp;
-        <a href="https://github.com/wuzefang/openStudio/issues" target="_blank" rel="noreferrer">反馈与建议</a>
+        <a href="https://github.com/wuzefang/openStudio/issues" target="_blank" rel="noreferrer" data-i18n="foot_iss">Issues</a>
       </span>
     </footer>
 
     <script>
+      const I18N = {
+        en: {
+          toggle: '中文',
+          nav_dl: 'Download',
+          nav_mcp: 'MCP',
+          nav_feat: 'Features',
+          nav_src: 'Source',
+          hero_title: 'The Open-Source Cursor<br />for Filmmaking &amp; AI Video',
+          hero_sub:
+            'Edit films like local codebases: <strong>51 MCP tools</strong> for Claude Code / Cursor / Codex, infinite node canvas + storyboard, hard <strong>locked</strong> shot protection, <strong>BYOK + Local ComfyUI $0</strong> smart routing, and bundled <strong>FFmpeg + FCPXML / CapCut</strong> delivery.',
+          cta_github: 'Star on GitHub',
+          hero_meta: 'Bundled Node 24 LTS + Static FFmpeg · 100% Local Files · Zero Cloud Lock-In',
+          dl_title: 'Desktop Installers (Zero CLI Required)',
+          mac_arm_desc: 'Native arm64 app with bundled Node 24 LTS and static FFmpeg/FFprobe. Drag to Applications and double-click.',
+          mac_x64_desc: 'Intel Mac desktop build with bundled Node 24 LTS, static FFmpeg/FFprobe, and 51-tool MCP server.',
+          win_desc: 'Tauri v2 installer with bundled Node 24 LTS, static FFmpeg/FFprobe, and Windows DPAPI secret vault.',
+          btn_arm: 'Download arm64',
+          btn_x64: 'Download Intel',
+          btn_win: 'Download Windows',
+          mac_tip:
+            '<strong>macOS first-launch tip:</strong> Community builds are unsigned. Right-click <code>OpenStudio.app</code> → Open, or run <code class="mono">xattr -cr /Applications/OpenStudio.app</code> once.',
+          mcp_title: 'Connect Claude Code / Cursor / Codex in 30 Seconds',
+          copy_btn: 'Copy JSON',
+          copied: 'Copied!',
+          feat_title: 'Built for Local-First AI Filmmakers &amp; Builders',
+          f1_t: '51 Unified MCP Tools',
+          f1_d: 'Co-edit scripts, assets, storyboards, and node graphs from Claude Code, Cursor, Codex, or Antigravity with hard locked-shot guards.',
+          f2_t: 'Hybrid BYOK + ComfyUI $0 Router',
+          f2_d: 'Mix Seedance 2.6, Veo 3.1 GA, Kling 4.0, Fal.ai, and local ComfyUI ($0) in one project with live per-shot spend tracking.',
+          f3_t: 'Infinite Canvas + Director Deck',
+          f3_d: 'Cinema Studio optical stack, 12 DoP motion cards, multi-take A/B compare, inpaint/extend, and 10 one-click visual style locks.',
+          f4_t: 'Concurrent Queue &amp; Batch Dubbing',
+          f4_d: 'Background batch worker for keyframes, video shots, and character-bound TTS dubbing with per-shot retry and cancel.',
+          f5_t: 'Novel-to-Episodes &amp; Dirty Tracking',
+          f5_d: 'Split chapters into structured episodes and shots; editing a character or location flags dependent downstream shots automatically.',
+          f6_t: 'Bundled FFmpeg + Pro NLE Export',
+          f6_d: 'Export FCPXML 1.11 (DaVinci Resolve / Final Cut / Premiere), CapCut / Jianying drafts, or master MP4s out of the box.',
+          src_title: 'Run from Source (Node 22+)',
+          foot_rel: 'Releases',
+          foot_iss: 'Issues',
+          dl_win: 'Download for Windows',
+          dl_mac: 'Download for macOS (Apple Silicon)',
+          dl_all: 'Download on GitHub Releases',
+        },
+        zh: {
+          toggle: 'EN',
+          nav_dl: '桌面版下载',
+          nav_mcp: 'MCP 接入',
+          nav_feat: '核心能力',
+          nav_src: '源码运行',
+          hero_title: '开源、本地优先的<br />「视频界 Cursor」制片工作台',
+          hero_sub:
+            '像管理代码仓库一样管理影视工程：<strong>51 个 MCP 工具</strong>直连 Claude Code / Cursor / Codex、无限节点画布 + 分镜台、硬性 <strong>locked</strong> 定稿保护、<strong>BYOK + 本机 ComfyUI $0</strong> 混编路由，以及内置 <strong>FFmpeg + FCPXML / 剪映草稿</strong> 交付。',
+          cta_github: '前往 GitHub 点 Star',
+          hero_meta: '内置 Node 24 LTS + 静态 FFmpeg · 数据 100% 存本机 · 零云端锁定',
+          dl_title: '桌面安装包下载（开箱即用，无需命令行）',
+          mac_arm_desc: '原生 arm64 桌面应用，支持 M1–M6+ 全系 Apple Silicon，内置 Node 24 LTS 与静态 FFmpeg/FFprobe。',
+          mac_x64_desc: '适配 Intel 芯片 Mac，内置 Node 24 LTS、静态 FFmpeg/FFprobe 与 51 工具 MCP 控制面。',
+          win_desc: 'Tauri v2 桌面安装包，内置 Node 24 LTS、静态 FFmpeg/FFprobe 与 Windows DPAPI 密钥保险箱。',
+          btn_arm: '下载 arm64 DMG',
+          btn_x64: '下载 Intel DMG',
+          btn_win: '下载 Windows 版',
+          mac_tip:
+            '<strong>macOS 首次打开提示：</strong>开源社区版暂未附带付费公证签名。右键 <code>OpenStudio.app</code> 选择「打开」，或在终端运行一次 <code class="mono">xattr -cr /Applications/OpenStudio.app</code> 即可。',
+          mcp_title: '30 秒接入 Claude Code / Cursor / Codex',
+          copy_btn: '复制 JSON',
+          copied: '已复制',
+          feat_title: '专为本地优先的 AI 导演与极客创作者打造',
+          f1_t: '51 个统一 MCP 工具',
+          f1_d: '通过 Claude Code、Cursor、Codex 或 Antigravity 协同编辑剧本、资产、分镜与节点画布，严格守护 locked 定稿红线。',
+          f2_t: 'BYOK 多模型 + ComfyUI $0 混编路由',
+          f2_d: '同一项目自由混用 Seedance 2.6、Veo 3.1 GA、Kling 4.0、Fal.ai 与本机 ComfyUI（$0），实时记录每镜花费。',
+          f3_t: '无限节点画布 + 导演分镜台',
+          f3_d: '内置 Cinema Studio 光学栈、12 套 DoP 运镜卡、多版本 A/B 对比、重绘延展与 10 套漫剧/电影一键画风锁。',
+          f4_t: '后台并发队列 &amp; 全集配音',
+          f4_d: '支持关键帧、视频镜头与角色声线 TTS 后台并发入队，单镜独立重试与取消。',
+          f5_t: '小说一键拆剧 &amp; 跨集标脏',
+          f5_d: '粘贴小说章节自动拆出多集、角色与分镜；修改角色或场景资产自动标脏下游受影响镜头。',
+          f6_t: '内置静态 FFmpeg + 专业剪辑交付',
+          f6_d: '开箱导出 FCPXML 1.11（DaVinci / Final Cut / Premiere）、剪映 / CapCut 自包含草稿与成片 MP4。',
+          src_title: '从源码运行（Node 22+）',
+          foot_rel: '全部版本',
+          foot_iss: '问题反馈',
+          dl_win: '下载 Windows 桌面版',
+          dl_mac: '下载 macOS (Apple Silicon) 版',
+          dl_all: '前往 GitHub Releases 下载',
+        },
+      };
+
+      let currentLang = (localStorage.getItem('openstudio_docs_lang') || (navigator.language.toLowerCase().startsWith('zh') ? 'zh' : 'en')) === 'zh' ? 'zh' : 'en';
+      let latestTag = '';
+
+      function applyLang(lang) {
+        currentLang = lang;
+        localStorage.setItem('openstudio_docs_lang', lang);
+        document.documentElement.lang = lang === 'zh' ? 'zh-CN' : 'en';
+        const dict = I18N[lang];
+        document.getElementById('lang-toggle').textContent = dict.toggle;
+        document.querySelectorAll('[data-i18n]').forEach((el) => {
+          const k = el.getAttribute('data-i18n');
+          if (dict[k]) el.innerHTML = dict[k];
+        });
+        if (latestTag) {
+          document.getElementById('version-pill').textContent =
+            lang === 'zh' ? `最新版本 ${latestTag} · 开源免费 · Apache-2.0` : `Latest ${latestTag} · Open-Source · Apache-2.0`;
+        }
+        const ua = navigator.userAgent || '';
+        const primaryLabel = document.getElementById('primary-dl-label');
+        if (primaryLabel) {
+          primaryLabel.textContent = /Windows/i.test(ua)
+            ? dict.dl_win
+            : /Macintosh|Mac OS X/i.test(ua)
+              ? dict.dl_mac
+              : dict.dl_all;
+        }
+      }
+
+      document.getElementById('lang-toggle').addEventListener('click', () => {
+        applyLang(currentLang === 'en' ? 'zh' : 'en');
+      });
+
+      document.getElementById('copy-mcp').addEventListener('click', async () => {
+        const text = document.getElementById('mcp-code').textContent || '';
+        try {
+          await navigator.clipboard.writeText(text);
+          const btn = document.getElementById('copy-mcp');
+          btn.textContent = I18N[currentLang].copied;
+          setTimeout(() => {
+            btn.textContent = I18N[currentLang].copy_btn;
+          }, 1500);
+        } catch {}
+      });
+
+      applyLang(currentLang);
+
       (async function hydrateReleaseLinks() {
         const REPO = 'wuzefang/openStudio';
         const FALLBACK = `https://github.com/${REPO}/releases/latest`;
         const ua = navigator.userAgent || '';
         const isWin = /Windows/i.test(ua);
         const isMac = /Macintosh|Mac OS X/i.test(ua);
-
-        const formatBytes = (n) => {
-          if (!n || !Number.isFinite(n)) return '';
-          return `${(n / (1024 * 1024)).toFixed(1)} MB`;
-        };
-
-        const highlight = (cardId, label, href) => {
-          const card = document.getElementById(cardId);
-          if (card) card.classList.add('recommended');
-          const primary = document.getElementById('primary-dl');
-          const primaryLabel = document.getElementById('primary-dl-label');
-          if (primary && href) primary.href = href;
-          if (primaryLabel && label) primaryLabel.textContent = label;
-        };
+        const formatBytes = (n) => (n && Number.isFinite(n) ? `${(n / (1024 * 1024)).toFixed(1)} MB` : '');
 
         let armUrl = FALLBACK;
         let x64Url = FALLBACK;
@@ -500,17 +666,14 @@ pnpm build:mac</pre>
           });
           if (res.ok) {
             const rel = await res.json();
-            const tag = rel.tag_name || 'v0.1.0';
-            const pill = document.getElementById('version-pill');
-            if (pill) pill.textContent = `最新版本 ${tag} · 开源免费 · Apache-2.0`;
-
+            latestTag = rel.tag_name || 'v0.1.4';
+            applyLang(currentLang);
             const assets = Array.isArray(rel.assets) ? rel.assets : [];
             const armAsset = assets.find((a) => /arm64\.dmg$/i.test(a.name));
             const x64Asset = assets.find((a) => /(x64|x86_64)\.dmg$/i.test(a.name));
             const winAsset =
               assets.find((a) => /setup\.exe$/i.test(a.name)) ||
               assets.find((a) => /\.(exe|msi)$/i.test(a.name));
-
             if (armAsset) {
               armUrl = armAsset.browser_download_url;
               document.getElementById('link-mac-arm64').href = armUrl;
@@ -527,16 +690,18 @@ pnpm build:mac</pre>
               document.getElementById('size-win-x64').textContent = `${winAsset.name} · ${formatBytes(winAsset.size)}`;
             }
           }
-        } catch {
-          // keep fallback links to GitHub Releases
-        }
+        } catch {}
 
+        const primary = document.getElementById('primary-dl');
         if (isWin) {
-          highlight('card-win-x64', '下载 Windows 桌面版', winUrl);
+          document.getElementById('card-win-x64')?.classList.add('recommended');
+          if (primary) primary.href = winUrl;
         } else if (isMac) {
-          highlight('card-mac-arm64', '下载 macOS (Apple Silicon) 桌面版', armUrl);
+          document.getElementById('card-mac-arm64')?.classList.add('recommended');
+          if (primary) primary.href = armUrl;
         } else {
-          highlight('card-mac-arm64', '前往 GitHub Releases 下载安装包', FALLBACK);
+          document.getElementById('card-mac-arm64')?.classList.add('recommended');
+          if (primary) primary.href = FALLBACK;
         }
       })();
     </script>

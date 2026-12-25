@@ -6,6 +6,7 @@ import {
   Download,
   Film,
   FolderOpen,
+  Globe,
   Home,
   Moon,
   Network,
@@ -15,9 +16,11 @@ import {
   Settings,
   Sparkles,
   Sun,
+  Terminal,
   Users,
 } from 'lucide-react';
 import { api, type AgentStreamEvent } from './api';
+import { useI18n } from './i18n';
 import { AppleSelect } from './components/AppleSelect';
 import { AssetsRoom, type AssetsSubTab } from './components/AssetsRoom';
 import { CodeMotionModal } from './components/CodeMotionModal';
@@ -30,6 +33,7 @@ import { DirectorCanvas } from './components/DirectorCanvas';
 import { DynamicIsland, type ActiveAgentPresence } from './components/DynamicIsland';
 import { ExportManagerView } from './components/ExportManagerView';
 import { HomeHub, type WorkspaceLensId } from './components/HomeHub';
+import { McpQuickConnectModal } from './components/McpQuickConnectModal';
 import { MediaPoolPanel, type MediaPoolFolder, type MediaPoolItem } from './components/MediaPoolPanel';
 import { ReviewEditHub, type ReviewSubTab } from './components/ReviewEditHub';
 import type { ReviewAnnotation, ReviewDiffItem } from './components/ReviewStudio';
@@ -220,8 +224,10 @@ export default function App() {
   const [lastReviewSubTab, setLastReviewSubTab] = useState<ReviewSubTab>('review');
   const [projectMenuOpen, setProjectMenuOpen] = useState(false);
   const projectMenuRef = useRef<HTMLDivElement | null>(null);
+  const { lang, toggleLang, t } = useI18n();
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [settingsTab, setSettingsTab] = useState<SettingsTab>('models');
+  const [mcpModalOpen, setMcpModalOpen] = useState(false);
   const [activeAgentPresence, setActiveAgentPresence] = useState<ActiveAgentPresence | null>(null);
   const [agentActiveNodeIds, setAgentActiveNodeIds] = useState<string[]>([]);
   const presenceTimerRef = useRef<number | null>(null);
@@ -1476,6 +1482,7 @@ export default function App() {
         setStage3dOpen(false);
         setCodeMotionOpen(false);
         setSettingsOpen(false);
+        setMcpModalOpen(false);
         setProjectMenuOpen(false);
       }
     };
@@ -1565,20 +1572,20 @@ export default function App() {
   const showWorkstationSidebar = isStoryFlowProject && section !== 'home' && !isZenActive;
 
   const activeWorkspaceLabel = isScriptStage
-    ? '剧本与分集'
+    ? t('剧本与分集', 'Script & Episodes')
     : isAssetsStage
-      ? '资产库'
+      ? t('资产库', 'Assets')
       : section === 'studio'
-        ? '分镜台'
+        ? t('分镜台', 'Storyboard')
         : section === 'canvas'
-          ? '无限画布'
+          ? t('无限画布', 'Infinite Canvas')
           : isReviewStage
-            ? '审片与剪辑'
+            ? t('审片与剪辑', 'Review & Edit')
             : isMediaStage
-              ? '本地素材'
+              ? t('本地素材', 'Media Pool')
               : isExportsStage
-                ? '导出管理'
-                : '工作台';
+                ? t('导出管理', 'Exports')
+                : t('工作台', 'Workspace');
 
   void lastStoryboardView;
 
@@ -1855,7 +1862,10 @@ export default function App() {
           <div className="pro-topbar-center">
             {section === 'home' ? (
               <span style={{ fontSize: 12.5, color: 'var(--ink-tertiary)', fontWeight: 500 }}>
-                支持无限画布的短剧 · 影视剧 · 影片级本地创作工作室
+                {t(
+                  '开源本地优先「视频界 Cursor」· 51 MCP 工具 · 多模型 + 本机 ComfyUI',
+                  'Open-Source Cursor for Filmmaking · 51 MCP Tools · BYOK + Local ComfyUI'
+                )}
               </span>
             ) : isStoryFlowProject ? (
               <div
@@ -1877,7 +1887,7 @@ export default function App() {
                 </span>
               </div>
             ) : (
-              <nav className="pro-room-rail" role="tablist" aria-label="自由画布工作区">
+              <nav className="pro-room-rail" role="tablist" aria-label={t('自由画布工作区', 'Free Canvas Workspace')}>
                 <button
                   type="button"
                   role="tab"
@@ -1886,7 +1896,7 @@ export default function App() {
                   onClick={() => setSection('canvas')}
                 >
                   <Network size={14} />
-                  <span>画布</span>
+                  <span>{t('画布', 'Canvas')}</span>
                 </button>
                 <button
                   type="button"
@@ -1896,7 +1906,7 @@ export default function App() {
                   onClick={() => setSection('media')}
                 >
                   <FolderOpen size={14} />
-                  <span>本地素材</span>
+                  <span>{t('本地素材', 'Media')}</span>
                 </button>
                 <button
                   type="button"
@@ -1906,13 +1916,13 @@ export default function App() {
                   onClick={() => setSection('exports')}
                 >
                   <Download size={14} />
-                  <span>导出管理</span>
+                  <span>{t('导出管理', 'Exports')}</span>
                 </button>
               </nav>
             )}
           </div>
 
-          {/* Right: Ultra-Minimal 3-Item Instrument Cluster (Jobs · Settings · AI Assistant) */}
+          {/* Right: Instrument Cluster (Jobs · MCP Quick Connect · Lang · Theme · Settings · AI Director) */}
           <div className="pro-topbar-right">
             {section !== 'home' && (
               <div className="pro-island-wrap">
@@ -1928,12 +1938,12 @@ export default function App() {
                   onResolveApproval={async (approvalId, approve) => {
                     const res = await api.resolveApproval(approvalId, approve);
                     if (res.state) setState(res.state);
-                    showToast(approve ? '已批准 AI 操作并执行' : '已拒绝并拦截该操作');
+                    showToast(approve ? t('已批准 AI 操作并执行', 'Approved AI action') : t('已拒绝并拦截该操作', 'Rejected AI action'));
                   }}
                   onEnqueueJob={async (payload) => {
                     const res = await api.enqueueJob(payload);
                     setState(res.state);
-                    showToast(`已将「${payload.title}」加入任务队列`);
+                    showToast(t(`已将「${payload.title}」加入任务队列`, `Queued "${payload.title}"`));
                   }}
                   onJobAction={async (jobId, action) => {
                     const next = await api.jobAction(jobId, action);
@@ -1945,10 +1955,38 @@ export default function App() {
 
             <button
               type="button"
+              className={`btn btn-sm ${mcpModalOpen ? 'btn-primary' : 'btn-ghost'}`}
+              onClick={() => setMcpModalOpen(true)}
+              title={t(
+                `一键接入 Claude Code / Cursor / Codex (${mcpToolCount} 个 MCP 工具)`,
+                `Connect Claude Code / Cursor / Codex (${mcpToolCount} MCP tools)`
+              )}
+              data-testid="pro-mcp-btn"
+              style={{ gap: 5, fontFamily: 'var(--font-mono)', fontSize: 11.5 }}
+            >
+              <Terminal size={12} color={mcpModalOpen ? undefined : 'var(--accent)'} />
+              <span>MCP · {mcpToolCount || 51}</span>
+            </button>
+
+            <button
+              type="button"
+              className="pro-icon-btn"
+              onClick={toggleLang}
+              title={lang === 'en' ? '切换为中文界面' : 'Switch UI to English'}
+              aria-label="Toggle language"
+              data-testid="pro-lang-toggle"
+              style={{ width: 'auto', padding: '0 7px', gap: 4, fontSize: 11.5, fontWeight: 600 }}
+            >
+              <Globe size={13} />
+              <span>{lang === 'en' ? '中' : 'EN'}</span>
+            </button>
+
+            <button
+              type="button"
               className="pro-icon-btn"
               onClick={() => setThemePref(resolvedTheme === 'dark' ? 'light' : 'dark')}
-              title={resolvedTheme === 'dark' ? '切换到浅色工作台' : '切换到 Cinema Dark 暗色影院主题'}
-              aria-label="切换明暗主题"
+              title={resolvedTheme === 'dark' ? t('切换到浅色工作台', 'Switch to Studio Light') : t('切换到暗色影院主题', 'Switch to Cinema Dark')}
+              aria-label="Toggle theme"
             >
               {resolvedTheme === 'dark' ? <Sun size={14} /> : <Moon size={14} />}
             </button>
@@ -1957,8 +1995,11 @@ export default function App() {
               type="button"
               className={`pro-icon-btn${settingsOpen ? ' active' : ''}`}
               onClick={() => openSettings('models')}
-              title={`设置：AI 模型、外部 AI 接入 (${mcpToolCount})、外观与本地存储`}
-              aria-label="打开设置"
+              title={t(
+                `设置：AI 模型、外部 AI 接入 (${mcpToolCount})、外观与本地存储`,
+                `Settings: Models, MCP (${mcpToolCount}), Skills & Storage`
+              )}
+              aria-label="Open settings"
               data-testid="pro-settings-btn"
             >
               <Settings size={14} />
@@ -1969,11 +2010,11 @@ export default function App() {
                 type="button"
                 className={`btn btn-sm ${agentOpen ? 'btn-primary' : ''}`}
                 onClick={() => setAgentOpen((v) => !v)}
-                title={agentOpen ? '收起 AI 助手' : '打开 OpenStudio AI 助手'}
+                title={agentOpen ? t('收起 AI 助手', 'Hide AI Director') : t('打开 OpenStudio AI 助手', 'Open AI Director')}
                 data-testid="pro-agent-toggle"
               >
                 <Sparkles size={13} />
-                <span>AI 助手</span>
+                <span>{t('AI 助手', 'AI Director')}</span>
               </button>
             )}
           </div>
@@ -1985,32 +2026,34 @@ export default function App() {
         {showWorkstationSidebar && (
           <aside
             className={`ws-sidebar${sidebarCollapsed ? ' is-collapsed' : ''}`}
-            aria-label="项目工作台导航"
+            aria-label={t('项目工作台导航', 'Workspace Navigation')}
           >
-            {!sidebarCollapsed && <div className="ws-nav-section-label">创作工作台</div>}
+            {!sidebarCollapsed && <div className="ws-nav-section-label">{t('创作工作台', 'Studio')}</div>}
             <button
               type="button"
               className={`ws-nav-item${isScriptStage ? ' active' : ''}`}
               onClick={() => setSection(lastScriptSubTab)}
-              title="剧本与分集"
+              title={t('剧本与分集', 'Script & Episodes')}
             >
               <span className="ws-nav-item-left">
                 <BookOpen size={15} />
-                {!sidebarCollapsed && <span>剧本与分集</span>}
+                {!sidebarCollapsed && <span>{t('剧本与分集', 'Script')}</span>}
               </span>
               {!sidebarCollapsed && (activeEpisode.breakdown || []).length > 0 && (
-                <span className="ws-nav-count mono">{(activeEpisode.breakdown || []).length}场</span>
+                <span className="ws-nav-count mono">
+                  {(activeEpisode.breakdown || []).length}{t('场', 'sc')}
+                </span>
               )}
             </button>
             <button
               type="button"
               className={`ws-nav-item${isAssetsStage ? ' active' : ''}`}
               onClick={() => setSection('assets')}
-              title="资产库（项目独享 / 系统共享）"
+              title={t('资产库（项目独享 / 系统共享）', 'Asset Library (Characters, Scenes & Props)')}
             >
               <span className="ws-nav-item-left">
                 <Users size={15} />
-                {!sidebarCollapsed && <span>资产库</span>}
+                {!sidebarCollapsed && <span>{t('资产库', 'Assets')}</span>}
               </span>
               {!sidebarCollapsed && (
                 <span className="ws-nav-count mono">{state.assets.length}</span>
@@ -2020,11 +2063,11 @@ export default function App() {
               type="button"
               className={`ws-nav-item${section === 'studio' ? ' active' : ''}`}
               onClick={() => setSection('studio')}
-              title="分镜台"
+              title={t('分镜台', 'Storyboard Deck')}
             >
               <span className="ws-nav-item-left">
                 <Film size={15} />
-                {!sidebarCollapsed && <span>分镜台</span>}
+                {!sidebarCollapsed && <span>{t('分镜台', 'Storyboard')}</span>}
               </span>
               {!sidebarCollapsed && (
                 <span className="ws-nav-count mono">{activeEpisode.shots.length}</span>
@@ -2034,11 +2077,11 @@ export default function App() {
               type="button"
               className={`ws-nav-item${section === 'canvas' ? ' active' : ''}`}
               onClick={() => setSection('canvas')}
-              title="无限画布（自由设计与多模态连线）"
+              title={t('无限画布（自由设计与多模态连线）', 'Infinite Node Canvas')}
             >
               <span className="ws-nav-item-left">
                 <Network size={15} />
-                {!sidebarCollapsed && <span>无限画布</span>}
+                {!sidebarCollapsed && <span>{t('无限画布', 'Canvas')}</span>}
               </span>
               {!sidebarCollapsed && (
                 <span className="ws-nav-count mono">{(activeEpisode.canvasNodes || []).length}</span>
@@ -2048,11 +2091,11 @@ export default function App() {
               type="button"
               className={`ws-nav-item${isReviewStage ? ' active' : ''}`}
               onClick={() => setSection(lastReviewSubTab)}
-              title="审片与剪辑"
+              title={t('审片与剪辑', 'Review & Timeline')}
             >
               <span className="ws-nav-item-left">
                 <Clapperboard size={15} />
-                {!sidebarCollapsed && <span>审片与剪辑</span>}
+                {!sidebarCollapsed && <span>{t('审片与剪辑', 'Review & Edit')}</span>}
               </span>
               {!sidebarCollapsed && openReviewCount > 0 && (
                 <span className="pro-room-badge mono">{openReviewCount}</span>
@@ -2060,16 +2103,16 @@ export default function App() {
             </button>
 
             <div className="ws-nav-divider" />
-            {!sidebarCollapsed && <div className="ws-nav-section-label">素材与交付</div>}
+            {!sidebarCollapsed && <div className="ws-nav-section-label">{t('素材与交付', 'Media & Export')}</div>}
             <button
               type="button"
               className={`ws-nav-item${isMediaStage ? ' active' : ''}`}
               onClick={() => setSection('media')}
-              title="本地素材管理（挂载文件夹与大文件导入）"
+              title={t('本地素材管理（挂载文件夹与大文件导入）', 'Local Media Pool')}
             >
               <span className="ws-nav-item-left">
                 <FolderOpen size={15} />
-                {!sidebarCollapsed && <span>本地素材</span>}
+                {!sidebarCollapsed && <span>{t('本地素材', 'Media Pool')}</span>}
               </span>
               {!sidebarCollapsed && (
                 <span className="ws-nav-count mono">{mediaPoolItems.length}</span>
@@ -2079,11 +2122,11 @@ export default function App() {
               type="button"
               className={`ws-nav-item${isExportsStage ? ' active' : ''}`}
               onClick={() => setSection('exports')}
-              title="导出与交付管理（MP4 / 剪映 / FCPXML / 历史）"
+              title={t('导出与交付管理（MP4 / CapCut / DaVinci FCPXML）', 'Exports (MP4 / CapCut / FCPXML)')}
             >
               <span className="ws-nav-item-left">
                 <Download size={15} />
-                {!sidebarCollapsed && <span>导出管理</span>}
+                {!sidebarCollapsed && <span>{t('导出管理', 'Exports')}</span>}
               </span>
               {!sidebarCollapsed && exportHistory.length > 0 && (
                 <span className="ws-nav-count mono">{exportHistory.length}</span>
@@ -2093,7 +2136,7 @@ export default function App() {
             {isEpisodicLens && !sidebarCollapsed && (
               <>
                 <div className="ws-nav-divider" />
-                <div className="ws-nav-section-label">剧集目录 ({state.episodes.length})</div>
+                <div className="ws-nav-section-label">{t('剧集目录', 'Episodes')} ({state.episodes.length})</div>
                 <div className="ws-ep-list">
                   {state.episodes.map((ep) => {
                     const isCurrentEp = ep.id === activeEpisode.id;
@@ -2118,14 +2161,14 @@ export default function App() {
                     className="ws-ep-add"
                     onClick={async () => {
                       const next = await api.createEpisode({
-                        title: `第 ${state.episodes.length + 1} 集`,
+                        title: t(`第 ${state.episodes.length + 1} 集`, `Episode ${state.episodes.length + 1}`),
                       });
                       setState(next);
-                      showToast(`已新建第 ${next.episodes.length} 集`);
+                      showToast(t(`已新建第 ${next.episodes.length} 集`, `Created Episode ${next.episodes.length}`));
                     }}
                   >
                     <Plus size={12} />
-                    <span>新建一集</span>
+                    <span>{t('新建一集', 'New Episode')}</span>
                   </button>
                 </div>
               </>
@@ -2136,10 +2179,10 @@ export default function App() {
                 type="button"
                 className="ws-sidebar-toggle"
                 onClick={() => setSidebarCollapsed((v) => !v)}
-                title={sidebarCollapsed ? '展开工作台侧栏' : '收起工作台侧栏'}
+                title={sidebarCollapsed ? t('展开工作台侧栏', 'Expand sidebar') : t('收起工作台侧栏', 'Collapse sidebar')}
               >
                 {sidebarCollapsed ? <PanelLeftOpen size={14} /> : <PanelLeftClose size={14} />}
-                {!sidebarCollapsed && <span>收起侧栏</span>}
+                {!sidebarCollapsed && <span>{t('收起侧栏', 'Collapse')}</span>}
               </button>
             </div>
           </aside>
@@ -2791,6 +2834,15 @@ export default function App() {
             previewUrl: res.previewUrl || res.mp4Url || res.svgUrl,
           };
         }}
+      />
+
+      <McpQuickConnectModal
+        open={mcpModalOpen}
+        mcpToolCount={mcpToolCount || 51}
+        workspaceDir={state.project.workspaceDir}
+        onClose={() => setMcpModalOpen(false)}
+        onOpenFullEcosystem={() => openSettings('ecosystem')}
+        onToast={showToast}
       />
 
       <CommandPaletteModal

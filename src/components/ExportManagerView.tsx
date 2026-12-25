@@ -87,31 +87,31 @@ const EXPORT_CARDS: ExportCardSpec[] = [
   },
   {
     id: 'jianying',
-    title: '剪映专业版草稿',
-    description: '带轨道与字幕直导剪映',
-    badge: 'DRAFT',
+    title: 'CapCut / 剪映专业版草稿',
+    description: 'Self-contained draft with tracks & subtitles · 带轨道与字幕直导',
+    badge: 'CAPCUT',
     icon: Scissors,
     format: 'jianying',
   },
   {
     id: 'fcpxml',
-    title: 'FCPXML 1.11 工程',
-    description: '直导达芬奇 / Final Cut / Premiere',
-    badge: 'XML',
+    title: 'DaVinci / FCPXML 1.11',
+    description: 'DaVinci Resolve / Final Cut Pro / Premiere Pro',
+    badge: 'FCPXML',
     icon: FileCode2,
     format: 'fcpxml',
   },
 ];
 
 const FORMAT_LABELS: Record<string, string> = {
-  ffmpeg: '成片 MP4',
-  animatic: '快速预演',
-  draft_animatic: '快速预演',
-  images: '图片资产包',
-  audio: '混音 MP3',
-  jianying: '剪映草稿',
-  fcpxml: 'FCPXML 1.11',
-  bible_pack: '圣经资料包',
+  ffmpeg: 'MP4 Master',
+  animatic: 'Draft Animatic',
+  draft_animatic: 'Draft Animatic',
+  images: 'Image Pack',
+  audio: 'Audio Mix MP3',
+  jianying: 'CapCut / 剪映',
+  fcpxml: 'DaVinci / FCPXML',
+  bible_pack: 'Bible Pack',
 };
 
 function formatBytes(bytes?: number): string {

@@ -874,5 +874,166 @@ describe('NAS Path Mapping, 5-Tier Studio Tree, Handles Trimmer & 2026 AI Proven
   });
 });
 
+describe('Pre-Script Concept Art, Multi-Version Lookdev, Lookbook & Grouped Stripboard (Phase 3)', async () => {
+  const {
+    ensureConceptBoard,
+    addConceptCard,
+    updateConceptCard,
+    deleteConceptCard,
+    recordAssetLookdevVersion,
+    approveAssetLookdevVersion,
+    buildGroupedStripboard,
+    buildLookbookPack,
+  } = await import('../server/conceptLookdevService.mjs');
+
+  it('manages pre-script moodboard cards, multi-version v1/v2 asset approval locks, and Lookbook HTML/MD pitch deck', () => {
+    const mockState = {
+      project: { id: 'p_look', title: 'Neon Harbor' },
+      bible: { logline: 'Rain-soaked detective neo-noir' },
+      assets: [
+        { id: 'a1', name: 'Lin Wu', type: 'character', ownership: 'agent_draft', visualPrompt: 'Charcoal coat' },
+      ],
+    };
+
+    const board = ensureConceptBoard(mockState);
+    assert.equal(board.cards.length, 0);
+
+    const card = addConceptCard(mockState, {
+      category: 'location',
+      title: 'Pier 9 Wet Asphalt',
+      locationTag: 'Pier 9',
+      timeOfDay: 'NIGHT',
+      note: 'Sodium streetlamp reflections',
+    });
+    assert.equal(board.cards.length, 1);
+    updateConceptCard(mockState, card.id, { status: 'approved' });
+    assert.equal(board.cards[0].status, 'approved');
+
+    // Multi-version Lookdev v1 -> v2 -> Approve & Lock
+    const v1 = recordAssetLookdevVersion(mockState.assets[0], { prompt: 'Coat v1', note: 'Draft 1' });
+    const v2 = recordAssetLookdevVersion(mockState.assets[0], { prompt: 'Wet trench coat v2', note: 'Director pick' });
+    assert.equal(v1.label, 'v1');
+    assert.equal(v2.label, 'v2');
+    approveAssetLookdevVersion(mockState.assets[0], v2.id, { lockAsset: true });
+    assert.equal(mockState.assets[0].ownership, 'locked');
+    assert.equal(mockState.assets[0].activeLookdevVersion, 2);
+
+    const pack = buildLookbookPack(mockState);
+    assert.equal(pack.cardCount, 1);
+    assert.equal(pack.assetCount, 1);
+    assert.ok(pack.html.includes('Pier 9 Wet Asphalt'));
+    assert.ok(pack.html.includes('Lin Wu'));
+    assert.ok(pack.markdown.includes('Lookbook & Concept Pitch'));
+
+    assert.equal(deleteConceptCard(mockState, card.id), true);
+    assert.equal(board.cards.length, 0);
+  });
+
+  it('groups episode shots into a production Stripboard by Setup Type × INT/EXT × Location × Day/Night', () => {
+    const ep = {
+      code: 'EP01',
+      shots: [
+        { id: 's1', code: 'S01·01', scene: 'EXT. Rooftop - NIGHT', title: 'Dialogue', durationSec: 4, productionMode: 'live_plate', speaker: 'Lin' },
+        { id: 's2', code: 'S01·02', scene: 'EXT. Rooftop - NIGHT', title: 'Reaction', durationSec: 3, productionMode: 'live_plate', speaker: 'Chen' },
+        { id: 's3', code: 'S01·03', scene: 'INT. Studio Green Screen - NIGHT', title: 'Skyline VFX', durationSec: 5, productionMode: 'hybrid_v2v', vfxOp: 'replace_bg' },
+        { id: 's4', code: 'S01·04', scene: 'EXT. Harbor Drone - DAY', title: 'Establishing', durationSec: 4, productionMode: 'pure_ai' },
+      ],
+    };
+    const sb = buildGroupedStripboard(ep, { title: 'Neon Harbor' });
+    assert.equal(sb.totalShots, 4);
+    assert.equal(sb.totalBlocks, 3);
+    assert.equal(sb.groups[0].setupType, 'PRACTICAL_SET');
+    assert.equal(sb.groups[0].shotCount, 2);
+    assert.equal(sb.groups[1].setupType, 'GREEN_SCREEN');
+    assert.equal(sb.groups[1].needsGreenScreen, true);
+    assert.equal(sb.groups[1].needsGrayBall, true);
+    assert.equal(sb.groups[2].setupType, 'AI_STAGE');
+    assert.ok(sb.csv.includes('GREEN_SCREEN'));
+    assert.ok(sb.markdown.includes('Grouped Shooting Stripboard'));
+  });
+});
+
+describe('Zero-Cloud LAN Frame Review & Resolve/Premiere Markers (Phase 4)', async () => {
+  const {
+    createLanReviewSession,
+    getLanReviewSession,
+    verifyLanReviewPin,
+    revokeLanReviewSession,
+    renderLanReviewHtml,
+    buildNleMarkersExport,
+  } = await import('../server/lanReviewService.mjs');
+
+  it('creates PIN-protected LAN review session, enforces PIN check, renders standalone HTML5 reviewer, and revokes cleanly', () => {
+    const sess = createLanReviewSession({
+      projectId: 'p_lan',
+      projectTitle: 'Midnight Rooftop',
+      episodeId: 'ep_1',
+      episodeCode: 'EP01',
+      port: 4789,
+      customPin: '246810',
+    });
+    assert.ok(sess.token.length >= 24);
+    assert.equal(sess.pin, '246810');
+    assert.ok(sess.lanUrl.includes(`/lan-review/${sess.token}`));
+    assert.ok(getLanReviewSession(sess.token));
+
+    // Wrong PIN rejected, right PIN accepted
+    assert.equal(verifyLanReviewPin(sess.token, '000000').ok, false);
+    const verified = verifyLanReviewPin(sess.token, '246810');
+    assert.equal(verified.ok, true);
+    assert.ok(verified.proof);
+    assert.equal(verifyLanReviewPin(sess.token, verified.proof).ok, true);
+
+    const html = renderLanReviewHtml(sess);
+    assert.ok(html.includes('OpenStudio LAN Review'));
+    assert.ok(html.includes('drawCanvas'));
+
+    assert.equal(revokeLanReviewSession(sess.token), 1);
+    assert.equal(getLanReviewSession(sess.token), null);
+  });
+
+  it('exports DaVinci Resolve Markers CSV and CMX 3600 EDL with accurate timeline record timecodes', () => {
+    const ep = {
+      code: 'EP01',
+      shots: [
+        {
+          id: 's1',
+          code: 'S01·01',
+          title: 'Opening',
+          durationSec: 4,
+          dailiesNotes: [
+            { id: 'n1', author: 'Director', timecodeSec: 1.5, comment: 'Tighten sky exposure', resolved: false },
+          ],
+        },
+        {
+          id: 's2',
+          code: 'S01·02',
+          title: 'Skyline Comp',
+          durationSec: 5,
+          dailiesNotes: [
+            {
+              id: 'n2',
+              author: 'VFX Sup',
+              timecodeSec: 2.0,
+              comment: 'Clean green spill on collar',
+              drawingDataUrl: 'data:image/png;base64,AAA',
+              resolved: false,
+            },
+          ],
+        },
+      ],
+    };
+    const out = buildNleMarkersExport({ title: 'Midnight Rooftop' }, ep, { fps: 24 });
+    assert.equal(out.count, 2);
+    assert.equal(out.markers[0].recInTc, '00:00:01:12');
+    assert.equal(out.markers[1].recInTc, '00:00:06:00');
+    assert.equal(out.markers[1].color, 'Red');
+    assert.ok(out.resolveCsv.includes('Record In,Record Out,Color,Name,Notes'));
+    assert.ok(out.resolveCsv.includes('[DRAW]'));
+    assert.ok(out.edl.includes('* LOC: 00:00:06:00 RED [VFX Sup] Clean green spill on collar'));
+  });
+});
+
+
 
 

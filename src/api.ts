@@ -1038,6 +1038,9 @@ export const api = {
       | 'vfx_pull_sheet'
       | 'shooting_list'
       | 'ai_provenance'
+      | 'lookbook'
+      | 'stripboard_grouped'
+      | 'nle_markers'
       | 'bible_pack'
   ) =>
     request<{
@@ -1047,6 +1050,7 @@ export const api = {
         filePath?: string;
         downloadUrl?: string;
         csvUrl?: string;
+        edlUrl?: string;
         markdownUrl?: string;
         srtUrl?: string;
         format?: string;
@@ -1689,6 +1693,156 @@ export const api = {
     }>('/api/nas/watch/scan', {
       method: 'POST',
       body: JSON.stringify(payload),
+    }),
+
+  getConceptBoard: () =>
+    request<{
+      ok: boolean;
+      categories: Array<{ id: string; zh: string; en: string }>;
+      board: {
+        pitchTitle: string;
+        pitchLogline: string;
+        paletteHex: string[];
+        cards: Array<{
+          id: string;
+          category: 'mood' | 'location' | 'character' | 'lighting' | 'prop';
+          title: string;
+          imageUrl: string;
+          note: string;
+          locationTag: string;
+          timeOfDay: string;
+          colorHex: string;
+          status: 'draft' | 'approved' | 'rejected';
+          createdAt: string;
+          updatedAt: string;
+        }>;
+        updatedAt: string;
+      };
+      assets: any[];
+    }>('/api/concept-board'),
+
+  saveConceptBoardMeta: (patch: { pitchTitle?: string; pitchLogline?: string; paletteHex?: string[] }) =>
+    request<{ ok: boolean; board: any; state: WorkspaceState }>('/api/concept-board/meta', {
+      method: 'POST',
+      body: JSON.stringify(patch),
+    }),
+
+  addConceptCard: (payload: {
+    category: string;
+    title: string;
+    imageUrl?: string;
+    note?: string;
+    locationTag?: string;
+    timeOfDay?: string;
+    colorHex?: string;
+  }) =>
+    request<{ ok: boolean; card: any; board: any; state: WorkspaceState }>('/api/concept-board/cards', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  updateConceptCard: (cardId: string, patch: Record<string, any>) =>
+    request<{ ok: boolean; card: any; board: any; state: WorkspaceState }>(
+      `/api/concept-board/cards/${encodeURIComponent(cardId)}`,
+      { method: 'PATCH', body: JSON.stringify(patch) }
+    ),
+
+  deleteConceptCard: (cardId: string) =>
+    request<{ ok: boolean; board: any; state: WorkspaceState }>(
+      `/api/concept-board/cards/${encodeURIComponent(cardId)}`,
+      { method: 'DELETE' }
+    ),
+
+  recordAssetLookdevVersion: (
+    assetId: string,
+    payload: { imageUrl?: string; prompt?: string; note?: string; approveAndLock?: boolean }
+  ) =>
+    request<{ ok: boolean; version: any; asset: any; state: WorkspaceState }>(
+      `/api/assets/${encodeURIComponent(assetId)}/lookdev-version`,
+      { method: 'POST', body: JSON.stringify(payload) }
+    ),
+
+  approveAssetLookdevVersion: (assetId: string, versionId: string, lockAsset = true) =>
+    request<{ ok: boolean; approved: any; asset: any; state: WorkspaceState }>(
+      `/api/assets/${encodeURIComponent(assetId)}/lookdev-approve`,
+      { method: 'POST', body: JSON.stringify({ versionId, lockAsset }) }
+    ),
+
+  getGroupedStripboard: (episodeId?: string) =>
+    request<{
+      ok: boolean;
+      episodeCode: string;
+      stripboard: {
+        totalBlocks: number;
+        totalShots: number;
+        groups: Array<{
+          order: number;
+          id: string;
+          location: string;
+          intExt: string;
+          dayNight: string;
+          setupType: string;
+          needsGreenScreen: boolean;
+          needsGrayBall: boolean;
+          shotCount: number;
+          totalDurationSec: number;
+          cast: string[];
+          lenses: string[];
+          shots: Array<{
+            id: string;
+            code: string;
+            title: string;
+            durationSec: number;
+            productionMode: string;
+            vfxOp: string;
+            slateTake: string;
+            logColorSpace: string;
+            hasCleanPlate: boolean;
+            hasGrayBall: boolean;
+            ownership: string;
+          }>;
+        }>;
+        csv: string;
+        markdown: string;
+      };
+    }>(`/api/stripboard/grouped${episodeId ? `?episodeId=${encodeURIComponent(episodeId)}` : ''}`),
+
+  getLanReviewSessions: () =>
+    request<{
+      ok: boolean;
+      lanIps: Array<{ interface: string; address: string }>;
+      sessions: Array<{
+        token: string;
+        pin: string;
+        projectTitle: string;
+        episodeCode: string;
+        lanUrl: string;
+        localUrl: string;
+        expiresAt: string;
+        noteCount: number;
+      }>;
+    }>('/api/lan-review/session'),
+
+  startLanReviewSession: (payload?: { episodeId?: string; pin?: string; ttlMinutes?: number }) =>
+    request<{ ok: boolean; session: any; sessions: any[] }>('/api/lan-review/session/start', {
+      method: 'POST',
+      body: JSON.stringify(payload || {}),
+    }),
+
+  stopLanReviewSession: (token?: string) =>
+    request<{ ok: boolean; revoked: number; sessions: any[] }>('/api/lan-review/session/stop', {
+      method: 'POST',
+      body: JSON.stringify({ token }),
+    }),
+
+  exportNleMarkers: (payload?: { episodeId?: string; fps?: number }) =>
+    request<{
+      ok: boolean;
+      exported: any;
+      markers: { count: number; fps: number; resolveCsv: string; edl: string; markers: any[] };
+    }>('/api/review/export-markers', {
+      method: 'POST',
+      body: JSON.stringify(payload || {}),
     }),
 
   abortAgentChat: () =>

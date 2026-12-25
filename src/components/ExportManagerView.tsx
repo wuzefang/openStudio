@@ -35,6 +35,9 @@ export type DeliverableFormat =
   | 'vfx_pull_sheet'
   | 'shooting_list'
   | 'ai_provenance'
+  | 'lookbook'
+  | 'stripboard_grouped'
+  | 'nle_markers'
   | 'bible_pack';
 
 export interface ExportManagerViewProps {
@@ -107,6 +110,16 @@ const EXPORT_CARDS: ExportCardSpec[] = [
     format: 'fcpxml',
   },
   {
+    id: 'nle_markers',
+    titleZh: 'Resolve / PR 审片 Markers',
+    titleEn: 'Resolve / PR Timeline Markers',
+    descZh: '局域网审片意见与帧码一键回批 CSV + CMX 3600 EDL',
+    descEn: 'Export frame-accurate review notes to CSV + EDL Markers',
+    badge: 'MARKERS',
+    icon: ClipboardList,
+    format: 'nle_markers',
+  },
+  {
     id: 'vfx_pull_sheet',
     titleZh: 'AI-VFX 拉片单 (CSV)',
     titleEn: 'AI-VFX Pull Sheet (CSV)',
@@ -115,6 +128,26 @@ const EXPORT_CARDS: ExportCardSpec[] = [
     badge: 'VFX CSV',
     icon: FileSpreadsheet,
     format: 'vfx_pull_sheet',
+  },
+  {
+    id: 'stripboard_grouped',
+    titleZh: '顺场分组通告单 (CSV/MD)',
+    titleEn: 'Grouped Stripboard (CSV/MD)',
+    descZh: '按景地 / 日夜 / 绿幕自动聚合剧组拍摄块',
+    descEn: 'Auto-grouped shoot blocks by Set × Day/Night × Green-Screen',
+    badge: 'STRIP',
+    icon: ClipboardList,
+    format: 'stripboard_grouped',
+  },
+  {
+    id: 'lookbook',
+    titleZh: '概念美术 Lookbook 提案包',
+    titleEn: 'Concept Lookbook Deck (HTML)',
+    descZh: '情绪板、堪景墙、色卡与锁版资产提案（可打印 PDF）',
+    descEn: 'Moodboard, scouting, palette & locked assets pitch deck',
+    badge: 'LOOKBOOK',
+    icon: ImageIcon,
+    format: 'lookbook',
   },
   {
     id: 'shooting_list',
@@ -177,7 +210,10 @@ const FORMAT_LABELS: Record<string, string> = {
   jianying: 'CapCut / 剪映',
   fcpxml: 'Dual-Track FCPXML',
   otio: 'OpenTimelineIO (.otio)',
+  nle_markers: 'Resolve / PR Markers',
   vfx_pull_sheet: 'AI-VFX Pull Sheet',
+  stripboard_grouped: 'Grouped Stripboard',
+  lookbook: 'Lookbook Pitch Deck',
   shooting_list: 'Shooting List',
   ai_provenance: '2026 AI Provenance',
   bible_pack: 'Bible Pack',

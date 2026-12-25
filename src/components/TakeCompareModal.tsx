@@ -44,6 +44,10 @@ export const TakeCompareModal: React.FC<TakeCompareModalProps> = ({
   const [tcIn, setTcIn] = useState('00:00:00:00');
   const [tcOut, setTcOut] = useState('');
   const [handlesFrames, setHandlesFrames] = useState(8);
+  const [slateTake, setSlateTake] = useState('');
+  const [logColorSpace, setLogColorSpace] = useState('Rec.709');
+  const [cleanPlateUrl, setCleanPlateUrl] = useState('');
+  const [grayBallRefUrl, setGrayBallRefUrl] = useState('');
   const [trimNotice, setTrimNotice] = useState('');
   const [error, setError] = useState('');
 
@@ -62,6 +66,10 @@ export const TakeCompareModal: React.FC<TakeCompareModalProps> = ({
     setTcIn(shot.plateMeta?.timecodeIn || '00:00:00:00');
     setTcOut(shot.plateMeta?.timecodeOut || '');
     setHandlesFrames(shot.plateMeta?.handlesFrames ?? 8);
+    setSlateTake(shot.plateMeta?.slateTake || '');
+    setLogColorSpace(shot.plateMeta?.logColorSpace || shot.plateMeta?.colorSpace || 'Rec.709');
+    setCleanPlateUrl(shot.plateMeta?.cleanPlateUrl || '');
+    setGrayBallRefUrl(shot.plateMeta?.grayBallRefUrl || shot.plateMeta?.lightingRefUrl || '');
     setTrimNotice('');
     setError('');
   }, [open, shot?.id, hasPlateCompare, initialTab]);
@@ -495,6 +503,123 @@ export const TakeCompareModal: React.FC<TakeCompareModalProps> = ({
                   {trimNotice}
                 </span>
               )}
+            </div>
+
+            {/* On-Set Plate Pack (Slate / Log Color Space / Clean Plate / Gray-Ball Ref) */}
+            <div
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                gap: 6,
+                flexWrap: 'wrap',
+                padding: '8px 12px',
+                borderRadius: 10,
+                background: 'var(--bg-canvas)',
+                border: '1px solid var(--border-hairline)',
+              }}
+            >
+              <span className="mono" style={{ fontSize: 11, fontWeight: 600, color: 'var(--ink-secondary)' }}>
+                {t('现场数据包', 'On-Set Pack')}
+              </span>
+              <input
+                type="text"
+                className="mono"
+                value={slateTake}
+                onChange={(e) => setSlateTake(e.target.value)}
+                placeholder={t('场记板 Slate/Take', 'Slate / Take')}
+                style={{
+                  width: 110,
+                  height: 28,
+                  padding: '0 8px',
+                  borderRadius: 6,
+                  border: '1px solid var(--border-subtle)',
+                  background: 'var(--bg-surface)',
+                  color: 'var(--ink-primary)',
+                  fontSize: 11,
+                }}
+              />
+              <select
+                value={logColorSpace}
+                onChange={(e) => setLogColorSpace(e.target.value)}
+                style={{
+                  height: 28,
+                  padding: '0 8px',
+                  borderRadius: 6,
+                  border: '1px solid var(--border-subtle)',
+                  background: 'var(--bg-surface)',
+                  color: 'var(--ink-primary)',
+                  fontSize: 11,
+                }}
+              >
+                <option value="Rec.709">Rec.709</option>
+                <option value="ARRI LogC4">ARRI LogC4</option>
+                <option value="RED IPP2">RED IPP2</option>
+                <option value="Sony S-Log3">Sony S-Log3</option>
+                <option value="ACEScct">ACEScct</option>
+              </select>
+              <input
+                type="text"
+                className="mono"
+                value={cleanPlateUrl}
+                onChange={(e) => setCleanPlateUrl(e.target.value)}
+                placeholder={t('空景 Clean Plate URL', 'Clean Plate URL')}
+                style={{
+                  flex: 1,
+                  minWidth: 130,
+                  height: 28,
+                  padding: '0 8px',
+                  borderRadius: 6,
+                  border: '1px solid var(--border-subtle)',
+                  background: 'var(--bg-surface)',
+                  color: 'var(--ink-primary)',
+                  fontSize: 11,
+                }}
+              />
+              <input
+                type="text"
+                className="mono"
+                value={grayBallRefUrl}
+                onChange={(e) => setGrayBallRefUrl(e.target.value)}
+                placeholder={t('灰球/色卡 Ref URL', 'Gray-Ball Ref URL')}
+                style={{
+                  flex: 1,
+                  minWidth: 130,
+                  height: 28,
+                  padding: '0 8px',
+                  borderRadius: 6,
+                  border: '1px solid var(--border-subtle)',
+                  background: 'var(--bg-surface)',
+                  color: 'var(--ink-primary)',
+                  fontSize: 11,
+                }}
+              />
+              <button
+                type="button"
+                className="btn btn-ghost btn-sm"
+                disabled={qcBusy}
+                onClick={async () => {
+                  setQcBusy(true);
+                  try {
+                    const res = await api.updateShot(shot.id, {
+                      plateMeta: {
+                        ...(shot.plateMeta || {}),
+                        slateTake: slateTake.trim() || undefined,
+                        logColorSpace,
+                        colorSpace: logColorSpace,
+                        cleanPlateUrl: cleanPlateUrl.trim() || undefined,
+                        grayBallRefUrl: grayBallRefUrl.trim() || undefined,
+                      },
+                    });
+                    if (res?.state) onWorkspaceUpdated?.(res.state);
+                    setTrimNotice(t('已保存单镜现场数据包（Slate / Log / Clean Plate / 灰球）', 'Saved On-Set Plate Pack metadata'));
+                  } finally {
+                    setQcBusy(false);
+                  }
+                }}
+              >
+                <Check size={12} />
+                {t('保存数据包', 'Save Pack')}
+              </button>
             </div>
 
             {/* 4-Item Hybrid QC Checklist + Lock Final */}

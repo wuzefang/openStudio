@@ -120,9 +120,12 @@ export interface PrevizBlocking {
 export interface DailiesNote {
   id: string;
   author: string;
-  role: 'director' | 'producer' | 'qc' | string;
-  timecode: string;
+  role?: 'director' | 'producer' | 'qc' | string;
+  timecode?: string;
+  timecodeSec?: number;
   comment: string;
+  drawingDataUrl?: string;
+  source?: 'studio' | 'lan_review' | string;
   resolved: boolean;
   createdAt: string;
 }
@@ -142,6 +145,7 @@ export type HybridVfxOp =
 
 export interface PlateMetadata {
   reelName?: string;
+  slateTake?: string;
   timecodeIn?: string;
   timecodeOut?: string;
   sourceInSec?: number;
@@ -149,8 +153,12 @@ export interface PlateMetadata {
   fps?: number;
   handlesFrames?: number;
   trimmedPlateUrl?: string;
+  cleanPlateUrl?: string;
+  grayBallRefUrl?: string;
   cameraLens?: string;
   colorSpace?: string;
+  logColorSpace?: string;
+  lutName?: string;
   lightingNote?: string;
   lightingRefUrl?: string;
 }

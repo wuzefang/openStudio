@@ -1,7 +1,10 @@
-import React from 'react';
-import { Code2, Film, Scissors } from 'lucide-react';
+import React, { useEffect, useState } from 'react';
+import { Code2, Film, Radio, Scissors } from 'lucide-react';
+import { LanReviewPanel } from './LanReviewPanel';
 import { ReviewStudio } from './ReviewStudio';
 import { TimelineEditor } from './TimelineEditor';
+import { useI18n } from '../i18n';
+import type { WorkspaceState } from '../types';
 
 export type ReviewSubTab = 'review' | 'timeline';
 
@@ -11,6 +14,7 @@ export interface ReviewEditHubProps {
   openReviewCount: number;
   shotCount: number;
   onOpenCodeMotion?: () => void;
+  onWorkspaceUpdated?: (next: WorkspaceState) => void;
   reviewProps: Omit<React.ComponentProps<typeof ReviewStudio>, 'onOpenTimeline'> & {
     onOpenTimeline?: () => void;
   };
@@ -23,9 +27,17 @@ export const ReviewEditHub: React.FC<ReviewEditHubProps> = ({
   openReviewCount,
   shotCount,
   onOpenCodeMotion,
+  onWorkspaceUpdated,
   reviewProps,
   timelineProps,
 }) => {
+  const { t } = useI18n();
+  const [lanReviewOpen, setLanReviewOpen] = useState(false);
+
+  useEffect(() => {
+    setLanReviewOpen(false);
+  }, [activeSubTab]);
+
   return (
     <div
       className="studio-hub-shell"
@@ -57,10 +69,13 @@ export const ReviewEditHub: React.FC<ReviewEditHubProps> = ({
           <button
             type="button"
             role="tab"
-            aria-selected={activeSubTab === 'review'}
+            aria-selected={!lanReviewOpen && activeSubTab === 'review'}
             data-testid="review-subtab-review"
-            className={`seg-btn ${activeSubTab === 'review' ? 'active' : ''}`}
-            onClick={() => onChangeSubTab('review')}
+            className={`seg-btn ${!lanReviewOpen && activeSubTab === 'review' ? 'active' : ''}`}
+            onClick={() => {
+              setLanReviewOpen(false);
+              onChangeSubTab('review');
+            }}
             style={{
               display: 'inline-flex',
               alignItems: 'center',
@@ -69,7 +84,7 @@ export const ReviewEditHub: React.FC<ReviewEditHubProps> = ({
             }}
           >
             <Film size={13} />
-            <span>审片预演</span>
+            <span>{t('审片预演', 'Dailies Review')}</span>
             {openReviewCount > 0 && (
               <span
                 className="mono"
@@ -92,10 +107,31 @@ export const ReviewEditHub: React.FC<ReviewEditHubProps> = ({
           <button
             type="button"
             role="tab"
-            aria-selected={activeSubTab === 'timeline'}
+            aria-selected={lanReviewOpen}
+            data-testid="review-subtab-lan"
+            className={`seg-btn ${lanReviewOpen ? 'active' : ''}`}
+            onClick={() => setLanReviewOpen(true)}
+            style={{
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: 6,
+              padding: '4px 10px',
+            }}
+          >
+            <Radio size={13} />
+            <span>{t('局域网帧级审片 (LAN)', 'LAN Frame Review')}</span>
+          </button>
+
+          <button
+            type="button"
+            role="tab"
+            aria-selected={!lanReviewOpen && activeSubTab === 'timeline'}
             data-testid="review-subtab-timeline"
-            className={`seg-btn ${activeSubTab === 'timeline' ? 'active' : ''}`}
-            onClick={() => onChangeSubTab('timeline')}
+            className={`seg-btn ${!lanReviewOpen && activeSubTab === 'timeline' ? 'active' : ''}`}
+            onClick={() => {
+              setLanReviewOpen(false);
+              onChangeSubTab('timeline');
+            }}
             style={{
               display: 'inline-flex',
               alignItems: 'center',
@@ -104,7 +140,7 @@ export const ReviewEditHub: React.FC<ReviewEditHubProps> = ({
             }}
           >
             <Scissors size={13} />
-            <span>时间线精剪</span>
+            <span>{t('时间线精剪', 'Timeline')}</span>
             <span
               className="mono"
               style={{
@@ -112,8 +148,8 @@ export const ReviewEditHub: React.FC<ReviewEditHubProps> = ({
                 lineHeight: '16px',
                 padding: '0 5px',
                 borderRadius: 99,
-                background: activeSubTab === 'timeline' ? 'var(--bg-subtle)' : 'transparent',
-                color: activeSubTab === 'timeline' ? 'var(--ink-secondary)' : 'var(--ink-tertiary)',
+                background: !lanReviewOpen && activeSubTab === 'timeline' ? 'var(--bg-subtle)' : 'transparent',
+                color: !lanReviewOpen && activeSubTab === 'timeline' ? 'var(--ink-secondary)' : 'var(--ink-tertiary)',
               }}
             >
               {shotCount}
@@ -130,17 +166,7 @@ export const ReviewEditHub: React.FC<ReviewEditHubProps> = ({
             flexShrink: 0,
           }}
         >
-          <span
-            style={{
-              fontSize: 11.5,
-              color: 'var(--ink-tertiary)',
-              whiteSpace: 'nowrap',
-            }}
-          >
-            快速预演审片 · 5轨时间线精剪导出
-          </span>
-
-          {onOpenCodeMotion && activeSubTab === 'timeline' && (
+          {onOpenCodeMotion && !lanReviewOpen && activeSubTab === 'timeline' && (
             <button
               type="button"
               className="btn btn-ghost btn-sm"
@@ -158,7 +184,7 @@ export const ReviewEditHub: React.FC<ReviewEditHubProps> = ({
               }}
             >
               <Code2 size={13} />
-              <span>代码动效字卡</span>
+              <span>{t('代码动效字卡', 'Code Motion')}</span>
               <span
                 className="mono"
                 style={{
@@ -184,7 +210,13 @@ export const ReviewEditHub: React.FC<ReviewEditHubProps> = ({
           overflow: 'hidden',
         }}
       >
-        {activeSubTab === 'review' ? (
+        {lanReviewOpen ? (
+          <LanReviewPanel
+            episodeId={reviewProps.episode?.id || ''}
+            shots={reviewProps.episode?.shots || []}
+            onWorkspaceUpdated={onWorkspaceUpdated}
+          />
+        ) : activeSubTab === 'review' ? (
           <ReviewStudio
             {...reviewProps}
             onOpenCodeMotion={reviewProps.onOpenCodeMotion ?? onOpenCodeMotion}

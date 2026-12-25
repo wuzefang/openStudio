@@ -1069,6 +1069,9 @@ export default function App() {
         | 'vfx_pull_sheet'
         | 'shooting_list'
         | 'ai_provenance'
+        | 'lookbook'
+        | 'stripboard_grouped'
+        | 'nle_markers'
         | 'bible_pack'
     ) => {
       showToast(`正在导出 ${format.toUpperCase()}…`);
@@ -2375,6 +2378,7 @@ export default function App() {
               onChangeSubTab={setAssetsSubTab}
               assetCount={state.assets.length}
               mediaCount={mediaPoolItems.length}
+              onWorkspaceUpdated={setState}
               assetsProps={{
                 assets: state.assets,
                 sharedAssets,
@@ -2657,6 +2661,7 @@ export default function App() {
               openReviewCount={openReviewCount}
               shotCount={activeEpisode.shots.length}
               onOpenCodeMotion={openCodeMotion}
+              onWorkspaceUpdated={setState}
               reviewProps={{
                 projectTitle: state.project.title,
                 aspectRatio: state.project.aspectRatio,

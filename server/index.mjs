@@ -101,6 +101,27 @@ import {
   generateProxyClip,
 } from './nasStorageService.mjs';
 import {
+  CONCEPT_CATEGORIES,
+  ensureConceptBoard,
+  addConceptCard,
+  updateConceptCard,
+  deleteConceptCard,
+  recordAssetLookdevVersion,
+  approveAssetLookdevVersion,
+  buildGroupedStripboard,
+  buildLookbookPack,
+} from './conceptLookdevService.mjs';
+import {
+  detectLanIpv4Addresses,
+  createLanReviewSession,
+  getLanReviewSession,
+  listActiveLanReviewSessions,
+  revokeLanReviewSession,
+  verifyLanReviewPin,
+  buildNleMarkersExport,
+  renderLanReviewHtml,
+} from './lanReviewService.mjs';
+import {
   CREW_ROLES,
   discoverAllOpenSkills,
   saveProjectSkillFile,
@@ -697,6 +718,9 @@ function finalizeExportResult(res, fmt, ep, workspaceDir) {
         vfx_pull_sheet: 'AI-VFX 拉片单 (CSV)',
         shooting_list: '实拍通告单 (MD)',
         ai_provenance: '2026 AI 溯源合规披露表',
+        lookbook: '概念美术 Lookbook 提案包 (HTML/MD)',
+        stripboard_grouped: '顺场分组通告单 (CSV/MD)',
+        nle_markers: 'Resolve / PR 时间线批注 Markers (CSV/EDL)',
         bible_pack: '制片圣经总包',
       };
       const rec = recordProjectExport(workspaceDir, {
@@ -831,6 +855,15 @@ async function performExportDeliverable({
   }
   if (fmt === 'ai_provenance') {
     return finalizeExportResult(exportAiProvenanceReport(ep, workspaceDir), 'ai_provenance', ep, workspaceDir);
+  }
+  if (fmt === 'lookbook') {
+    return finalizeExportResult(exportLookbookPack(ep, workspaceDir), 'lookbook', ep, workspaceDir);
+  }
+  if (fmt === 'stripboard_grouped') {
+    return finalizeExportResult(exportGroupedStripboard(ep, workspaceDir), 'stripboard_grouped', ep, workspaceDir);
+  }
+  if (fmt === 'nle_markers') {
+    return finalizeExportResult(exportNleMarkers(ep, workspaceDir), 'nle_markers', ep, workspaceDir);
   }
   if (fmt === 'bible_pack') {
     return finalizeExportResult(exportBiblePack(ep, workspaceDir), 'bible_pack', ep, workspaceDir);
@@ -1473,6 +1506,84 @@ function exportAiProvenanceReport(ep, workspaceDir = activeWorkspaceDir) {
     summary: report.summary,
     sizeBytes: Buffer.byteLength(report.json, 'utf8'),
     note: `已导出 2026 AI 溯源合规披露表 JSON/CSV/MD（实拍 ${report.summary.liveActionPct}% · 混制 ${report.summary.hybridVfxPct}% · 纯 AI ${report.summary.pureAiPct}%）`,
+  };
+}
+
+function exportLookbookPack(ep, workspaceDir = activeWorkspaceDir) {
+  const outDir = path.join(workspaceDir, 'exports');
+  fs.mkdirSync(outDir, { recursive: true });
+  const pack = buildLookbookPack(state);
+  const htmlName = `${state.project.id}_lookbook_pitch.html`;
+  const mdName = `${state.project.id}_lookbook_pitch.md`;
+  const outHtml = path.join(outDir, htmlName);
+  const outMd = path.join(outDir, mdName);
+  fs.writeFileSync(outHtml, pack.html, 'utf8');
+  fs.writeFileSync(outMd, pack.markdown, 'utf8');
+  return {
+    ok: true,
+    path: outHtml,
+    filePath: outHtml,
+    fileName: htmlName,
+    downloadUrl: `/exports/${htmlName}`,
+    markdownUrl: `/exports/${mdName}`,
+    format: 'lookbook',
+    count: pack.cardCount + pack.assetCount,
+    shotCount: pack.cardCount + pack.assetCount,
+    sizeBytes: Buffer.byteLength(pack.html, 'utf8'),
+    note: `已导出概念美术 Lookbook 提案包 HTML/MD（${pack.cardCount} 张情绪/堪景卡 · ${pack.assetCount} 项资产）`,
+  };
+}
+
+function exportGroupedStripboard(ep, workspaceDir = activeWorkspaceDir) {
+  const outDir = path.join(workspaceDir, 'exports');
+  fs.mkdirSync(outDir, { recursive: true });
+  const sb = buildGroupedStripboard(ep, state.project);
+  const csvName = `${state.project.id}_${ep.code}_stripboard_grouped.csv`;
+  const mdName = `${state.project.id}_${ep.code}_stripboard_grouped.md`;
+  const outCsv = path.join(outDir, csvName);
+  const outMd = path.join(outDir, mdName);
+  fs.writeFileSync(outCsv, `\uFEFF${sb.csv}`, 'utf8');
+  fs.writeFileSync(outMd, sb.markdown, 'utf8');
+  return {
+    ok: true,
+    path: outCsv,
+    filePath: outCsv,
+    fileName: csvName,
+    downloadUrl: `/exports/${csvName}`,
+    markdownUrl: `/exports/${mdName}`,
+    format: 'stripboard_grouped',
+    count: sb.totalBlocks,
+    shotCount: sb.totalShots,
+    sizeBytes: Buffer.byteLength(sb.csv, 'utf8'),
+    note: `已导出顺场分组通告单 CSV/MD（${sb.totalBlocks} 个拍摄组 · ${sb.totalShots} 镜）`,
+  };
+}
+
+function exportNleMarkers(ep, workspaceDir = activeWorkspaceDir) {
+  const outDir = path.join(workspaceDir, 'exports');
+  fs.mkdirSync(outDir, { recursive: true });
+  const m = buildNleMarkersExport(state.project, ep, {
+    fps: 24,
+    reviewAnnotations: state.reviewAnnotations || [],
+  });
+  const csvName = `${state.project.id}_${ep.code}_resolve_markers.csv`;
+  const edlName = `${state.project.id}_${ep.code}_nle_markers.edl`;
+  const outCsv = path.join(outDir, csvName);
+  const outEdl = path.join(outDir, edlName);
+  fs.writeFileSync(outCsv, `\uFEFF${m.resolveCsv}`, 'utf8');
+  fs.writeFileSync(outEdl, m.edl, 'utf8');
+  return {
+    ok: true,
+    path: outCsv,
+    filePath: outCsv,
+    fileName: csvName,
+    downloadUrl: `/exports/${csvName}`,
+    edlUrl: `/exports/${edlName}`,
+    format: 'nle_markers',
+    count: m.count,
+    shotCount: m.count,
+    sizeBytes: Buffer.byteLength(m.resolveCsv, 'utf8'),
+    note: `已导出 Resolve / Premiere 时间线 Markers CSV & EDL（共 ${m.count} 条审片批注标记）`,
   };
 }
 
@@ -3126,6 +3237,125 @@ const server = http.createServer(async (req, res) => {
         port: PORT,
         hasDist: fs.existsSync(path.join(DIST_DIR, 'index.html')),
       });
+      return;
+    }
+
+    // Phase 4: Zero-Cloud LAN Frame-Accurate Review Room (PIN-protected, strictly scoped — never exposes host auth)
+    const lanPageMatch = pathname.match(/^\/lan-review\/([a-f0-9]{12,48})$/i);
+    if (req.method === 'GET' && lanPageMatch) {
+      const sess = getLanReviewSession(lanPageMatch[1]);
+      if (!sess) {
+        res.writeHead(404, { 'Content-Type': 'text/html; charset=utf-8' });
+        res.end('<!DOCTYPE html><html><body style="background:#0a0d14;color:#e2e8f0;font-family:sans-serif;padding:48px;text-align:center"><h2>审片链接已关闭或已过期</h2><p>请向导演/制片获取最新 OpenStudio LAN Review 链接。</p></body></html>');
+        return;
+      }
+      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' });
+      res.end(renderLanReviewHtml(sess));
+      return;
+    }
+
+    const lanUnlockMatch = pathname.match(/^\/api\/lan-review\/([a-f0-9]{12,48})\/unlock$/i);
+    if (req.method === 'POST' && lanUnlockMatch) {
+      const body = await readJsonBody(req);
+      const check = verifyLanReviewPin(lanUnlockMatch[1], body?.pin || '');
+      if (!check.ok) {
+        sendJson(res, 401, { ok: false, error: check.reason || 'Invalid PIN' });
+        return;
+      }
+      const sess = check.session;
+      const ep = state.episodes.find((e) => e.id === sess.episodeId) || getActiveEpisode();
+      const mapScopedUrl = (u) => {
+        if (!u || typeof u !== 'string') return '';
+        if (u.startsWith('/media/')) {
+          const fname = encodeURIComponent(path.basename(u.slice('/media/'.length)));
+          return `/api/lan-review/${sess.token}/media/${fname}?pin=${encodeURIComponent(check.proof)}`;
+        }
+        return u;
+      };
+      const scopedShots = (ep?.shots || []).map((s) => ({
+        id: s.id,
+        code: s.code,
+        scene: s.scene,
+        title: s.title,
+        durationSec: s.durationSec,
+        productionMode: s.productionMode || 'pure_ai',
+        previewUrl: mapScopedUrl(s.previewUrl),
+        sourcePlateUrl: mapScopedUrl(s.sourcePlateUrl),
+        dailiesNotes: Array.isArray(s.dailiesNotes) ? s.dailiesNotes : [],
+      }));
+      sendJson(res, 200, {
+        ok: true,
+        proof: check.proof,
+        projectTitle: state.project?.title || sess.projectTitle,
+        episodeCode: ep?.code || sess.episodeCode,
+        shots: scopedShots,
+      });
+      return;
+    }
+
+    const lanMediaMatch = pathname.match(/^\/api\/lan-review\/([a-f0-9]{12,48})\/media\/([^/]+)$/i);
+    if (req.method === 'GET' && lanMediaMatch) {
+      const pinProof = req.headers['x-lan-pin'] || urlObj.searchParams.get('pin') || '';
+      const check = verifyLanReviewPin(lanMediaMatch[1], pinProof);
+      if (!check.ok) {
+        sendJson(res, 401, { ok: false, error: 'PIN verification required' });
+        return;
+      }
+      const safeName = path.basename(decodeURIComponent(lanMediaMatch[2] || ''));
+      const mediaRoot = path.resolve(path.join(activeWorkspaceDir, 'media'));
+      const fullPath = path.resolve(path.join(mediaRoot, safeName));
+      if (!fullPath.startsWith(mediaRoot + path.sep) || !fs.existsSync(fullPath)) {
+        sendJson(res, 404, { ok: false, error: 'Media not found' });
+        return;
+      }
+      const ext = path.extname(fullPath).toLowerCase();
+      const ct =
+        ext === '.mp4' ? 'video/mp4' : ext === '.webm' ? 'video/webm' : ext === '.mov' ? 'video/quicktime' : ext === '.png' ? 'image/png' : ext === '.jpg' || ext === '.jpeg' ? 'image/jpeg' : 'application/octet-stream';
+      res.writeHead(200, { 'Content-Type': ct, 'Cache-Control': 'private, max-age=60' });
+      fs.createReadStream(fullPath).pipe(res);
+      return;
+    }
+
+    const lanNoteMatch = pathname.match(/^\/api\/lan-review\/([a-f0-9]{12,48})\/note$/i);
+    if (req.method === 'POST' && lanNoteMatch) {
+      const pinProof = req.headers['x-lan-pin'] || urlObj.searchParams.get('pin') || '';
+      const check = verifyLanReviewPin(lanNoteMatch[1], pinProof);
+      if (!check.ok) {
+        sendJson(res, 401, { ok: false, error: 'PIN verification required' });
+        return;
+      }
+      const body = await readJsonBody(req);
+      const sess = check.session;
+      const ep = state.episodes.find((e) => e.id === sess.episodeId) || getActiveEpisode();
+      const shot = (ep?.shots || []).find((s) => s.id === body?.shotId);
+      if (!shot) {
+        sendJson(res, 404, { ok: false, error: 'Shot not found' });
+        return;
+      }
+      const comment = String(body?.comment || '').trim();
+      if (!comment) {
+        sendJson(res, 400, { ok: false, error: 'Comment is required' });
+        return;
+      }
+      if (!Array.isArray(shot.dailiesNotes)) shot.dailiesNotes = [];
+      const note = {
+        id: `lan_note_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
+        timecodeSec: Math.max(0, Number(body?.timecodeSec || 0)),
+        author: String(body?.author || 'Crew LAN').trim().slice(0, 40),
+        comment: comment.slice(0, 1200),
+        drawingDataUrl:
+          typeof body?.drawingDataUrl === 'string' && body.drawingDataUrl.startsWith('data:image/png;base64,')
+            ? body.drawingDataUrl.slice(0, 400000)
+            : undefined,
+        resolved: false,
+        source: 'lan_review',
+        createdAt: new Date().toISOString(),
+      };
+      shot.dailiesNotes.unshift(note);
+      sess.noteCount = Number(sess.noteCount || 0) + 1;
+      flushWorkspace();
+      broadcastState('lan_review_note_added');
+      sendJson(res, 200, { ok: true, note });
       return;
     }
 
@@ -6104,6 +6334,167 @@ const server = http.createServer(async (req, res) => {
       } catch (err) {
         sendJson(res, 400, { ok: false, error: err?.message || String(err) });
       }
+      return;
+    }
+
+    // Phase 3: Pre-Script Concept Art, Moodboard & Location Scouting
+    if (req.method === 'GET' && pathname === '/api/concept-board') {
+      const board = ensureConceptBoard(state);
+      sendJson(res, 200, { ok: true, categories: CONCEPT_CATEGORIES, board, assets: state.assets || [] });
+      return;
+    }
+
+    if (req.method === 'POST' && pathname === '/api/concept-board/meta') {
+      const body = await readJsonBody(req);
+      const board = ensureConceptBoard(state);
+      pushUndo();
+      if (typeof body?.pitchTitle === 'string') board.pitchTitle = body.pitchTitle;
+      if (typeof body?.pitchLogline === 'string') board.pitchLogline = body.pitchLogline;
+      if (Array.isArray(body?.paletteHex)) {
+        board.paletteHex = body.paletteHex.map((h) => String(h || '').trim()).filter(Boolean).slice(0, 12);
+      }
+      board.updatedAt = new Date().toISOString();
+      flushWorkspace();
+      broadcastState('concept_board_updated');
+      sendJson(res, 200, { ok: true, board, state });
+      return;
+    }
+
+    if (req.method === 'POST' && pathname === '/api/concept-board/cards') {
+      const body = await readJsonBody(req);
+      pushUndo();
+      const card = addConceptCard(state, body || {});
+      flushWorkspace();
+      broadcastState('concept_card_added');
+      sendJson(res, 200, { ok: true, card, board: ensureConceptBoard(state), state });
+      return;
+    }
+
+    const conceptCardMatch = pathname.match(/^\/api\/concept-board\/cards\/([^/]+)$/);
+    if (req.method === 'PATCH' && conceptCardMatch) {
+      const body = await readJsonBody(req);
+      pushUndo();
+      const card = updateConceptCard(state, decodeURIComponent(conceptCardMatch[1]), body || {});
+      if (!card) {
+        sendJson(res, 404, { ok: false, error: 'Concept card not found' });
+        return;
+      }
+      flushWorkspace();
+      broadcastState('concept_card_updated');
+      sendJson(res, 200, { ok: true, card, board: ensureConceptBoard(state), state });
+      return;
+    }
+
+    if (req.method === 'DELETE' && conceptCardMatch) {
+      pushUndo();
+      const removed = deleteConceptCard(state, decodeURIComponent(conceptCardMatch[1]));
+      flushWorkspace();
+      broadcastState('concept_card_deleted');
+      sendJson(res, 200, { ok: removed, board: ensureConceptBoard(state), state });
+      return;
+    }
+
+    // Phase 3: Asset Multi-Version Lookdev Snapshot (v1/v2/v3) & Approval Lock
+    const assetLookdevVerMatch = pathname.match(/^\/api\/assets\/([^/]+)\/lookdev-version$/);
+    if (req.method === 'POST' && assetLookdevVerMatch) {
+      try {
+        const body = await readJsonBody(req);
+        const assetId = decodeURIComponent(assetLookdevVerMatch[1]);
+        const asset = (state.assets || []).find((a) => a.id === assetId);
+        if (!asset) {
+          sendJson(res, 404, { ok: false, error: 'Asset not found' });
+          return;
+        }
+        pushUndo();
+        const version = recordAssetLookdevVersion(asset, body || {});
+        flushWorkspace();
+        broadcastState('asset_lookdev_version_added');
+        sendJson(res, 200, { ok: true, version, asset, state });
+      } catch (err) {
+        sendJson(res, 400, { ok: false, error: err?.message || String(err) });
+      }
+      return;
+    }
+
+    const assetLookdevApproveMatch = pathname.match(/^\/api\/assets\/([^/]+)\/lookdev-approve$/);
+    if (req.method === 'POST' && assetLookdevApproveMatch) {
+      try {
+        const body = await readJsonBody(req);
+        const assetId = decodeURIComponent(assetLookdevApproveMatch[1]);
+        const asset = (state.assets || []).find((a) => a.id === assetId);
+        if (!asset) {
+          sendJson(res, 404, { ok: false, error: 'Asset not found' });
+          return;
+        }
+        pushUndo();
+        const approved = approveAssetLookdevVersion(asset, body?.versionId, {
+          lockAsset: body?.lockAsset !== false,
+        });
+        flushWorkspace();
+        broadcastState('asset_lookdev_approved');
+        sendJson(res, 200, { ok: true, approved, asset, state });
+      } catch (err) {
+        sendJson(res, 400, { ok: false, error: err?.message || String(err) });
+      }
+      return;
+    }
+
+    // Phase 3: Grouped On-Set Stripboard (Location × Day/Night × Green-Screen/VFX)
+    if (req.method === 'GET' && pathname === '/api/stripboard/grouped') {
+      const epId = urlObj.searchParams.get('episodeId');
+      const ep = (epId && state.episodes.find((e) => e.id === epId)) || getActiveEpisode();
+      const stripboard = buildGroupedStripboard(ep, state.project);
+      sendJson(res, 200, { ok: true, episodeCode: ep?.code || 'EP01', stripboard });
+      return;
+    }
+
+    // Phase 4: LAN Frame-Accurate Review Session Control (Host Authenticated)
+    if (req.method === 'GET' && pathname === '/api/lan-review/session') {
+      sendJson(res, 200, {
+        ok: true,
+        lanIps: detectLanIpv4Addresses(),
+        sessions: listActiveLanReviewSessions(),
+      });
+      return;
+    }
+
+    if (req.method === 'POST' && pathname === '/api/lan-review/session/start') {
+      const body = await readJsonBody(req);
+      const ep = (body?.episodeId && state.episodes.find((e) => e.id === body.episodeId)) || getActiveEpisode();
+      const session = createLanReviewSession({
+        projectId: state.project?.id || activeProjectId,
+        projectTitle: state.project?.title || 'OpenStudio',
+        episodeId: ep?.id || '',
+        episodeCode: ep?.code || 'EP01',
+        port: PORT,
+        customPin: body?.pin || '',
+        ttlMinutes: Number(body?.ttlMinutes || 480),
+      });
+      sendJson(res, 200, { ok: true, session, sessions: listActiveLanReviewSessions() });
+      return;
+    }
+
+    if (req.method === 'POST' && pathname === '/api/lan-review/session/stop') {
+      const body = await readJsonBody(req);
+      const revoked = revokeLanReviewSession(body?.token || '');
+      sendJson(res, 200, { ok: true, revoked, sessions: listActiveLanReviewSessions() });
+      return;
+    }
+
+    if (req.method === 'POST' && pathname === '/api/review/export-markers') {
+      const body = await readJsonBody(req);
+      const ep = (body?.episodeId && state.episodes.find((e) => e.id === body.episodeId)) || getActiveEpisode();
+      const exported = finalizeExportResult(
+        exportNleMarkers(ep, activeWorkspaceDir),
+        'nle_markers',
+        ep,
+        activeWorkspaceDir
+      );
+      const markers = buildNleMarkersExport(state.project, ep, {
+        fps: Number(body?.fps || 24),
+        reviewAnnotations: state.reviewAnnotations || [],
+      });
+      sendJson(res, 200, { ok: true, exported, markers });
       return;
     }
 

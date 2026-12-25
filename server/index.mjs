@@ -87,12 +87,25 @@ import {
   buildOpenTimelineIo,
   parseNleTimelineToShots,
   extractLiveBridgeFrames,
+  computeHandleTrimWindow,
+  trimPlateWithHandles,
+  buildAiProvenanceReport,
 } from './hybridPipeline.mjs';
+import {
+  STUDIO_DIRECTORY_TIERS,
+  loadNasConfig,
+  saveNasConfig,
+  translateNasPath,
+  initStudioDirectoryTree,
+  scanWatchFolder,
+  generateProxyClip,
+} from './nasStorageService.mjs';
 import {
   CREW_ROLES,
   discoverAllOpenSkills,
   saveProjectSkillFile,
   deleteProjectSkillFile,
+  loadSkillPreferences,
   saveSkillPreferences,
   composeSpecialistPrompt,
 } from './openSkillsEngine.mjs';
@@ -683,6 +696,7 @@ function finalizeExportResult(res, fmt, ep, workspaceDir) {
         otio: 'OpenTimelineIO (.otio)',
         vfx_pull_sheet: 'AI-VFX 拉片单 (CSV)',
         shooting_list: '实拍通告单 (MD)',
+        ai_provenance: '2026 AI 溯源合规披露表',
         bible_pack: '制片圣经总包',
       };
       const rec = recordProjectExport(workspaceDir, {
@@ -814,6 +828,9 @@ async function performExportDeliverable({
   }
   if (fmt === 'shooting_list') {
     return finalizeExportResult(exportShootingList(ep, workspaceDir), 'shooting_list', ep, workspaceDir);
+  }
+  if (fmt === 'ai_provenance') {
+    return finalizeExportResult(exportAiProvenanceReport(ep, workspaceDir), 'ai_provenance', ep, workspaceDir);
   }
   if (fmt === 'bible_pack') {
     return finalizeExportResult(exportBiblePack(ep, workspaceDir), 'bible_pack', ep, workspaceDir);
@@ -1330,10 +1347,12 @@ function exportFcpxml(ep, workspaceDir = activeWorkspaceDir) {
   fs.mkdirSync(outDir, { recursive: true });
   const fileName = `${state.project.id}_${ep.code}.fcpxml`;
   const outFile = path.join(outDir, fileName);
+  const nasCfg = loadNasConfig(WORKSPACES_BASE);
   const { xml, shotCount, v2CompCount } = buildDualTrackFcpxml({
     project: state.project,
     episode: ep,
     workspaceDir,
+    pathMappings: nasCfg.pathMappings || [],
   });
   fs.writeFileSync(outFile, xml, 'utf8');
   return {
@@ -1355,10 +1374,12 @@ function exportOtio(ep, workspaceDir = activeWorkspaceDir) {
   fs.mkdirSync(outDir, { recursive: true });
   const fileName = `${state.project.id}_${ep.code}.otio`;
   const outFile = path.join(outDir, fileName);
+  const nasCfg = loadNasConfig(WORKSPACES_BASE);
   const otio = buildOpenTimelineIo({
     project: state.project,
     episode: ep,
     workspaceDir,
+    pathMappings: nasCfg.pathMappings || [],
   });
   const json = JSON.stringify(otio, null, 2);
   fs.writeFileSync(outFile, json, 'utf8');
@@ -1418,6 +1439,40 @@ function exportShootingList(ep, workspaceDir = activeWorkspaceDir) {
     count,
     sizeBytes: Buffer.byteLength(markdown, 'utf8'),
     note: `已导出剧组实拍/绿幕通告单（${count} 个现场拍摄镜头）`,
+  };
+}
+
+function exportAiProvenanceReport(ep, workspaceDir = activeWorkspaceDir) {
+  const outDir = path.join(workspaceDir, 'exports');
+  fs.mkdirSync(outDir, { recursive: true });
+  const nasCfg = loadNasConfig(WORKSPACES_BASE);
+  const report = buildAiProvenanceReport(state.project, ep, {
+    workspaceDir,
+    pathMappings: nasCfg.pathMappings || [],
+  });
+  const csvName = `${state.project.id}_${ep.code}_ai_provenance_2026.csv`;
+  const jsonName = `${state.project.id}_${ep.code}_ai_provenance_2026.json`;
+  const mdName = `${state.project.id}_${ep.code}_ai_provenance_2026.md`;
+  const outCsv = path.join(outDir, csvName);
+  const outJson = path.join(outDir, jsonName);
+  const outMd = path.join(outDir, mdName);
+  fs.writeFileSync(outCsv, `\uFEFF${report.csv}`, 'utf8');
+  fs.writeFileSync(outJson, report.json, 'utf8');
+  fs.writeFileSync(outMd, report.markdown, 'utf8');
+  return {
+    ok: true,
+    path: outJson,
+    filePath: outJson,
+    fileName: jsonName,
+    downloadUrl: `/exports/${jsonName}`,
+    csvUrl: `/exports/${csvName}`,
+    markdownUrl: `/exports/${mdName}`,
+    format: 'ai_provenance',
+    shotCount: report.summary.totalShots,
+    count: report.summary.totalShots,
+    summary: report.summary,
+    sizeBytes: Buffer.byteLength(report.json, 'utf8'),
+    note: `已导出 2026 AI 溯源合规披露表 JSON/CSV/MD（实拍 ${report.summary.liveActionPct}% · 混制 ${report.summary.hybridVfxPct}% · 纯 AI ${report.summary.pureAiPct}%）`,
   };
 }
 
@@ -3776,6 +3831,79 @@ const server = http.createServer(async (req, res) => {
       return;
     }
 
+    // Nonlinear Entry: Direct NLE Rough Cut (.otio / .fcpxml) + Optional NAS Bind -> Skip Script straight to Hybrid VFX
+    if (req.method === 'POST' && pathname === '/api/projects/create-from-nle') {
+      try {
+        const body = await readJsonBody(req);
+        const fileName = String(body?.fileName || 'rough_cut.otio');
+        const content = String(body?.content || '');
+        if (!content.trim()) {
+          sendJson(res, 400, { ok: false, error: '请上传有效的 .otio 或 .fcpxml 粗剪时间线文件' });
+          return;
+        }
+        const nasCfg = loadNasConfig(WORKSPACES_BASE);
+        const parsed = parseNleTimelineToShots(content, fileName, {
+          pathMappings: nasCfg.pathMappings || [],
+        });
+        if (!parsed.shots || parsed.shots.length === 0) {
+          sendJson(res, 400, { ok: false, error: '未在时间线文件中解析出有效镜头片段（Clip）' });
+          return;
+        }
+        const baseTitle =
+          String(body?.title || '').trim() ||
+          String(parsed.timelineName || fileName)
+            .replace(/\.(otio|fcpxml|xml)$/i, '')
+            .trim() ||
+          'NLE Hybrid Cut';
+        const createdRes = createProjectInternal({
+          title: baseTitle,
+          blank: true,
+          aspectRatio: body?.aspectRatio || '16:9',
+          formatType: 'cinema_series',
+          workspaceLens: 'cinema_series',
+          targetEpisodes: 1,
+          logline: `NLE 实拍粗剪直入（${parsed.format.toUpperCase()} · ${parsed.shots.length} 镜）`,
+        });
+        const ep = getActiveEpisode();
+        if (ep) {
+          ep.title = `${baseTitle} · Rough Cut`;
+          ep.shots = parsed.shots;
+          ep.scriptText = `[NLE Rough Cut Direct Ingest] Imported ${parsed.shots.length} shots from ${fileName} (${parsed.format.toUpperCase()}). Skipped script phase — ready for Hybrid V2V & Dual-Track NLE Roundtrip.`;
+        }
+        let mountedNas = null;
+        const nasRootPath = String(body?.nasRootPath || '').trim();
+        if (nasRootPath && fs.existsSync(nasRootPath) && fs.statSync(nasRootPath).isDirectory()) {
+          try {
+            const mRes = await mediaPool.mountFolder({
+              projectId: activeProjectId,
+              projectRootDir: activeWorkspaceDir,
+              folderPath: nasRootPath,
+              label: `NAS · ${path.basename(nasRootPath)}`,
+            });
+            mountedNas = formatMediaPoolFolderDto(mRes.folder);
+          } catch {
+            // do not fail NLE workspace creation if optional NAS path cannot be mounted
+          }
+        }
+        flushWorkspace();
+        broadcastState('project_created_from_nle', { actor: 'human', revision: state.revision });
+        sendJson(res, 200, {
+          ok: true,
+          ...createdRes,
+          format: parsed.format,
+          timelineName: parsed.timelineName,
+          importedCount: parsed.shots.length,
+          nasRemappedCount: parsed.nasRemappedCount || 0,
+          mountedNas,
+          state,
+          projects: listAllProjects(),
+        });
+      } catch (err) {
+        sendJson(res, 400, { ok: false, error: err?.message || String(err) });
+      }
+      return;
+    }
+
     if (req.method === 'POST' && pathname === '/api/projects/link') {
       try {
         const body = await readJsonBody(req);
@@ -5533,11 +5661,13 @@ const server = http.createServer(async (req, res) => {
         return;
       }
 
+      const nasCfg = loadNasConfig(WORKSPACES_BASE);
       const extracted = await extractLiveBridgeFrames({
         prevUrl,
         nextUrl,
         workspaceDir: activeWorkspaceDir,
         shotCode: shot.code || shot.id,
+        pathMappings: nasCfg.pathMappings || [],
       });
 
       pushUndo();
@@ -5565,7 +5695,90 @@ const server = http.createServer(async (req, res) => {
       return;
     }
 
-    // Live-Action + AI Hybrid Workflow: Edit-First V2V Execution (non-destructive plate preservation)
+    // Live-Action + AI Hybrid Workflow: FFmpeg Source In/Out + Handles Precision Plate Trimmer
+    if (req.method === 'POST' && pathname === '/api/hybrid/trim-plate') {
+      try {
+        const body = await readJsonBody(req);
+        const ep = (body?.episodeId && state.episodes.find((e) => e.id === body.episodeId)) || getActiveEpisode();
+        const shot = (ep?.shots || []).find((s) => s.id === body?.shotId);
+        if (!shot) {
+          sendJson(res, 404, { ok: false, error: 'Shot not found' });
+          return;
+        }
+        const sourcePlateUrl = String(body?.sourcePlateUrl || shot.sourcePlateUrl || shot.previewUrl || '').trim();
+        if (!sourcePlateUrl) {
+          sendJson(res, 400, { ok: false, error: '该镜头尚未绑定实拍底片路径，无法裁切 Handles' });
+          return;
+        }
+        const nasCfg = loadNasConfig(WORKSPACES_BASE);
+        const mergedMeta = {
+          ...(shot.plateMeta || {}),
+          ...(body?.plateMeta || {}),
+          ...(body?.timecodeIn !== undefined ? { timecodeIn: body.timecodeIn } : {}),
+          ...(body?.timecodeOut !== undefined ? { timecodeOut: body.timecodeOut } : {}),
+          ...(body?.sourceInSec !== undefined ? { sourceInSec: body.sourceInSec } : {}),
+          ...(body?.sourceOutSec !== undefined ? { sourceOutSec: body.sourceOutSec } : {}),
+          ...(body?.handlesFrames !== undefined ? { handlesFrames: Number(body.handlesFrames) } : {}),
+          ...(body?.fps !== undefined ? { fps: Number(body.fps) } : {}),
+        };
+        const trimmed = await trimPlateWithHandles({
+          sourcePlateUrl,
+          workspaceDir: activeWorkspaceDir,
+          shotCode: shot.code || shot.id,
+          plateMeta: mergedMeta,
+          durationSec: Number(body?.durationSec || shot.durationSec || 4),
+          pathMappings: nasCfg.pathMappings || [],
+          maxHeight: Number(body?.maxHeight || 1080),
+        });
+        pushUndo();
+        shot.plateMeta = {
+          ...mergedMeta,
+          fps: trimmed.window.fps,
+          handlesFrames: trimmed.window.handlesFrames,
+          sourceInSec: trimmed.window.coreInSec,
+          sourceOutSec: trimmed.window.coreOutSec,
+          timecodeIn: trimmed.window.timecodeIn,
+          timecodeOut: trimmed.window.timecodeOut,
+          trimmedPlateUrl: trimmed.trimmedUrl,
+        };
+        shot.updatedAt = new Date().toISOString();
+        flushWorkspace();
+        broadcastState('hybrid_plate_trimmed');
+        sendJson(res, 200, { ok: true, shot, trimmed, state });
+      } catch (err) {
+        sendJson(res, 400, { ok: false, error: err?.message || String(err) });
+      }
+      return;
+    }
+
+    // Live-Action + AI Hybrid Workflow: 2026 AI Provenance & Compliance Disclosure Report
+    if (req.method === 'POST' && pathname === '/api/hybrid/provenance-report') {
+      const body = await readJsonBody(req);
+      const ep = (body?.episodeId && state.episodes.find((e) => e.id === body.episodeId)) || getActiveEpisode();
+      if (!ep) {
+        sendJson(res, 404, { ok: false, error: 'Episode not found' });
+        return;
+      }
+      const nasCfg = loadNasConfig(WORKSPACES_BASE);
+      const report = buildAiProvenanceReport(state.project, ep, {
+        workspaceDir: activeWorkspaceDir,
+        pathMappings: nasCfg.pathMappings || [],
+      });
+      if (body?.saveExport) {
+        const exported = finalizeExportResult(
+          exportAiProvenanceReport(ep, activeWorkspaceDir),
+          'ai_provenance',
+          ep,
+          activeWorkspaceDir
+        );
+        sendJson(res, 200, { ok: true, report, exported });
+        return;
+      }
+      sendJson(res, 200, { ok: true, report });
+      return;
+    }
+
+    // Live-Action + AI Hybrid Workflow: Edit-First V2V Execution (non-destructive plate preservation + optional Handles Trim)
     if (req.method === 'POST' && pathname === '/api/hybrid/run-v2v') {
       const body = await readJsonBody(req);
       const ep = (body?.episodeId && state.episodes.find((e) => e.id === body.episodeId)) || getActiveEpisode();
@@ -5583,7 +5796,37 @@ const server = http.createServer(async (req, res) => {
       const keepPrompt = typeof body?.keepPrompt === 'string' ? body.keepPrompt : shot.vfxKeepPrompt || '';
       const editPrompt = typeof body?.editPrompt === 'string' ? body.editPrompt : shot.videoPrompt || shot.visualPrompt || '';
       const compiledPrompt = compileHybridV2vPrompt(shot, { editPrompt, vfxOp, keepPrompt });
-      const plateUrl = shot.sourcePlateUrl || shot.previewUrl || '';
+      const rawPlateUrl = shot.sourcePlateUrl || shot.previewUrl || '';
+      let effectiveV2vPlateUrl = shot?.plateMeta?.trimmedPlateUrl || rawPlateUrl;
+      let handleTrimInfo = null;
+
+      if (body?.useHandleTrim && rawPlateUrl) {
+        try {
+          const nasCfg = loadNasConfig(WORKSPACES_BASE);
+          const trimmed = await trimPlateWithHandles({
+            sourcePlateUrl: rawPlateUrl,
+            workspaceDir: activeWorkspaceDir,
+            shotCode: shot.code || shot.id,
+            plateMeta: {
+              ...(shot.plateMeta || {}),
+              ...(body?.handlesFrames !== undefined ? { handlesFrames: Number(body.handlesFrames) } : {}),
+            },
+            durationSec: Number(shot.durationSec || 4),
+            pathMappings: nasCfg.pathMappings || [],
+          });
+          if (trimmed?.trimmedUrl) {
+            effectiveV2vPlateUrl = trimmed.trimmedUrl;
+            handleTrimInfo = trimmed.window;
+            shot.plateMeta = {
+              ...(shot.plateMeta || {}),
+              handlesFrames: trimmed.window.handlesFrames,
+              trimmedPlateUrl: trimmed.trimmedUrl,
+            };
+          }
+        } catch {
+          // fall back to original plateUrl if local trim cannot access remote URL
+        }
+      }
 
       const mediaCfg = loadMediaProviderConfig(WORKSPACES_BASE);
       const customRegistry = loadModelRegistry(WORKSPACES_BASE);
@@ -5610,8 +5853,8 @@ const server = http.createServer(async (req, res) => {
           ...linkedNode.data,
           prompt: compiledPrompt,
           mode: 'video-to-video',
-          sourceVideoUrl: plateUrl,
-          referenceImageUrl: plateUrl,
+          sourceVideoUrl: effectiveV2vPlateUrl,
+          referenceImageUrl: effectiveV2vPlateUrl,
           endFrameUrl: shot.endFrameUrl || '',
           generateAudio: Boolean(shot.generateAudio),
         },
@@ -5632,6 +5875,7 @@ const server = http.createServer(async (req, res) => {
         sendJson(res, 400, {
           ok: false,
           compiledPrompt,
+          handleTrimInfo,
           error:
             execRes?.error ||
             '尚未配置视频 V2V 模型通道，请先前往「快速接入」配置 Runway Gen-4 Aleph / Kling O1 / ComfyUI V2V',
@@ -5641,8 +5885,8 @@ const server = http.createServer(async (req, res) => {
 
       pushUndo();
       // Strictly preserve original plate non-destructively
-      if (!shot.sourcePlateUrl && plateUrl) {
-        shot.sourcePlateUrl = plateUrl;
+      if (!shot.sourcePlateUrl && rawPlateUrl) {
+        shot.sourcePlateUrl = rawPlateUrl;
         shot.sourcePlateType = shot.mediaType === 'video' ? 'video' : 'image';
       }
       shot.productionMode = 'hybrid_v2v';
@@ -5669,7 +5913,7 @@ const server = http.createServer(async (req, res) => {
 
       flushWorkspace();
       broadcastState('hybrid_v2v_done');
-      sendJson(res, 200, { ok: true, shot, take, compiledPrompt, state });
+      sendJson(res, 200, { ok: true, shot, take, compiledPrompt, handleTrimInfo, state });
       return;
     }
 
@@ -5681,7 +5925,10 @@ const server = http.createServer(async (req, res) => {
         sendJson(res, 404, { ok: false, error: 'Episode not found' });
         return;
       }
-      const parsed = parseNleTimelineToShots(body?.content || '', body?.fileName || 'timeline.otio');
+      const nasCfg = loadNasConfig(WORKSPACES_BASE);
+      const parsed = parseNleTimelineToShots(body?.content || '', body?.fileName || 'timeline.otio', {
+        pathMappings: nasCfg.pathMappings || [],
+      });
       if (!parsed.shots || parsed.shots.length === 0) {
         sendJson(res, 400, { ok: false, error: '未在时间线文件中解析出有效镜头片段（Clip）' });
         return;
@@ -5700,9 +5947,163 @@ const server = http.createServer(async (req, res) => {
         format: parsed.format,
         timelineName: parsed.timelineName,
         importedCount: parsed.shots.length,
+        nasRemappedCount: parsed.nasRemappedCount || 0,
         shots: parsed.shots,
         state,
       });
+      return;
+    }
+
+    // NAS Shared Storage: Get cross-platform path mappings, watch folders & 5-tier scaffold metadata
+    if (req.method === 'GET' && pathname === '/api/nas/config') {
+      const config = loadNasConfig(WORKSPACES_BASE);
+      sendJson(res, 200, {
+        ok: true,
+        platform: process.platform,
+        tiers: STUDIO_DIRECTORY_TIERS,
+        config,
+      });
+      return;
+    }
+
+    // NAS Shared Storage: Save cross-platform path mappings & watch folders
+    if (req.method === 'POST' && pathname === '/api/nas/config') {
+      try {
+        const body = await readJsonBody(req);
+        const config = saveNasConfig(WORKSPACES_BASE, body || {});
+        sendJson(res, 200, { ok: true, platform: process.platform, config });
+      } catch (err) {
+        sendJson(res, 400, { ok: false, error: err?.message || String(err) });
+      }
+      return;
+    }
+
+    // NAS Shared Storage: Live-test path translation across macOS / Windows / Linux
+    if (req.method === 'POST' && pathname === '/api/nas/translate') {
+      const body = await readJsonBody(req);
+      const cfg = loadNasConfig(WORKSPACES_BASE);
+      const mappings = Array.isArray(body?.pathMappings) ? body.pathMappings : cfg.pathMappings;
+      const result = translateNasPath(body?.path || '', mappings, body?.targetPlatform || process.platform);
+      sendJson(res, 200, { ok: true, result });
+      return;
+    }
+
+    // NAS Shared Storage: Initialize 5-tier (+ 00_SKILLS) Studio Production Directory Tree
+    if (req.method === 'POST' && pathname === '/api/nas/init-tree') {
+      try {
+        const body = await readJsonBody(req);
+        const tree = initStudioDirectoryTree(body?.rootPath, { showName: body?.showName || '' });
+        let mountedRawFolder = null;
+        let mountedSkillsDir = false;
+
+        if (body?.autoMountRawPlates !== false) {
+          try {
+            const mRes = await mediaPool.mountFolder({
+              projectId: activeProjectId,
+              projectRootDir: activeWorkspaceDir,
+              folderPath: tree.rawPlatesDir,
+              label: `NAS · 02_RAW_PLATES`,
+            });
+            mountedRawFolder = formatMediaPoolFolderDto(mRes.folder);
+          } catch {
+            // optional mount
+          }
+        }
+        if (body?.autoMountSkills !== false) {
+          try {
+            const prevPrefs = loadSkillPreferences(WORKSPACES_BASE);
+            const nextDirs = Array.from(new Set([...(prevPrefs.mountedDirs || []), tree.skillsDir]));
+            saveSkillPreferences(WORKSPACES_BASE, { mountedDirs: nextDirs });
+            mountedSkillsDir = true;
+          } catch {
+            // optional skills mount
+          }
+        }
+        if (body?.registerWatchFolder !== false) {
+          const prevNas = loadNasConfig(WORKSPACES_BASE);
+          const exists = (prevNas.watchFolders || []).some(
+            (w) => path.resolve(w.path) === path.resolve(tree.rawPlatesDir)
+          );
+          if (!exists) {
+            saveNasConfig(WORKSPACES_BASE, {
+              watchFolders: [
+                ...(prevNas.watchFolders || []),
+                {
+                  label: `${path.basename(tree.rootPath)} · 02_RAW_PLATES`,
+                  path: tree.rawPlatesDir,
+                  autoProxy: true,
+                  enabled: true,
+                },
+              ],
+            });
+          }
+        }
+        sendJson(res, 200, {
+          ok: true,
+          tree,
+          mountedRawFolder,
+          mountedSkillsDir,
+          config: loadNasConfig(WORKSPACES_BASE),
+        });
+      } catch (err) {
+        sendJson(res, 400, { ok: false, error: err?.message || String(err) });
+      }
+      return;
+    }
+
+    // NAS Shared Storage: Scan Watch Folder (ffprobe metadata + optional 720p H.264 Proxy transcode)
+    if (req.method === 'POST' && pathname === '/api/nas/watch/scan') {
+      try {
+        const body = await readJsonBody(req);
+        const cfg = loadNasConfig(WORKSPACES_BASE);
+        const folderPath = String(body?.folderPath || '').trim();
+        if (!folderPath) {
+          sendJson(res, 400, { ok: false, error: 'Watch folder path is required' });
+          return;
+        }
+        const defaultProxyDir = path.join(activeWorkspaceDir, '.cache', 'proxies');
+        const proxyOutputDir = String(body?.proxyOutputDir || defaultProxyDir);
+        const scan = await scanWatchFolder({
+          folderPath,
+          proxyOutputDir,
+          generateProxies: Boolean(body?.generateProxies),
+          probeMetadata: body?.probeMetadata !== false,
+          proxyPreset: cfg.proxyPreset,
+        });
+        // Update watch folder stats if registered
+        const nextWatch = (cfg.watchFolders || []).map((w) =>
+          path.resolve(w.path) === path.resolve(folderPath)
+            ? { ...w, lastScannedAt: scan.scannedAt, lastFileCount: scan.totalVideos }
+            : w
+        );
+        saveNasConfig(WORKSPACES_BASE, { watchFolders: nextWatch });
+        sendJson(res, 200, { ok: true, scan, config: loadNasConfig(WORKSPACES_BASE) });
+      } catch (err) {
+        sendJson(res, 400, { ok: false, error: err?.message || String(err) });
+      }
+      return;
+    }
+
+    // NAS Shared Storage: Generate a single 720p proxy clip on demand
+    if (req.method === 'POST' && pathname === '/api/nas/proxy') {
+      try {
+        const body = await readJsonBody(req);
+        const cfg = loadNasConfig(WORKSPACES_BASE);
+        const rawSource = String(body?.sourcePath || '').trim();
+        const mapped = translateNasPath(rawSource, cfg.pathMappings || [], process.platform);
+        const resolvedSource = mapped.matched ? mapped.fsPath : rawSource;
+        const outputDir = String(body?.outputDir || path.join(activeWorkspaceDir, '.cache', 'proxies'));
+        const result = await generateProxyClip({
+          sourcePath: resolvedSource,
+          outputDir,
+          height: Number(body?.height || cfg.proxyPreset?.height || 720),
+          crf: Number(body?.crf || cfg.proxyPreset?.crf || 23),
+          preset: body?.preset || cfg.proxyPreset?.preset || 'veryfast',
+        });
+        sendJson(res, 200, { ok: true, result });
+      } catch (err) {
+        sendJson(res, 400, { ok: false, error: err?.message || String(err) });
+      }
       return;
     }
 

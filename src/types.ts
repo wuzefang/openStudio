@@ -144,7 +144,11 @@ export interface PlateMetadata {
   reelName?: string;
   timecodeIn?: string;
   timecodeOut?: string;
+  sourceInSec?: number;
+  sourceOutSec?: number;
+  fps?: number;
   handlesFrames?: number;
+  trimmedPlateUrl?: string;
   cameraLens?: string;
   colorSpace?: string;
   lightingNote?: string;

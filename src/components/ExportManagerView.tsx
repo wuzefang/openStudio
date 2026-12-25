@@ -16,6 +16,7 @@ import {
   Music,
   RefreshCw,
   Scissors,
+  ShieldCheck,
   Trash2,
   Upload,
   X,
@@ -33,6 +34,7 @@ export type DeliverableFormat =
   | 'otio'
   | 'vfx_pull_sheet'
   | 'shooting_list'
+  | 'ai_provenance'
   | 'bible_pack';
 
 export interface ExportManagerViewProps {
@@ -125,6 +127,16 @@ const EXPORT_CARDS: ExportCardSpec[] = [
     format: 'shooting_list',
   },
   {
+    id: 'ai_provenance',
+    titleZh: '2026 AI 溯源合规披露表',
+    titleEn: '2026 AI Provenance Report',
+    descZh: '实拍/混制/AI 占比、模型清单与 SHA256 指纹 (JSON/CSV/MD)',
+    descEn: 'Live vs AI breakdown, models & SHA256 audit manifest',
+    badge: 'AUDIT',
+    icon: ShieldCheck,
+    format: 'ai_provenance',
+  },
+  {
     id: 'jianying',
     titleZh: 'CapCut / 剪映专业版草稿',
     titleEn: 'CapCut / JianYing Draft',
@@ -167,6 +179,7 @@ const FORMAT_LABELS: Record<string, string> = {
   otio: 'OpenTimelineIO (.otio)',
   vfx_pull_sheet: 'AI-VFX Pull Sheet',
   shooting_list: 'Shooting List',
+  ai_provenance: '2026 AI Provenance',
   bible_pack: 'Bible Pack',
 };
 

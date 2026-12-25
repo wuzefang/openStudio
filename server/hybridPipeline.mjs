@@ -11,10 +11,12 @@
 
 import fs from 'node:fs';
 import path from 'node:path';
+import crypto from 'node:crypto';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { pathToFileURL } from 'node:url';
 import { getFfmpegBin } from './ffmpegBinary.mjs';
+import { translateNasPath } from './nasStorageService.mjs';
 
 const execFileAsync = promisify(execFile);
 
@@ -218,10 +220,21 @@ export function buildShootingList(project, episode) {
   return { count: shootShots.length, markdown: mdLines.join('\n') };
 }
 
-function resolveLocalFileUri(relOrAbsUrl, workspaceDir) {
+function resolveLocalFileUri(relOrAbsUrl, workspaceDir, pathMappings = [], targetPlatform = process.platform) {
   if (!relOrAbsUrl || typeof relOrAbsUrl !== 'string') return '';
-  if (relOrAbsUrl.startsWith('file://')) return relOrAbsUrl;
   if (/^https?:\/\//i.test(relOrAbsUrl)) return relOrAbsUrl;
+  if (Array.isArray(pathMappings) && pathMappings.length > 0) {
+    const mapped = translateNasPath(relOrAbsUrl, pathMappings, targetPlatform);
+    if (mapped.matched) {
+      if (mapped.translatedPath.startsWith('file://')) return mapped.translatedPath;
+      try {
+        return pathToFileURL(mapped.fsPath).href;
+      } catch {
+        return mapped.translatedPath;
+      }
+    }
+  }
+  if (relOrAbsUrl.startsWith('file://')) return relOrAbsUrl;
   let absPath = relOrAbsUrl;
   if (relOrAbsUrl.startsWith('/media/')) {
     absPath = path.join(workspaceDir, 'media', relOrAbsUrl.slice('/media/'.length));
@@ -242,7 +255,7 @@ function resolveLocalFileUri(relOrAbsUrl, workspaceDir) {
  *   - V1 primary spine: raw live-action plates (`sourcePlateUrl`, or fallback `previewUrl`)
  *   - V2 connected lane="1": AI-VFX / Hybrid Comp renders (`previewUrl` when different from plate)
  */
-export function buildDualTrackFcpxml({ project, episode, workspaceDir }) {
+export function buildDualTrackFcpxml({ project, episode, workspaceDir, pathMappings = [], targetPlatform = process.platform }) {
   const esc = (s) =>
     String(s || '')
       .replace(/&/g, '&amp;')
@@ -265,7 +278,7 @@ export function buildDualTrackFcpxml({ project, episode, workspaceDir }) {
   let nextResId = 2;
 
   const ensureAsset = (url, name, durSec) => {
-    const srcUri = resolveLocalFileUri(url, workspaceDir);
+    const srcUri = resolveLocalFileUri(url, workspaceDir, pathMappings, targetPlatform);
     if (!srcUri) return null;
     if (assetIdBySrc.has(srcUri)) return assetIdBySrc.get(srcUri);
     const id = `r${nextResId++}`;
@@ -295,8 +308,12 @@ export function buildDualTrackFcpxml({ project, episode, workspaceDir }) {
           })()
         : '';
 
+      const startAttr = Number(shot?.plateMeta?.sourceInSec || 0) > 0
+        ? ` start="${Number(shot.plateMeta.sourceInSec).toFixed(2)}s"`
+        : '';
+
       const item = v1Ref
-        ? `          <asset-clip name="${esc(shot.code)} - ${esc(shot.title)}" ref="${v1Ref}" offset="${offset.toFixed(2)}s" duration="${dur.toFixed(2)}s" format="r1">\n            <note>${esc(noteText)}</note>${v2Child}\n          </asset-clip>`
+        ? `          <asset-clip name="${esc(shot.code)} - ${esc(shot.title)}" ref="${v1Ref}" offset="${offset.toFixed(2)}s"${startAttr} duration="${dur.toFixed(2)}s" format="r1">\n            <note>${esc(noteText)}</note>${v2Child}\n          </asset-clip>`
         : `          <gap name="${esc(shot.code)} - ${esc(shot.title)}" offset="${offset.toFixed(2)}s" duration="${dur.toFixed(2)}s">\n            <note>${esc(noteText)}</note>${v2Child}\n          </gap>`;
 
       offset += dur;
@@ -332,11 +349,18 @@ ${spineItems}
  * OpenTimelineIO (OTIO) Timeline.1 JSON exporter (DaVinci Resolve 21 / OpenRV / Nuke native interchange).
  * Places Raw Live-Action Plates on V1 and AI-VFX / Hybrid Comp renders on V2.
  */
-export function buildOpenTimelineIo({ project, episode, workspaceDir, fps = 24 }) {
+export function buildOpenTimelineIo({
+  project,
+  episode,
+  workspaceDir,
+  fps = 24,
+  pathMappings = [],
+  targetPlatform = process.platform,
+}) {
   const shots = episode?.shots || [];
-  const makeRange = (durSec) => ({
+  const makeRange = (durSec, startSec = 0) => ({
     OTIO_SCHEMA: 'TimeRange.1',
-    start_time: { OTIO_SCHEMA: 'RationalTime.1', value: 0, rate: fps },
+    start_time: { OTIO_SCHEMA: 'RationalTime.1', value: Math.round(Number(startSec || 0) * fps), rate: fps },
     duration: { OTIO_SCHEMA: 'RationalTime.1', value: Math.round(Number(durSec || 3) * fps), rate: fps },
   });
 
@@ -345,6 +369,7 @@ export function buildOpenTimelineIo({ project, episode, workspaceDir, fps = 24 }
 
   for (const shot of shots) {
     const dur = Number(shot.durationSec || 3);
+    const startSec = Number(shot?.plateMeta?.sourceInSec || 0);
     const mode = shot.productionMode || 'pure_ai';
     const plateUrl = shot.sourcePlateUrl || shot.previewUrl || '';
     const hasDistinctComp = Boolean(shot.previewUrl && shot.sourcePlateUrl && shot.previewUrl !== shot.sourcePlateUrl);
@@ -352,12 +377,12 @@ export function buildOpenTimelineIo({ project, episode, workspaceDir, fps = 24 }
     v1Children.push({
       OTIO_SCHEMA: 'Clip.2',
       name: `${shot.code} - ${shot.title || 'Shot'}`,
-      source_range: makeRange(dur),
+      source_range: makeRange(dur, startSec),
       media_reference: plateUrl
         ? {
             OTIO_SCHEMA: 'ExternalReference.1',
-            target_url: resolveLocalFileUri(plateUrl, workspaceDir),
-            available_range: makeRange(dur),
+            target_url: resolveLocalFileUri(plateUrl, workspaceDir, pathMappings, targetPlatform),
+            available_range: makeRange(Math.max(dur + startSec, dur), 0),
           }
         : { OTIO_SCHEMA: 'MissingReference.1' },
       metadata: {
@@ -379,11 +404,11 @@ export function buildOpenTimelineIo({ project, episode, workspaceDir, fps = 24 }
           ? {
               OTIO_SCHEMA: 'Clip.2',
               name: `${shot.code}_AI_COMP`,
-              source_range: makeRange(dur),
+              source_range: makeRange(dur, 0),
               media_reference: {
                 OTIO_SCHEMA: 'ExternalReference.1',
-                target_url: resolveLocalFileUri(compUrl, workspaceDir),
-                available_range: makeRange(dur),
+                target_url: resolveLocalFileUri(compUrl, workspaceDir, pathMappings, targetPlatform),
+                available_range: makeRange(dur, 0),
               },
               metadata: {
                 openstudio: {
@@ -399,7 +424,7 @@ export function buildOpenTimelineIo({ project, episode, workspaceDir, fps = 24 }
           : {
               OTIO_SCHEMA: 'Gap.1',
               name: `${shot.code}_VFX_PENDING`,
-              source_range: makeRange(dur),
+              source_range: makeRange(dur, 0),
               metadata: { openstudio: { shotId: shot.id, pendingVfx: true } },
             }
       );
@@ -407,7 +432,7 @@ export function buildOpenTimelineIo({ project, episode, workspaceDir, fps = 24 }
       v2Children.push({
         OTIO_SCHEMA: 'Gap.1',
         name: `${shot.code}_GAP`,
-        source_range: makeRange(dur),
+        source_range: makeRange(dur, 0),
       });
     }
   }
@@ -434,27 +459,73 @@ export function buildOpenTimelineIo({ project, episode, workspaceDir, fps = 24 }
   };
 }
 
-function parseFcpxmlSeconds(raw) {
+function parseFcpxmlSeconds(raw, fallback = 4) {
   const s = String(raw || '').trim();
-  if (!s) return 4;
+  if (!s) return fallback;
   const frac = s.match(/^(\d+(?:\.\d+)?)\/(\d+(?:\.\d+)?)s$/i);
   if (frac) {
     const den = Number(frac[2]) || 1;
-    return Math.max(1, Number((Number(frac[1]) / den).toFixed(2)));
+    return Math.max(0, Number((Number(frac[1]) / den).toFixed(3)));
   }
   const sec = s.match(/^(\d+(?:\.\d+)?)s$/i);
-  if (sec) return Math.max(1, Number(Number(sec[1]).toFixed(2)));
-  return 4;
+  if (sec) return Math.max(0, Number(Number(sec[1]).toFixed(3)));
+  return fallback;
+}
+
+export function secondsToSmpte(seconds = 0, fps = 24) {
+  const safeFps = Math.max(1, Math.round(Number(fps) || 24));
+  const totalFrames = Math.max(0, Math.round(Number(seconds || 0) * safeFps));
+  const frames = totalFrames % safeFps;
+  const totalSec = Math.floor(totalFrames / safeFps);
+  const secs = totalSec % 60;
+  const mins = Math.floor(totalSec / 60) % 60;
+  const hrs = Math.floor(totalSec / 3600);
+  const pad = (n) => String(n).padStart(2, '0');
+  return `${pad(hrs)}:${pad(mins)}:${pad(secs)}:${pad(frames)}`;
+}
+
+export function parseTimecodeToSeconds(raw, fps = 24) {
+  if (typeof raw === 'number' && Number.isFinite(raw)) return Math.max(0, raw);
+  const s = String(raw || '').trim();
+  if (!s) return null;
+  if (/^\d+(?:\.\d+)?$/.test(s)) return Math.max(0, Number(s));
+  const smpte = s.match(/^(\d{1,2}):(\d{2}):(\d{2})[:;](\d{2})$/);
+  if (smpte) {
+    const safeFps = Math.max(1, Number(fps) || 24);
+    const h = Number(smpte[1]);
+    const m = Number(smpte[2]);
+    const sec = Number(smpte[3]);
+    const f = Number(smpte[4]);
+    return Number((h * 3600 + m * 60 + sec + f / safeFps).toFixed(3));
+  }
+  const mmss = s.match(/^(\d{1,2}):(\d{2})(?:\.(\d+))?$/);
+  if (mmss) {
+    return Number((Number(mmss[1]) * 60 + Number(mmss[2]) + Number(`0.${mmss[3] || 0}`)).toFixed(3));
+  }
+  return null;
 }
 
 /**
  * Parses an imported OpenTimelineIO (.otio JSON) or FCPXML 1.11 file into structured hybrid Shot drafts.
- * Marks V1 live clips as `live_plate` (or `hybrid_v2v` when tagged with VFX/AI or overlaid on V2).
+ * Preserves Source In/Out timecodes + handles and automatically applies NAS cross-platform path mapping.
  */
-export function parseNleTimelineToShots(rawContent, fileName = 'timeline.otio') {
+export function parseNleTimelineToShots(
+  rawContent,
+  fileName = 'timeline.otio',
+  { pathMappings = [], targetPlatform = process.platform } = {}
+) {
   const text = String(rawContent || '').trim();
   if (!text) throw new Error('NLE timeline file is empty');
   const now = new Date().toISOString();
+
+  const remapPath = (rawUrl) => {
+    if (!rawUrl) return '';
+    if (Array.isArray(pathMappings) && pathMappings.length > 0) {
+      const mapped = translateNasPath(rawUrl, pathMappings, targetPlatform);
+      if (mapped.matched) return mapped.fsPath;
+    }
+    return rawUrl;
+  };
 
   // 1. OpenTimelineIO (.otio JSON)
   if (text.startsWith('{') || /\.otio$/i.test(fileName)) {
@@ -465,19 +536,37 @@ export function parseNleTimelineToShots(rawContent, fileName = 'timeline.otio') 
     const v2 = videoTracks[1]?.children || [];
 
     const clips = v1.filter((c) => String(c?.OTIO_SCHEMA || '').startsWith('Clip'));
+    let nasRemappedCount = 0;
     const shots = clips.map((clip, idx) => {
-      const rate = Number(clip?.source_range?.duration?.rate || 24);
-      const val = Number(clip?.source_range?.duration?.value || rate * 4);
-      const durSec = Math.max(1, Math.min(30, Number((val / rate).toFixed(2))));
-      const targetUrl = clip?.media_reference?.target_url || '';
+      const rate = Number(clip?.source_range?.duration?.rate || clip?.source_range?.start_time?.rate || 24);
+      const startVal = Number(clip?.source_range?.start_time?.value || 0);
+      const durVal = Number(clip?.source_range?.duration?.value || rate * 4);
+      const sourceInSec = Math.max(0, Number((startVal / rate).toFixed(3)));
+      const durSec = Math.max(0.5, Math.min(60, Number((durVal / rate).toFixed(2))));
+      const sourceOutSec = Number((sourceInSec + durSec).toFixed(3));
+      const rawTargetUrl = clip?.media_reference?.target_url || '';
+      const targetUrl = remapPath(rawTargetUrl);
+      if (rawTargetUrl && targetUrl !== rawTargetUrl) nasRemappedCount += 1;
+
       const meta = clip?.metadata?.openstudio || {};
       const v2Item = v2[idx];
       const hasV2 = v2Item && String(v2Item?.OTIO_SCHEMA || '').startsWith('Clip');
-      const v2Url = hasV2 ? v2Item?.media_reference?.target_url || '' : '';
+      const v2Url = hasV2 ? remapPath(v2Item?.media_reference?.target_url || '') : '';
       const isVfxMarked = Boolean(hasV2 || meta.vfxOp || /vfx|ai|green|comp/i.test(clip.name || ''));
 
       const productionMode =
         meta.productionMode || (isVfxMarked ? 'hybrid_v2v' : targetUrl ? 'live_plate' : 'pure_ai');
+
+      const existingMeta = meta.plateMeta || {};
+      const plateMeta = {
+        ...existingMeta,
+        fps: existingMeta.fps || rate,
+        sourceInSec: existingMeta.sourceInSec ?? sourceInSec,
+        sourceOutSec: existingMeta.sourceOutSec ?? sourceOutSec,
+        timecodeIn: existingMeta.timecodeIn || secondsToSmpte(sourceInSec, rate),
+        timecodeOut: existingMeta.timecodeOut || secondsToSmpte(sourceOutSec, rate),
+        handlesFrames: existingMeta.handlesFrames ?? 8,
+      };
 
       return {
         id: `shot_nle_${Date.now().toString(36)}_${idx + 1}`,
@@ -502,13 +591,13 @@ export function parseNleTimelineToShots(rawContent, fileName = 'timeline.otio') 
         productionMode,
         vfxOp: meta.vfxOp || (productionMode === 'hybrid_v2v' ? 'set_extension' : undefined),
         vfxKeepPrompt: meta.vfxKeepPrompt || '',
-        plateMeta: meta.plateMeta || { handlesFrames: 8 },
+        plateMeta,
         notes: `Imported from OTIO (${fileName})`,
         updatedAt: now,
       };
     });
 
-    return { format: 'otio', timelineName: parsed.name || fileName, shots };
+    return { format: 'otio', timelineName: parsed.name || fileName, nasRemappedCount, shots };
   }
 
   // 2. FCPXML 1.11 XML
@@ -522,23 +611,30 @@ export function parseNleTimelineToShots(rawContent, fileName = 'timeline.otio') 
     }
 
     const shots = [];
+    let nasRemappedCount = 0;
     const clipRegex = /<(asset-clip|gap)\b([^>]*?)(?:\/>|>([\s\S]*?)<\/\1>)/gi;
     let cm;
     let idx = 0;
     while ((cm = clipRegex.exec(text)) !== null) {
       const attrs = cm[2] || '';
       const inner = cm[3] || '';
-      // Skip nested lane clips (captured as V2 comp inside parent V1)
       if (/\blane="/i.test(attrs)) continue;
       idx += 1;
       const name = (attrs.match(/\bname="([^"]+)"/i) || [])[1] || `Shot ${idx}`;
       const ref = (attrs.match(/\bref="([^"]+)"/i) || [])[1] || '';
       const durStr = (attrs.match(/\bduration="([^"]+)"/i) || [])[1] || '4s';
-      const durSec = parseFcpxmlSeconds(durStr);
-      const plateUrl = ref ? assetMap.get(ref) || '' : '';
+      const startStr = (attrs.match(/\bstart="([^"]+)"/i) || [])[1] || '0s';
+      const durSec = Math.max(0.5, parseFcpxmlSeconds(durStr, 4));
+      const sourceInSec = parseFcpxmlSeconds(startStr, 0);
+      const sourceOutSec = Number((sourceInSec + durSec).toFixed(3));
+
+      const rawPlateUrl = ref ? assetMap.get(ref) || '' : '';
+      const plateUrl = remapPath(rawPlateUrl);
+      if (rawPlateUrl && plateUrl !== rawPlateUrl) nasRemappedCount += 1;
+
       const note = ((inner.match(/<note>([\s\S]*?)<\/note>/i) || [])[1] || '').trim();
       const v2Match = inner.match(/<asset-clip\b[^>]*\blane="1"[^>]*\bref="([^"]+)"/i);
-      const v2Url = v2Match ? assetMap.get(v2Match[1]) || '' : '';
+      const v2Url = v2Match ? remapPath(assetMap.get(v2Match[1]) || '') : '';
       const isHybrid = Boolean(v2Url || /hybrid_v2v|vfx|green|ai_comp/i.test(`${name} ${note}`));
       const productionMode = isHybrid ? 'hybrid_v2v' : plateUrl ? 'live_plate' : 'pure_ai';
 
@@ -564,38 +660,69 @@ export function parseNleTimelineToShots(rawContent, fileName = 'timeline.otio') 
         mediaType: /\.(mp4|mov|webm|mxf)(\?|$)/i.test(v2Url || plateUrl) ? 'video' : 'image',
         productionMode,
         vfxOp: productionMode === 'hybrid_v2v' ? 'set_extension' : undefined,
-        plateMeta: { handlesFrames: 8 },
+        plateMeta: {
+          fps: 24,
+          sourceInSec,
+          sourceOutSec,
+          timecodeIn: secondsToSmpte(sourceInSec, 24),
+          timecodeOut: secondsToSmpte(sourceOutSec, 24),
+          handlesFrames: 8,
+        },
         notes: note || `Imported from FCPXML (${fileName})`,
         updatedAt: now,
       });
     }
 
-    return { format: 'fcpxml', timelineName: fileName, shots };
+    return { format: 'fcpxml', timelineName: fileName, nasRemappedCount, shots };
   }
 
   throw new Error('Unsupported timeline format. Please upload .otio or .fcpxml');
+}
+
+export function resolvePlateAbsolutePath(urlOrPath, workspaceDir, pathMappings = []) {
+  if (!urlOrPath || typeof urlOrPath !== 'string') return '';
+  const trimmed = urlOrPath.trim();
+  if (!trimmed || /^https?:\/\//i.test(trimmed)) return '';
+  const mediaDir = path.join(workspaceDir, 'media');
+  if (trimmed.startsWith('/media/')) {
+    return path.join(mediaDir, trimmed.slice('/media/'.length));
+  }
+  if (trimmed.startsWith('/exports/')) {
+    return path.join(workspaceDir, 'exports', trimmed.slice('/exports/'.length));
+  }
+  if (Array.isArray(pathMappings) && pathMappings.length > 0) {
+    const mapped = translateNasPath(trimmed, pathMappings, process.platform);
+    if (mapped.matched && mapped.fsPath) {
+      return mapped.fsPath;
+    }
+  }
+  if (trimmed.startsWith('file://')) {
+    const decoded = decodeURIComponent(trimmed.replace(/^file:\/\//i, ''));
+    if (/^\/[A-Za-z]:\//.test(decoded)) return decoded.slice(1);
+    return decoded;
+  }
+  return path.isAbsolute(trimmed) ? trimmed : path.join(workspaceDir, trimmed);
 }
 
 /**
  * Extracts the tail frame of the outgoing live-action clip and head frame of the incoming clip
  * via bundled static FFmpeg so an AI pickup shot bridges two real shots seamlessly.
  */
-export async function extractLiveBridgeFrames({ prevUrl, nextUrl, workspaceDir, shotCode = 'BRIDGE' }) {
+export async function extractLiveBridgeFrames({
+  prevUrl,
+  nextUrl,
+  workspaceDir,
+  shotCode = 'BRIDGE',
+  pathMappings = [],
+}) {
   const mediaDir = path.join(workspaceDir, 'media');
   fs.mkdirSync(mediaDir, { recursive: true });
   const ffmpegBin = getFfmpegBin();
 
-  const resolveAbs = (u) => {
-    if (!u || typeof u !== 'string') return '';
-    if (u.startsWith('/media/')) return path.join(mediaDir, u.slice('/media/'.length));
-    if (u.startsWith('file://')) return decodeURIComponent(u.replace(/^file:\/\//, ''));
-    return path.isAbsolute(u) ? u : '';
-  };
-
   const extractOne = async (url, position, suffix) => {
     if (!url) return '';
     if (/\.(png|jpe?g|webp|svg)(\?|$)/i.test(url)) return url;
-    const abs = resolveAbs(url);
+    const abs = resolvePlateAbsolutePath(url, workspaceDir, pathMappings);
     if (!abs || !fs.existsSync(abs)) return '';
     const outName = `bridge_${shotCode.replace(/[^a-zA-Z0-9_-]/g, '_')}_${suffix}_${Date.now().toString(36)}.png`;
     const outPath = path.join(mediaDir, outName);
@@ -619,3 +746,328 @@ export async function extractLiveBridgeFrames({ prevUrl, nextUrl, workspaceDir, 
 
   return { firstFrameUrl, endFrameUrl };
 }
+
+/**
+ * Computes the frame-accurate Source In/Out + Handles trim window in seconds.
+ */
+export function computeHandleTrimWindow({
+  sourceInSec = null,
+  sourceOutSec = null,
+  timecodeIn = '',
+  timecodeOut = '',
+  durationSec = 4,
+  handlesFrames = 8,
+  fps = 24,
+  sourceDurationSec = null,
+} = {}) {
+  const safeFps = Math.max(1, Number(fps) || 24);
+  const safeHandles = Math.max(0, Math.round(Number(handlesFrames ?? 8)));
+  const handleSec = Number((safeHandles / safeFps).toFixed(4));
+
+  const parsedIn =
+    sourceInSec !== null && sourceInSec !== undefined && Number.isFinite(Number(sourceInSec))
+      ? Math.max(0, Number(sourceInSec))
+      : parseTimecodeToSeconds(timecodeIn, safeFps) ?? 0;
+
+  const parsedOutExplicit =
+    sourceOutSec !== null && sourceOutSec !== undefined && Number.isFinite(Number(sourceOutSec))
+      ? Math.max(0, Number(sourceOutSec))
+      : parseTimecodeToSeconds(timecodeOut, safeFps);
+
+  const coreOut =
+    parsedOutExplicit !== null && parsedOutExplicit > parsedIn
+      ? parsedOutExplicit
+      : parsedIn + Math.max(0.5, Number(durationSec || 4));
+
+  const trimStartSec = Number(Math.max(0, parsedIn - handleSec).toFixed(4));
+  let trimEndSec = Number((coreOut + handleSec).toFixed(4));
+  if (sourceDurationSec && Number.isFinite(Number(sourceDurationSec)) && Number(sourceDurationSec) > 0) {
+    trimEndSec = Math.min(trimEndSec, Number(sourceDurationSec));
+  }
+  const trimDurationSec = Number(Math.max(0.2, trimEndSec - trimStartSec).toFixed(4));
+
+  return {
+    fps: safeFps,
+    handlesFrames: safeHandles,
+    handleSec,
+    coreInSec: Number(parsedIn.toFixed(4)),
+    coreOutSec: Number(coreOut.toFixed(4)),
+    trimStartSec,
+    trimEndSec,
+    trimDurationSec,
+    timecodeIn: secondsToSmpte(parsedIn, safeFps),
+    timecodeOut: secondsToSmpte(coreOut, safeFps),
+    paddedTimecodeIn: secondsToSmpte(trimStartSec, safeFps),
+    paddedTimecodeOut: secondsToSmpte(trimEndSec, safeFps),
+  };
+}
+
+/**
+ * Precision-trims a live-action master plate using Source In/Out + ±Handles via bundled FFmpeg,
+ * outputting a lightweight V2V-ready H.264 clip inside `<workspaceDir>/media/` without ever
+ * touching or duplicating the full raw camera master on NAS.
+ */
+export async function trimPlateWithHandles({
+  sourcePlateUrl,
+  workspaceDir,
+  shotCode = 'SHOT',
+  plateMeta = {},
+  durationSec = 4,
+  pathMappings = [],
+  maxHeight = 1080,
+} = {}) {
+  const absSource = resolvePlateAbsolutePath(sourcePlateUrl, workspaceDir, pathMappings);
+  if (!absSource || !fs.existsSync(absSource)) {
+    throw new Error(`Live plate file not found on disk: ${sourcePlateUrl || '(empty)'}`);
+  }
+  if (/\.(png|jpe?g|webp|gif|svg)$/i.test(absSource)) {
+    return {
+      ok: true,
+      skipped: true,
+      reason: 'Source plate is a still image; no video handle trim needed',
+      trimmedUrl: sourcePlateUrl,
+      absOutputPath: absSource,
+      window: computeHandleTrimWindow({
+        sourceInSec: plateMeta?.sourceInSec,
+        sourceOutSec: plateMeta?.sourceOutSec,
+        timecodeIn: plateMeta?.timecodeIn,
+        timecodeOut: plateMeta?.timecodeOut,
+        durationSec,
+        handlesFrames: plateMeta?.handlesFrames ?? 8,
+        fps: plateMeta?.fps || 24,
+      }),
+    };
+  }
+
+  const window = computeHandleTrimWindow({
+    sourceInSec: plateMeta?.sourceInSec,
+    sourceOutSec: plateMeta?.sourceOutSec,
+    timecodeIn: plateMeta?.timecodeIn,
+    timecodeOut: plateMeta?.timecodeOut,
+    durationSec,
+    handlesFrames: plateMeta?.handlesFrames ?? 8,
+    fps: plateMeta?.fps || 24,
+  });
+
+  const mediaDir = path.join(workspaceDir, 'media');
+  fs.mkdirSync(mediaDir, { recursive: true });
+  const safeCode = String(shotCode || 'SHOT').replace(/[^a-zA-Z0-9_-]/g, '_');
+  const outName = `plate_trim_${safeCode}_h${window.handlesFrames}_${Date.now().toString(36)}.mp4`;
+  const outPath = path.join(mediaDir, outName);
+
+  const ffmpegBin = getFfmpegBin();
+  const scaleFilter = `scale=-2:'min(${Number(maxHeight) || 1080},ih)'`;
+  const args = [
+    '-y',
+    '-ss',
+    String(window.trimStartSec),
+    '-i',
+    absSource,
+    '-t',
+    String(window.trimDurationSec),
+    '-vf',
+    scaleFilter,
+    '-c:v',
+    'libx264',
+    '-preset',
+    'veryfast',
+    '-crf',
+    '18',
+    '-pix_fmt',
+    'yuv420p',
+    '-c:a',
+    'aac',
+    '-b:a',
+    '160k',
+    '-movflags',
+    '+faststart',
+    outPath,
+  ];
+
+  await execFileAsync(ffmpegBin, args, { timeout: 90000 });
+  if (!fs.existsSync(outPath)) {
+    throw new Error('FFmpeg did not generate trimmed plate file');
+  }
+  const st = fs.statSync(outPath);
+  return {
+    ok: true,
+    skipped: false,
+    trimmedUrl: `/media/${outName}`,
+    absOutputPath: outPath,
+    sizeBytes: st.size,
+    sourceAbsPath: absSource,
+    window,
+  };
+}
+
+function fastFileHeadHash(absPath) {
+  if (!absPath || !fs.existsSync(absPath)) return '';
+  let fd = null;
+  try {
+    fd = fs.openSync(absPath, 'r');
+    const buf = Buffer.allocUnsafe(64 * 1024);
+    const bytesRead = fs.readSync(fd, buf, 0, buf.length, 0);
+    return crypto.createHash('sha256').update(buf.subarray(0, bytesRead)).digest('hex').slice(0, 16);
+  } catch {
+    return '';
+  } finally {
+    if (fd !== null) {
+      try {
+        fs.closeSync(fd);
+      } catch {
+        // ignore
+      }
+    }
+  }
+}
+
+/**
+ * Generates the 2026 Industry AI Provenance & Compliance Disclosure Report (JSON + CSV + Markdown)
+ * for broadcaster, streaming platform, film festival, and guild copyright verification.
+ */
+export function buildAiProvenanceReport(project, episode, { workspaceDir = '', pathMappings = [] } = {}) {
+  const shots = episode?.shots || [];
+  const generatedAt = new Date().toISOString();
+  const counts = { live_plate: 0, hybrid_v2v: 0, pure_ai: 0, ai_pickup: 0 };
+  const modelsSet = new Set();
+  let totalCostUsd = 0;
+
+  const classifyMode = (mode) => {
+    if (mode === 'live_plate') return '100% Live-Action Principal Photography';
+    if (mode === 'hybrid_v2v') return 'AI-Assisted Hybrid VFX (Live Plate Base)';
+    if (mode === 'ai_pickup') return 'AI Pickup / Bridge Extension';
+    return 'Generative AI Shot';
+  };
+
+  const records = shots.map((s) => {
+    const mode = ['live_plate', 'hybrid_v2v', 'pure_ai', 'ai_pickup'].includes(s.productionMode)
+      ? s.productionMode
+      : s.sourcePlateUrl
+        ? 'hybrid_v2v'
+        : 'pure_ai';
+    counts[mode] += 1;
+    const cost = Number(s.costUsd || 0);
+    totalCostUsd += cost;
+    const modelUsed = mode === 'live_plate' ? 'none (camera-original)' : s.model || 'unspecified';
+    if (mode !== 'live_plate' && s.model) modelsSet.add(s.model);
+
+    const pm = s.plateMeta || {};
+    const plateAbs = workspaceDir && s.sourcePlateUrl ? resolvePlateAbsolutePath(s.sourcePlateUrl, workspaceDir, pathMappings) : '';
+    const compAbs = workspaceDir && s.previewUrl ? resolvePlateAbsolutePath(s.previewUrl, workspaceDir, pathMappings) : '';
+
+    return {
+      shotId: s.id,
+      shotCode: s.code,
+      scene: s.scene || '',
+      title: s.title || '',
+      durationSec: Number(s.durationSec || 0),
+      productionMode: mode,
+      aiClassification: classifyMode(mode),
+      aiDisclosureRequired: mode !== 'live_plate',
+      vfxOp: s.vfxOp || '',
+      modelUsed,
+      sourcePlateRef: s.sourcePlateUrl || '',
+      trimmedPlateRef: pm.trimmedPlateUrl || '',
+      reelName: pm.reelName || '',
+      timecodeIn: pm.timecodeIn || '',
+      timecodeOut: pm.timecodeOut || '',
+      handlesFrames: pm.handlesFrames ?? 8,
+      vfxKeepConstraint: s.vfxKeepPrompt || '',
+      ownership: s.ownership || 'agent_draft',
+      costUsd: Number(cost.toFixed(4)),
+      plateSha256Head: fastFileHeadHash(plateAbs),
+      deliverableSha256Head: fastFileHeadHash(compAbs),
+      updatedAt: s.updatedAt || generatedAt,
+    };
+  });
+
+  const totalShots = Math.max(1, records.length);
+  const aiAssistedShots = counts.hybrid_v2v + counts.pure_ai + counts.ai_pickup;
+  const summary = {
+    complianceStandard: 'OpenStudio-AI-Provenance-2026.1',
+    generatedAt,
+    projectId: project?.id || '',
+    projectTitle: project?.title || 'OpenStudio',
+    episodeId: episode?.id || '',
+    episodeCode: episode?.code || 'EP01',
+    totalShots: records.length,
+    counts,
+    liveActionPct: records.length ? Math.round((counts.live_plate / totalShots) * 100) : 0,
+    hybridVfxPct: records.length ? Math.round((counts.hybrid_v2v / totalShots) * 100) : 0,
+    pureAiPct: records.length ? Math.round(((counts.pure_ai + counts.ai_pickup) / totalShots) * 100) : 0,
+    aiDisclosureShotCount: aiAssistedShots,
+    modelsUsed: Array.from(modelsSet),
+    totalEstimatedCostUsd: Number(totalCostUsd.toFixed(4)),
+  };
+
+  const header = [
+    'ShotCode',
+    'Scene',
+    'Title',
+    'DurationSec',
+    'ProductionMode',
+    'AIClassification',
+    'DisclosureRequired',
+    'VfxOp',
+    'ModelUsed',
+    'SourcePlateRef',
+    'TC_In',
+    'TC_Out',
+    'HandlesFrames',
+    'KeepConstraint',
+    'Ownership',
+    'CostUSD',
+    'PlateSHA256Head',
+    'DeliverableSHA256Head',
+  ];
+
+  const csvRows = records.map((r) => [
+    r.shotCode,
+    r.scene,
+    r.title,
+    r.durationSec,
+    r.productionMode,
+    r.aiClassification,
+    r.aiDisclosureRequired ? 'YES' : 'NO',
+    r.vfxOp,
+    r.modelUsed,
+    r.sourcePlateRef,
+    r.timecodeIn,
+    r.timecodeOut,
+    r.handlesFrames,
+    r.vfxKeepConstraint,
+    r.ownership,
+    r.costUsd,
+    r.plateSha256Head,
+    r.deliverableSha256Head,
+  ]);
+
+  const csv = [header.map(csvCell).join(','), ...csvRows.map((r) => r.map(csvCell).join(','))].join('\n');
+
+  const mdLines = [
+    `# AI Provenance & Compliance Disclosure Report — ${summary.projectTitle} (${summary.episodeCode})`,
+    '',
+    `- **Standard**: \`${summary.complianceStandard}\``,
+    `- **Generated At**: ${generatedAt}`,
+    `- **Total Shots**: ${summary.totalShots} (Live-Action: **${summary.counts.live_plate}** / ${summary.liveActionPct}%, Hybrid AI-VFX: **${summary.counts.hybrid_v2v}** / ${summary.hybridVfxPct}%, Pure AI & Pickup: **${summary.counts.pure_ai + summary.counts.ai_pickup}** / ${summary.pureAiPct}%)`,
+    `- **AI Models Used**: ${summary.modelsUsed.length ? summary.modelsUsed.join(', ') : 'None'}`,
+    `- **Estimated AI Spend**: $${summary.totalEstimatedCostUsd.toFixed(4)}`,
+    '',
+    '| Shot | Mode | Classification | Model | Source Plate / TC | Handles | SHA256 Head | Status |',
+    '| :--- | :--- | :--- | :--- | :--- | :---: | :--- | :--- |',
+    ...records.map((r) => {
+      const tc = r.timecodeIn ? `${r.timecodeIn}–${r.timecodeOut || ''}` : '—';
+      const hash = r.plateSha256Head || r.deliverableSha256Head || '—';
+      return `| ${r.shotCode} | \`${r.productionMode}\` | ${r.aiClassification} | ${r.modelUsed} | ${r.sourcePlateRef || '—'} (${tc}) | ${r.handlesFrames}f | \`${hash}\` | ${r.ownership} |`;
+    }),
+  ];
+
+  return {
+    summary,
+    records,
+    json: JSON.stringify({ summary, records }, null, 2),
+    csv,
+    markdown: mdLines.join('\n'),
+  };
+}
+

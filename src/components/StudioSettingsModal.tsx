@@ -17,6 +17,7 @@ import {
   X,
 } from 'lucide-react';
 import { ConnectHubView } from './ConnectHub';
+import { NasStoragePanel } from './NasStoragePanel';
 import { SkillsMemoryView } from './WorkspaceViews';
 import type {
   AgentConfigDisplay,
@@ -717,7 +718,8 @@ export const StudioSettingsModal: React.FC<StudioSettingsModalProps> = ({
             )}
 
             {activeTab === 'storage' && (
-              <div className="studio-settings-embedded">
+              <div className="studio-settings-embedded" style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
+                <NasStoragePanel />
                 <ConnectHubView
                   key="settings-storage-connect"
                   {...connectHubProps}

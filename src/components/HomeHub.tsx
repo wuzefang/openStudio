@@ -7,6 +7,7 @@ import {
   Clapperboard,
   FileUp,
   FolderOpen,
+  GitBranch,
   Layers,
   LayoutGrid,
   Link2,
@@ -182,6 +183,13 @@ interface Props {
     title?: string;
     workspaceLens?: string;
   }) => Promise<void>;
+  onCreateFromNle?: (payload: {
+    fileName: string;
+    content: string;
+    title?: string;
+    aspectRatio?: string;
+    nasRootPath?: string;
+  }) => Promise<void>;
   onGoConnectHub: () => void;
 }
 
@@ -191,6 +199,7 @@ export const HomeHub: React.FC<Props> = ({
   onDeleteProject,
   onCreateProject,
   onLinkExternalFolder,
+  onCreateFromNle,
 }) => {
   const { t } = useI18n();
   const [idea, setIdea] = useState('');
@@ -210,6 +219,14 @@ export const HomeHub: React.FC<Props> = ({
   const [linkLens, setLinkLens] = useState<WorkspaceLensId>('free_canvas');
   const [linkingFolder, setLinkingFolder] = useState(false);
   const [linkError, setLinkError] = useState<string | null>(null);
+  const [nleModalOpen, setNleModalOpen] = useState(false);
+  const [nleFileName, setNleFileName] = useState('');
+  const [nleContent, setNleContent] = useState('');
+  const [nleTitle, setNleTitle] = useState('');
+  const [nleAspect, setNleAspect] = useState('16:9');
+  const [nleNasRoot, setNleNasRoot] = useState('');
+  const [nleImporting, setNleImporting] = useState(false);
+  const [nleError, setNleError] = useState<string | null>(null);
   const [importDragOver, setImportDragOver] = useState(false);
   const [wizardDragOver, setWizardDragOver] = useState(false);
   const [projSearch, setProjSearch] = useState('');
@@ -218,6 +235,7 @@ export const HomeHub: React.FC<Props> = ({
   const [showAllProjects, setShowAllProjects] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const scriptFileInputRef = useRef<HTMLInputElement>(null);
+  const nleFileInputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
     if (!wizardOpen && !linkModalOpen) return;
@@ -502,7 +520,7 @@ export const HomeHub: React.FC<Props> = ({
           <div
             className="home-quick-grid"
             style={{
-              gridTemplateColumns: 'repeat(2, minmax(0, 1fr))',
+              gridTemplateColumns: 'repeat(auto-fit, minmax(260px, 1fr))',
               gap: 12,
             }}
           >
@@ -614,6 +632,58 @@ export const HomeHub: React.FC<Props> = ({
               </div>
               <ArrowRight size={15} color="var(--ink-tertiary)" style={{ flexShrink: 0 }} />
             </button>
+
+            {onCreateFromNle && (
+              <button
+                type="button"
+                className="home-action-card"
+                disabled={creating || nleImporting}
+                style={{
+                  height: 76,
+                  padding: '0 18px',
+                  borderRadius: 16,
+                  gap: 14,
+                  background: 'var(--bg-surface)',
+                  backdropFilter: 'blur(16px)',
+                  WebkitBackdropFilter: 'blur(16px)',
+                }}
+                onClick={() => {
+                  setNleError(null);
+                  setNleModalOpen(true);
+                }}
+              >
+                <div
+                  className="home-action-icon"
+                  style={{
+                    width: 40,
+                    height: 40,
+                    borderRadius: 11,
+                    background: 'rgba(16, 185, 129, 0.14)',
+                    color: '#10b981',
+                  }}
+                >
+                  <GitBranch size={19} />
+                </div>
+                <div style={{ minWidth: 0, flex: 1 }}>
+                  <div style={{ fontWeight: 650, fontSize: 15, lineHeight: 1.3, letterSpacing: '-0.015em' }}>
+                    {t('实拍粗剪直入 (NLE)', 'Import NLE Rough Cut')}
+                  </div>
+                  <div
+                    style={{
+                      fontSize: 12,
+                      color: 'var(--ink-secondary)',
+                      marginTop: 3,
+                      overflow: 'hidden',
+                      textOverflow: 'ellipsis',
+                      whiteSpace: 'nowrap',
+                    }}
+                  >
+                    {t('直导 DaVinci / PR .otio / .fcpxml + NAS，跳过剧本干混制', 'Drop .otio / .fcpxml + NAS root — skip script straight to AI-VFX')}
+                  </div>
+                </div>
+                <ArrowRight size={15} color="var(--ink-tertiary)" style={{ flexShrink: 0 }} />
+              </button>
+            )}
           </div>
 
           <input
@@ -1562,6 +1632,154 @@ export const HomeHub: React.FC<Props> = ({
                   : wizMode === 'blank'
                     ? `创建「${activeLensSpec.shortLabel}」项目`
                     : '从模板创建项目'}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {nleModalOpen && onCreateFromNle && (
+        <div
+          className="modal-backdrop"
+          onClick={() => {
+            if (!nleImporting) setNleModalOpen(false);
+          }}
+        >
+          <form
+            className="modal-card"
+            style={{ width: 'min(580px, 92vw)', display: 'flex', flexDirection: 'column', gap: 14 }}
+            onClick={(e) => e.stopPropagation()}
+            onSubmit={async (e) => {
+              e.preventDefault();
+              if (!nleContent.trim()) {
+                setNleError(t('请先选择 .otio 或 .fcpxml 时间线文件', 'Please choose an .otio or .fcpxml timeline file'));
+                return;
+              }
+              setNleImporting(true);
+              setNleError(null);
+              try {
+                await onCreateFromNle({
+                  fileName: nleFileName || 'rough_cut.otio',
+                  content: nleContent,
+                  title: nleTitle.trim() || undefined,
+                  aspectRatio: nleAspect,
+                  nasRootPath: nleNasRoot.trim() || undefined,
+                });
+                setNleModalOpen(false);
+                setNleFileName('');
+                setNleContent('');
+                setNleTitle('');
+                setNleNasRoot('');
+              } catch (err) {
+                setNleError((err as Error).message || t('导入 NLE 粗剪失败', 'Failed to import NLE cut'));
+              } finally {
+                setNleImporting(false);
+              }
+            }}
+          >
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                <GitBranch size={17} color="#10b981" />
+                <span style={{ fontWeight: 700, fontSize: 15 }}>
+                  {t('实拍粗剪直入（跳过剧本 · 直通 AI-VFX 混制）', 'Import NLE Rough Cut (Skip Script → Hybrid AI-VFX)')}
+                </span>
+              </div>
+              <button
+                type="button"
+                className="btn btn-ghost btn-sm"
+                onClick={() => !nleImporting && setNleModalOpen(false)}
+              >
+                <X size={14} />
+              </button>
+            </div>
+
+            <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+              <input
+                ref={nleFileInputRef}
+                type="file"
+                accept=".otio,.fcpxml,.xml,.json"
+                style={{ display: 'none' }}
+                onChange={async (e) => {
+                  const file = e.target.files?.[0];
+                  if (!file) return;
+                  const txt = await file.text();
+                  setNleFileName(file.name);
+                  setNleContent(txt);
+                  if (!nleTitle.trim()) {
+                    setNleTitle(file.name.replace(/\.(otio|fcpxml|xml|json)$/i, ''));
+                  }
+                  setNleError(null);
+                  e.target.value = '';
+                }}
+              />
+              <button
+                type="button"
+                className="btn btn-primary btn-sm"
+                onClick={() => nleFileInputRef.current?.click()}
+              >
+                <FileUp size={13} />
+                {nleFileName
+                  ? `${t('已选', 'Selected')}: ${nleFileName}`
+                  : t('选择 .otio / .fcpxml 文件', 'Choose .otio / .fcpxml')}
+              </button>
+              <select
+                className="apple-select"
+                style={{ height: 32, borderRadius: 8, padding: '0 10px', fontSize: 12 }}
+                value={nleAspect}
+                onChange={(e) => setNleAspect(e.target.value)}
+              >
+                <option value="16:9">16:9</option>
+                <option value="2.39:1">2.39:1</option>
+                <option value="9:16">9:16</option>
+              </select>
+            </div>
+
+            <div className="field-group" style={{ margin: 0 }}>
+              <label className="field-label">{t('项目名称（选填）', 'Workspace Title (optional)')}</label>
+              <input
+                className="apple-input"
+                placeholder={t('默认使用时间线名称', 'Defaults to timeline name')}
+                value={nleTitle}
+                onChange={(e) => setNleTitle(e.target.value)}
+              />
+            </div>
+
+            <div className="field-group" style={{ margin: 0 }}>
+              <label className="field-label">
+                {t('绑定 NAS / 本地原片根目录（选填 · 零拷贝挂载）', 'Bind NAS / Local Raw Plates Root (optional, zero-copy)')}
+              </label>
+              <input
+                className="apple-input mono"
+                placeholder="/Volumes/ShowNAS/02_RAW_PLATES  or  Z:\ShowNAS\02_RAW_PLATES"
+                value={nleNasRoot}
+                onChange={(e) => setNleNasRoot(e.target.value)}
+              />
+            </div>
+
+            {nleError && (
+              <div style={{ display: 'flex', alignItems: 'center', gap: 6, color: 'var(--status-danger, #ef4444)', fontSize: 12 }}>
+                <AlertCircle size={14} />
+                {nleError}
+              </div>
+            )}
+
+            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
+              <button
+                type="button"
+                className="btn"
+                disabled={nleImporting}
+                onClick={() => setNleModalOpen(false)}
+              >
+                {t('取消', 'Cancel')}
+              </button>
+              <button
+                type="submit"
+                className="btn btn-primary"
+                disabled={nleImporting || !nleContent.trim()}
+              >
+                {nleImporting
+                  ? t('正在解析时间线…', 'Parsing timeline…')
+                  : t('导入并直达混制工作台', 'Import & Open Hybrid Stage')}
               </button>
             </div>
           </form>

@@ -16,6 +16,7 @@ import type {
   ModelCapability,
   ModelRegistryState,
   PluginAdapter,
+  ProjectSummary,
   ProviderConfig,
   Shot,
   SkillDoc,
@@ -1036,6 +1037,7 @@ export const api = {
       | 'otio'
       | 'vfx_pull_sheet'
       | 'shooting_list'
+      | 'ai_provenance'
       | 'bible_pack'
   ) =>
     request<{
@@ -1044,6 +1046,7 @@ export const api = {
         path?: string;
         filePath?: string;
         downloadUrl?: string;
+        csvUrl?: string;
         markdownUrl?: string;
         srtUrl?: string;
         format?: string;
@@ -1466,6 +1469,224 @@ export const api = {
       pacingSummary: Record<string, unknown> | null;
       charCount: number;
     }>('/api/open-skills/preview-prompt', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  createProjectFromNle: (payload: {
+    fileName: string;
+    content: string;
+    title?: string;
+    aspectRatio?: string;
+    nasRootPath?: string;
+  }) =>
+    request<{
+      ok: boolean;
+      projectId: string;
+      format: string;
+      timelineName: string;
+      importedCount: number;
+      nasRemappedCount?: number;
+      mountedNas?: any;
+      state: WorkspaceState;
+      projects: ProjectSummary[];
+    }>('/api/projects/create-from-nle', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  trimHybridPlate: (payload: {
+    shotId: string;
+    episodeId?: string;
+    sourcePlateUrl?: string;
+    timecodeIn?: string;
+    timecodeOut?: string;
+    sourceInSec?: number;
+    sourceOutSec?: number;
+    handlesFrames?: number;
+    fps?: number;
+    durationSec?: number;
+  }) =>
+    request<{
+      ok: boolean;
+      shot: any;
+      trimmed: {
+        ok: boolean;
+        skipped?: boolean;
+        trimmedUrl: string;
+        sizeBytes?: number;
+        window: {
+          fps: number;
+          handlesFrames: number;
+          trimStartSec: number;
+          trimEndSec: number;
+          trimDurationSec: number;
+          timecodeIn: string;
+          timecodeOut: string;
+          paddedTimecodeIn: string;
+          paddedTimecodeOut: string;
+        };
+      };
+      state: WorkspaceState;
+    }>('/api/hybrid/trim-plate', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  getAiProvenanceReport: (payload?: { episodeId?: string; saveExport?: boolean }) =>
+    request<{
+      ok: boolean;
+      report: {
+        summary: {
+          complianceStandard: string;
+          generatedAt: string;
+          projectTitle: string;
+          episodeCode: string;
+          totalShots: number;
+          counts: { live_plate: number; hybrid_v2v: number; pure_ai: number; ai_pickup: number };
+          liveActionPct: number;
+          hybridVfxPct: number;
+          pureAiPct: number;
+          aiDisclosureShotCount: number;
+          modelsUsed: string[];
+          totalEstimatedCostUsd: number;
+        };
+        records: Array<Record<string, any>>;
+        json: string;
+        csv: string;
+        markdown: string;
+      };
+      exported?: any;
+    }>('/api/hybrid/provenance-report', {
+      method: 'POST',
+      body: JSON.stringify(payload || {}),
+    }),
+
+  getNasConfig: () =>
+    request<{
+      ok: boolean;
+      platform: string;
+      tiers: Array<{ id: string; folder: string; zh: string; en: string; subdirs: string[] }>;
+      config: {
+        pathMappings: Array<{
+          id: string;
+          label: string;
+          mac: string;
+          win: string;
+          linux: string;
+          enabled: boolean;
+        }>;
+        watchFolders: Array<{
+          id: string;
+          label: string;
+          path: string;
+          autoProxy: boolean;
+          enabled: boolean;
+          lastScannedAt?: string | null;
+          lastFileCount?: number;
+        }>;
+        proxyPreset: { height: number; crf: number; preset: string; outputSubdir: string };
+      };
+    }>('/api/nas/config'),
+
+  saveNasConfig: (patch: {
+    pathMappings?: Array<{
+      id?: string;
+      label: string;
+      mac: string;
+      win: string;
+      linux: string;
+      enabled?: boolean;
+    }>;
+    watchFolders?: Array<{
+      id?: string;
+      label?: string;
+      path: string;
+      autoProxy?: boolean;
+      enabled?: boolean;
+    }>;
+    proxyPreset?: { height?: number; crf?: number; preset?: string; outputSubdir?: string };
+  }) =>
+    request<{ ok: boolean; platform: string; config: any }>('/api/nas/config', {
+      method: 'POST',
+      body: JSON.stringify(patch),
+    }),
+
+  translateNasPath: (payload: { path: string; targetPlatform?: string; pathMappings?: any[] }) =>
+    request<{
+      ok: boolean;
+      result: {
+        matched: boolean;
+        original: string;
+        sourcePlatform?: string;
+        targetPlatform: string;
+        mappingLabel?: string;
+        fsPath: string;
+        translatedPath: string;
+      };
+    }>('/api/nas/translate', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  initNasStudioTree: (payload: {
+    rootPath: string;
+    showName?: string;
+    autoMountRawPlates?: boolean;
+    autoMountSkills?: boolean;
+    registerWatchFolder?: boolean;
+  }) =>
+    request<{
+      ok: boolean;
+      tree: {
+        rootPath: string;
+        skillsDir: string;
+        rawPlatesDir: string;
+        proxiesDir: string;
+        aiVfxDir: string;
+        deliverablesDir: string;
+        createdCount: number;
+        existingCount: number;
+      };
+      mountedRawFolder?: any;
+      mountedSkillsDir?: boolean;
+      config: any;
+    }>('/api/nas/init-tree', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  scanNasWatchFolder: (payload: {
+    folderPath: string;
+    proxyOutputDir?: string;
+    generateProxies?: boolean;
+    probeMetadata?: boolean;
+  }) =>
+    request<{
+      ok: boolean;
+      scan: {
+        folderPath: string;
+        scannedAt: string;
+        totalVideos: number;
+        proxiesCreated: number;
+        proxiesSkipped: number;
+        items: Array<{
+          name: string;
+          absPath: string;
+          relPath: string;
+          sizeBytes: number;
+          durationSec: number | null;
+          width: number | null;
+          height: number | null;
+          fps: number;
+          codec: string | null;
+          timecode: string;
+          proxyPath: string | null;
+          proxyStatus: string;
+        }>;
+      };
+      config: any;
+    }>('/api/nas/watch/scan', {
       method: 'POST',
       body: JSON.stringify(payload),
     }),

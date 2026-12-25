@@ -593,6 +593,43 @@ export default function App() {
     [refreshCatalog, refreshStorageTelemetry, refreshStripboard, showToast]
   );
 
+  const handleCreateFromNle = useCallback(
+    async (payload: {
+      fileName: string;
+      content: string;
+      title?: string;
+      aspectRatio?: string;
+      nasRootPath?: string;
+    }) => {
+      const res = await api.createProjectFromNle(payload);
+      setState(res.state);
+      setCatalog((prev) =>
+        prev ? { ...prev, activeProjectId: res.projectId, projects: res.projects } : prev
+      );
+      void refreshCatalog();
+      setOpenTabs((prev) => {
+        if (prev.some((t) => t.id === res.projectId)) {
+          return prev.map((t) =>
+            t.id === res.projectId ? { id: res.projectId, title: res.state.project.title } : t
+          );
+        }
+        return [...prev, { id: res.projectId, title: res.state.project.title }];
+      });
+      const ep = res.state.episodes[0];
+      setSelectedShotId(ep?.shots[0]?.id || null);
+      setShowSeriesModules(false);
+      setLastExportedVideoUrl(null);
+      setLastExportDownloadUrl(null);
+      void refreshStripboard();
+      void refreshStorageTelemetry();
+      setSection('studio');
+      showToast(
+        `已直入 ${res.format.toUpperCase()} 粗剪《${res.state.project.title}》（${res.importedCount} 镜${res.nasRemappedCount ? ` · NAS 自动映射 ${res.nasRemappedCount} 路径` : ''}）`
+      );
+    },
+    [refreshCatalog, refreshStorageTelemetry, refreshStripboard, showToast]
+  );
+
   const handleDeleteProject = useCallback(
     async (projectId: string) => {
       const target = catalog?.projects.find((p) => p.id === projectId);
@@ -1031,6 +1068,7 @@ export default function App() {
         | 'otio'
         | 'vfx_pull_sheet'
         | 'shooting_list'
+        | 'ai_provenance'
         | 'bible_pack'
     ) => {
       showToast(`正在导出 ${format.toUpperCase()}…`);
@@ -2210,6 +2248,7 @@ export default function App() {
               onDeleteProject={handleDeleteProject}
               onCreateProject={handleCreateProject}
               onLinkExternalFolder={handleLinkExternalFolder}
+              onCreateFromNle={handleCreateFromNle}
               onGoConnectHub={() => openSettings('models')}
             />
           )}

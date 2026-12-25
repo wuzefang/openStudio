@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { Check, Columns2, Film, Layers, Loader2, Lock, Paintbrush, Sparkles, Unlock, X } from 'lucide-react';
+import { Check, Columns2, Film, Layers, Loader2, Lock, Paintbrush, Scissors, Sparkles, Unlock, X } from 'lucide-react';
 import { api } from '../api';
 import { useI18n } from '../i18n';
 import type { HybridQcChecklist, NodeTake, Shot, WorkspaceState } from '../types';
@@ -40,6 +40,11 @@ export const TakeCompareModal: React.FC<TakeCompareModalProps> = ({
   const [count, setCount] = useState(2);
   const [busy, setBusy] = useState(false);
   const [qcBusy, setQcBusy] = useState(false);
+  const [trimBusy, setTrimBusy] = useState(false);
+  const [tcIn, setTcIn] = useState('00:00:00:00');
+  const [tcOut, setTcOut] = useState('');
+  const [handlesFrames, setHandlesFrames] = useState(8);
+  const [trimNotice, setTrimNotice] = useState('');
   const [error, setError] = useState('');
 
   const hasPlateCompare = Boolean(
@@ -54,6 +59,10 @@ export const TakeCompareModal: React.FC<TakeCompareModalProps> = ({
       setTab(hasPlateCompare ? 'wipe' : 'takes');
     }
     setWipePct(50);
+    setTcIn(shot.plateMeta?.timecodeIn || '00:00:00:00');
+    setTcOut(shot.plateMeta?.timecodeOut || '');
+    setHandlesFrames(shot.plateMeta?.handlesFrames ?? 8);
+    setTrimNotice('');
     setError('');
   }, [open, shot?.id, hasPlateCompare, initialTab]);
 
@@ -143,6 +152,36 @@ export const TakeCompareModal: React.FC<TakeCompareModalProps> = ({
       setError((err as Error).message || t('锁定状态更新失败', 'Lock update failed'));
     } finally {
       setQcBusy(false);
+    }
+  };
+
+  const handleTrimPlate = async () => {
+    setTrimBusy(true);
+    setError('');
+    setTrimNotice('');
+    try {
+      const res = await api.trimHybridPlate({
+        episodeId,
+        shotId: shot.id,
+        timecodeIn: tcIn.trim() || undefined,
+        timecodeOut: tcOut.trim() || undefined,
+        handlesFrames: Number(handlesFrames) || 0,
+        durationSec: shot.durationSec || 4,
+      });
+      if (res?.state) onWorkspaceUpdated?.(res.state);
+      const w = res?.trimmed?.window;
+      setTrimNotice(
+        w
+          ? t(
+              `已裁切含 ±${w.handlesFrames}f 余帧底片 (${w.paddedTimecodeIn} → ${w.paddedTimecodeOut}, ${w.trimDurationSec.toFixed(2)}s)`,
+              `Trimmed plate with ±${w.handlesFrames}f handles (${w.paddedTimecodeIn} → ${w.paddedTimecodeOut}, ${w.trimDurationSec.toFixed(2)}s)`
+            )
+          : t('已完成 Handles 底片裁切', 'Plate trimmed with handles')
+      );
+    } catch (err) {
+      setError((err as Error).message || t('底片裁切失败', 'Plate trim failed'));
+    } finally {
+      setTrimBusy(false);
     }
   };
 
@@ -364,6 +403,98 @@ export const TakeCompareModal: React.FC<TakeCompareModalProps> = ({
               <button type="button" className="btn btn-ghost btn-sm mono" onClick={() => setWipePct(100)}>
                 100% AI
               </button>
+            </div>
+
+            {/* Source In/Out + Handles Precision FFmpeg Trimmer */}
+            <div
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                gap: 8,
+                flexWrap: 'wrap',
+                padding: '8px 12px',
+                borderRadius: 10,
+                background: 'var(--bg-canvas)',
+                border: '1px solid var(--border-hairline)',
+              }}
+            >
+              <span className="mono" style={{ fontSize: 11, fontWeight: 600, color: 'var(--ink-secondary)' }}>
+                {t('底片余帧裁切', 'Plate Handles')}
+              </span>
+              <input
+                type="text"
+                className="mono"
+                value={tcIn}
+                onChange={(e) => setTcIn(e.target.value)}
+                placeholder="TC In 00:00:00:00"
+                style={{
+                  width: 112,
+                  height: 28,
+                  padding: '0 8px',
+                  borderRadius: 6,
+                  border: '1px solid var(--border-subtle)',
+                  background: 'var(--bg-surface)',
+                  color: 'var(--ink-primary)',
+                  fontSize: 11.5,
+                }}
+              />
+              <input
+                type="text"
+                className="mono"
+                value={tcOut}
+                onChange={(e) => setTcOut(e.target.value)}
+                placeholder="TC Out (auto)"
+                style={{
+                  width: 112,
+                  height: 28,
+                  padding: '0 8px',
+                  borderRadius: 6,
+                  border: '1px solid var(--border-subtle)',
+                  background: 'var(--bg-surface)',
+                  color: 'var(--ink-primary)',
+                  fontSize: 11.5,
+                }}
+              />
+              <label style={{ display: 'inline-flex', alignItems: 'center', gap: 4, fontSize: 11.5, color: 'var(--ink-secondary)' }}>
+                ±
+                <input
+                  type="number"
+                  min={0}
+                  max={48}
+                  value={handlesFrames}
+                  onChange={(e) => setHandlesFrames(Number(e.target.value))}
+                  style={{
+                    width: 48,
+                    height: 28,
+                    padding: '0 6px',
+                    borderRadius: 6,
+                    border: '1px solid var(--border-subtle)',
+                    background: 'var(--bg-surface)',
+                    color: 'var(--ink-primary)',
+                    fontSize: 11.5,
+                  }}
+                />
+                f
+              </label>
+              <button
+                type="button"
+                className="btn btn-ghost btn-sm"
+                disabled={trimBusy || !rawUrl}
+                onClick={() => void handleTrimPlate()}
+              >
+                {trimBusy ? <Loader2 size={12} className="spin" /> : <Scissors size={12} />}
+                {t('FFmpeg 裁切余帧送 V2V', 'Trim Plate (+Handles)')}
+              </button>
+              {shot.plateMeta?.trimmedPlateUrl && (
+                <span className="runtime-pill mono" style={{ fontSize: 10.5 }}>
+                  ✓ {t('已备裁切底片', 'Trimmed ready')}
+                </span>
+              )}
+              {trimNotice && (
+                <span style={{ fontSize: 11, color: 'var(--status-approved, #10b981)', flexBasis: '100%' }}>
+                  {trimNotice}
+                </span>
+              )}
             </div>
 
             {/* 4-Item Hybrid QC Checklist + Lock Final */}

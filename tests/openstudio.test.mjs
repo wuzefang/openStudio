@@ -660,4 +660,219 @@ describe('Open SKILL.md Engine & 4-Layer Prompt Composer (server/openSkillsEngin
   });
 });
 
+describe('NAS Path Mapping, 5-Tier Studio Tree, Handles Trimmer & 2026 AI Provenance (Phase 2)', async () => {
+  const fs = await import('node:fs');
+  const os = await import('node:os');
+  const path = await import('node:path');
+  const { execFileSync } = await import('node:child_process');
+  const { getFfmpegBin } = await import('../server/ffmpegBinary.mjs');
+  const {
+    STUDIO_DIRECTORY_TIERS,
+    loadNasConfig,
+    saveNasConfig,
+    translateNasPath,
+    initStudioDirectoryTree,
+    scanWatchFolder,
+  } = await import('../server/nasStorageService.mjs');
+  const {
+    parseTimecodeToSeconds,
+    secondsToSmpte,
+    computeHandleTrimWindow,
+    trimPlateWithHandles,
+    buildOpenTimelineIo,
+    parseNleTimelineToShots,
+    buildAiProvenanceReport,
+  } = await import('../server/hybridPipeline.mjs');
+
+  it('translates NAS paths cleanly across macOS, Windows, Linux & file:// URIs', () => {
+    const mappings = [
+      {
+        id: 'm1',
+        label: 'ShowNAS',
+        mac: '/Volumes/ShowNAS',
+        win: 'Z:\\ShowNAS',
+        linux: '/mnt/shownas',
+        enabled: true,
+      },
+    ];
+    const macToWin = translateNasPath('file:///Volumes/ShowNAS/02_RAW_PLATES/A001.mov', mappings, 'win');
+    assert.equal(macToWin.matched, true);
+    assert.equal(macToWin.fsPath, 'Z:\\ShowNAS\\02_RAW_PLATES\\A001.mov');
+    assert.ok(macToWin.translatedPath.startsWith('file:///Z:/ShowNAS/02_RAW_PLATES/A001.mov'));
+
+    const winToLinux = translateNasPath('Z:\\ShowNAS\\02_RAW_PLATES\\Camera_A\\A002.mp4', mappings, 'linux');
+    assert.equal(winToLinux.matched, true);
+    assert.equal(winToLinux.fsPath, '/mnt/shownas/02_RAW_PLATES/Camera_A/A002.mp4');
+
+    const linuxToMac = translateNasPath('/mnt/shownas/00_SKILLS/noir/SKILL.md', mappings, 'mac');
+    assert.equal(linuxToMac.matched, true);
+    assert.equal(linuxToMac.fsPath, '/Volumes/ShowNAS/00_SKILLS/noir/SKILL.md');
+  });
+
+  it('initializes the 5-tier (+ 00_SKILLS) studio directory tree idempotently and persists NAS config', () => {
+    const tmpBase = fs.mkdtempSync(path.join(os.tmpdir(), 'openstudio-nas-'));
+    const tree = initStudioDirectoryTree(tmpBase, { showName: 'Midnight_Cut' });
+    assert.equal(STUDIO_DIRECTORY_TIERS.length, 6);
+    assert.ok(fs.existsSync(tree.skillsDir));
+    assert.ok(fs.existsSync(tree.rawPlatesDir));
+    assert.ok(fs.existsSync(tree.proxiesDir));
+    assert.ok(fs.existsSync(tree.aiVfxDir));
+    assert.ok(fs.existsSync(tree.deliverablesDir));
+    assert.ok(tree.createdCount >= 6);
+
+    // Second run must be idempotent
+    const second = initStudioDirectoryTree(tmpBase, { showName: 'Midnight_Cut' });
+    assert.equal(second.createdCount, 0);
+
+    saveNasConfig(tmpBase, {
+      pathMappings: [{ label: 'StageNAS', mac: '/Volumes/StageNAS', win: 'Y:\\StageNAS', linux: '/mnt/stagenas' }],
+    });
+    const loaded = loadNasConfig(tmpBase);
+    assert.equal(loaded.pathMappings.length, 1);
+    assert.equal(loaded.pathMappings[0].label, 'StageNAS');
+
+    fs.rmSync(tmpBase, { recursive: true, force: true });
+  });
+
+  it('computes Source In/Out + Handles trim window and runs real FFmpeg Handles trim + 720p Proxy scan', async () => {
+    assert.equal(secondsToSmpte(1.5, 24), '00:00:01:12');
+    assert.equal(parseTimecodeToSeconds('00:00:01:12', 24), 1.5);
+
+    const win = computeHandleTrimWindow({
+      timecodeIn: '00:00:01:00',
+      timecodeOut: '00:00:02:00',
+      handlesFrames: 6,
+      fps: 24,
+    });
+    assert.equal(win.trimStartSec, 0.75);
+    assert.equal(win.trimEndSec, 2.25);
+    assert.equal(win.trimDurationSec, 1.5);
+
+    const tmpBase = fs.mkdtempSync(path.join(os.tmpdir(), 'openstudio-ffmpeg-phase2-'));
+    const rawDir = path.join(tmpBase, '02_RAW_PLATES');
+    const proxyDir = path.join(tmpBase, '03_PROXIES');
+    const wsDir = path.join(tmpBase, 'ws');
+    fs.mkdirSync(rawDir, { recursive: true });
+    fs.mkdirSync(wsDir, { recursive: true });
+
+    const sampleMp4 = path.join(rawDir, 'A001_C001.mp4');
+    const ffmpegBin = getFfmpegBin();
+    let hasFfmpeg = false;
+    try {
+      execFileSync(
+        ffmpegBin,
+        ['-y', '-f', 'lavfi', '-i', 'color=c=blue:s=320x180:d=3', '-r', '24', '-pix_fmt', 'yuv420p', sampleMp4],
+        { stdio: 'ignore', timeout: 15000 }
+      );
+      hasFfmpeg = fs.existsSync(sampleMp4);
+    } catch {
+      hasFfmpeg = false;
+    }
+
+    if (hasFfmpeg) {
+      // Test real FFmpeg Handles trim
+      const trimmed = await trimPlateWithHandles({
+        sourcePlateUrl: sampleMp4,
+        workspaceDir: wsDir,
+        shotCode: 'S01_02',
+        plateMeta: { timecodeIn: '00:00:00:12', timecodeOut: '00:00:01:12', handlesFrames: 6, fps: 24 },
+        durationSec: 1,
+      });
+      assert.equal(trimmed.ok, true);
+      assert.equal(trimmed.skipped, false);
+      assert.ok(trimmed.trimmedUrl.startsWith('/media/plate_trim_S01_02_h6_'));
+      assert.ok(fs.existsSync(trimmed.absOutputPath));
+      assert.ok(trimmed.sizeBytes > 1000);
+
+      // Test Watch Folder scan + 720p proxy generation + cache hit
+      const scan1 = await scanWatchFolder({
+        folderPath: rawDir,
+        proxyOutputDir: proxyDir,
+        generateProxies: true,
+        probeMetadata: true,
+      });
+      assert.equal(scan1.totalVideos, 1);
+      assert.equal(scan1.proxiesCreated, 1);
+      assert.equal(scan1.items[0].proxyStatus, 'created');
+      assert.ok(fs.existsSync(scan1.items[0].proxyPath));
+
+      const scan2 = await scanWatchFolder({
+        folderPath: rawDir,
+        proxyOutputDir: proxyDir,
+        generateProxies: true,
+        probeMetadata: true,
+      });
+      assert.equal(scan2.proxiesSkipped, 1);
+      assert.equal(scan2.items[0].proxyStatus, 'cached');
+    }
+
+    // Test OTIO NAS remapping + Source In/Out timecode preservation
+    const mappings = [{ id: 'n1', label: 'ShowNAS', mac: '/Volumes/ShowNAS', win: 'Z:\\ShowNAS', linux: rawDir, enabled: true }];
+    const otio = buildOpenTimelineIo({
+      project: { id: 'p_nas', title: 'NAS Hybrid Cut', aspectRatio: '16:9' },
+      episode: {
+        id: 'ep1',
+        code: 'EP01',
+        shots: [
+          {
+            id: 's1',
+            code: 'S01·01',
+            title: 'Live Shot',
+            durationSec: 2,
+            productionMode: 'live_plate',
+            sourcePlateUrl: '/Volumes/ShowNAS/A001_C001.mp4',
+            previewUrl: '/Volumes/ShowNAS/A001_C001.mp4',
+            plateMeta: { sourceInSec: 0.5, handlesFrames: 8 },
+            ownership: 'locked',
+          },
+          {
+            id: 's2',
+            code: 'S01·02',
+            title: 'VFX Extension',
+            durationSec: 3,
+            productionMode: 'hybrid_v2v',
+            vfxOp: 'set_extension',
+            model: 'kling-video-o1',
+            sourcePlateUrl: '/Volumes/ShowNAS/A001_C001.mp4',
+            previewUrl: '/media/comp_02.mp4',
+            costUsd: 0.42,
+            ownership: 'agent_draft',
+          },
+        ],
+      },
+      workspaceDir: wsDir,
+      pathMappings: mappings,
+      targetPlatform: 'mac',
+    });
+    const parsedBack = parseNleTimelineToShots(JSON.stringify(otio), 'cut.otio', {
+      pathMappings: mappings,
+      targetPlatform: 'linux',
+    });
+    assert.equal(parsedBack.shots.length, 2);
+    assert.equal(parsedBack.nasRemappedCount, 2);
+    assert.equal(parsedBack.shots[0].sourcePlateUrl, path.join(rawDir, 'A001_C001.mp4'));
+    assert.equal(parsedBack.shots[0].plateMeta.sourceInSec, 0.5);
+    assert.equal(parsedBack.shots[0].plateMeta.timecodeIn, '00:00:00:12');
+
+    // Test 2026 AI Provenance & Compliance Disclosure Report
+    const provenance = buildAiProvenanceReport(
+      { id: 'p_nas', title: 'NAS Hybrid Cut' },
+      { id: 'ep1', code: 'EP01', shots: parsedBack.shots },
+      { workspaceDir: wsDir, pathMappings: mappings }
+    );
+    assert.equal(provenance.summary.complianceStandard, 'OpenStudio-AI-Provenance-2026.1');
+    assert.equal(provenance.summary.totalShots, 2);
+    assert.equal(provenance.summary.liveActionPct, 50);
+    assert.equal(provenance.summary.hybridVfxPct, 50);
+    assert.ok(provenance.csv.includes('AIClassification'));
+    assert.ok(provenance.markdown.includes('AI Provenance & Compliance Disclosure Report'));
+    if (hasFfmpeg) {
+      assert.ok(provenance.records[0].plateSha256Head.length === 16);
+    }
+
+    fs.rmSync(tmpBase, { recursive: true, force: true });
+  });
+});
+
+
 

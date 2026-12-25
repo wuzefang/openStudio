@@ -26,7 +26,7 @@ import { synthesizeCharacterDialogue } from './lipsyncProvider.mjs';
 const MEDIA_SECRET_KEY_PATHS = ['image.apiKey', 'video.apiKey', 'audio.apiKey', 'lipsync.apiKey'];
 
 const IMAGE_PROVIDERS = new Set(['unconfigured', 'openai_compat', 'gemini', 'comfyui', 'custom_http', 'fal_ai']);
-const VIDEO_PROVIDERS = new Set(['unconfigured', 'volc_ark', 'openai_compat', 'kling_compat', 'veo', 'fal_ai', 'comfyui', 'custom_http']);
+const VIDEO_PROVIDERS = new Set(['unconfigured', 'volc_ark', 'runway_aleph', 'openai_compat', 'kling_compat', 'veo', 'fal_ai', 'comfyui', 'custom_http']);
 const AUDIO_PROVIDERS = new Set([
   'unconfigured',
   'openai_compat',
@@ -755,6 +755,11 @@ function resolveNodePromptAndContext({
 
   const generateAudio = Boolean(nd.generateAudio ?? linkedShot?.generateAudio ?? false);
   const multiShotCount = Math.max(1, Math.min(6, Number(nd.multiShotCount || 1) || 1));
+  const sourceVideoUrl = String(
+    nd.sourceVideoUrl ||
+      (linkedShot?.productionMode === 'hybrid_v2v' ? linkedShot?.sourcePlateUrl : '') ||
+      ''
+  ).trim();
 
   const aspectRatio = String(nd.aspectRatio || project?.aspectRatio || '16:9').trim();
   const durationSec = Math.max(1, Math.min(15, Number(nd.durationSec || linkedShot?.durationSec || 4) || 4));
@@ -770,6 +775,7 @@ function resolveNodePromptAndContext({
     referenceImages,
     endFrameUrl: endFrameUrl || null,
     endFrameBase64,
+    sourceVideoUrl: sourceVideoUrl || null,
     generateAudio,
     multiShotCount,
     assetAnchors: assetRefs.anchorText,
@@ -1341,9 +1347,16 @@ async function executeVideoChannel({ chCfg, comfyCfg, ctx, workspaceDir, node })
     submitUrl = /predictLongRunning/i.test(cleanBase)
       ? cleanBase
       : `${cleanBase || 'https://generativelanguage.googleapis.com/v1beta'}/models/${encodeURIComponent(usedModel || 'veo-3.1-generate-001')}:predictLongRunning`;
+  } else if (chCfg.provider === 'runway_aleph' || /runwayml\.com/i.test(cleanBase)) {
+    submitUrl = /\/video_to_video$/i.test(cleanBase)
+      ? cleanBase
+      : `${cleanBase || 'https://api.dev.runwayml.com/v1'}/video_to_video`;
   }
 
   const headers = { 'Content-Type': 'application/json' };
+  if (chCfg.provider === 'runway_aleph' || /runwayml\.com/i.test(cleanBase)) {
+    headers['X-Runway-Version'] = '2024-11-06';
+  }
   if (chCfg.apiKey) {
     if (chCfg.provider === 'fal_ai' || cleanBase.includes('fal.run')) {
       headers.Authorization = `Key ${chCfg.apiKey}`;
@@ -1429,7 +1442,9 @@ function parseDataUrlParts(dataUrl) {
 }
 
 /**
- * Pure helper to build a 2026-ready video generation payload with native vendor protocol support:
+ * Pure helper to build a 2026-ready video generation / V2V editing payload with native vendor protocol support:
+ *   - `runway_aleph` (Runway Gen-4 Aleph Edit-First V2V: `videoUri` + `promptText` + `references`)
+ *   - `kling_compat` V2V when `ctx.sourceVideoUrl` is set (Kling O1 / 4.5 Multi-Elements `video_list` + `image_list`)
  *   - `volc_ark` (Volcengine Ark / BytePlus ModelArk Seedance 2.x `content[]` multimodal array)
  *   - `veo` (Google Gemini/Vertex Veo 3.1 `instances[]` + `parameters`)
  *   - `kling_compat` / `fal_ai` / `openai_compat` (explicit First+Last Frame, native audio, multi-shot)
@@ -1441,6 +1456,56 @@ export function buildVideoGenerationPayload({ chCfg = {}, ctx = {}, usedModel = 
     provider === 'volc_ark' ||
     /ark\.[a-z0-9-]+\.(volces|bytepluses)\.com/.test(baseUrl) ||
     baseUrl.includes('/contents/generations/tasks');
+
+  // 0. Runway Gen-4 Aleph Edit-First Video-to-Video (Live-Action Plate VFX)
+  if (provider === 'runway_aleph' || /runwayml\.com/i.test(baseUrl) || usedModel === 'gen4_aleph') {
+    const ratioMap = {
+      '16:9': '1280:720',
+      '9:16': '720:1280',
+      '1:1': '960:960',
+      '2.39:1': '1584:672',
+      '4:3': '1104:832',
+      '3:4': '832:1104',
+    };
+    const refs = (Array.isArray(ctx.referenceImages) ? ctx.referenceImages : [])
+      .map((r) => (typeof r === 'string' ? r : r?.dataUrl))
+      .filter(Boolean)
+      .slice(0, 3)
+      .map((uri) => ({ type: 'image', uri }));
+    return {
+      model: usedModel || 'gen4_aleph',
+      videoUri: ctx.sourceVideoUrl || ctx.referenceImageBase64 || '',
+      promptText: String(ctx.prompt || '').slice(0, 1000),
+      ratio: ratioMap[ctx.aspectRatio] || '1280:720',
+      ...(refs.length > 0 ? { references: refs } : {}),
+    };
+  }
+
+  // 0b. Kling O1 / 4.5 Edit-First Video-to-Video when sourceVideoUrl is supplied
+  if (
+    ctx.sourceVideoUrl &&
+    (provider === 'kling_compat' || /kling-video-o1|kling-v4/i.test(usedModel))
+  ) {
+    const refs = (Array.isArray(ctx.referenceImages) ? ctx.referenceImages : [])
+      .map((r) => (typeof r === 'string' ? r : r?.dataUrl))
+      .filter(Boolean)
+      .slice(0, 4);
+    return {
+      model_name: usedModel || 'kling-video-o1',
+      prompt: ctx.prompt || '',
+      video_list: [
+        {
+          video_url: ctx.sourceVideoUrl,
+          refer_type: 'base',
+          keep_original_sound: 'yes',
+        },
+      ],
+      ...(refs.length > 0 ? { image_list: refs.map((url) => ({ image_url: url })) } : {}),
+      duration: String(Math.max(3, Math.min(10, Number(ctx.durationSec || 5)))),
+      aspect_ratio: ctx.aspectRatio || '16:9',
+      mode: 'pro',
+    };
+  }
 
   // 1. Official Volcengine Ark / BytePlus ModelArk Seedance 2.0 / 2.5 / 2.6 protocol
   if (isArk) {

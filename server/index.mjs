@@ -77,6 +77,17 @@ import { createBatchJobQueue } from './jobQueue.mjs';
 import { VISUAL_STYLE_PRESETS, findStylePreset } from './stylePresets.mjs';
 import { splitNovelWithLlm } from './novelSplitter.mjs';
 import { getFfmpegBin } from './ffmpegBinary.mjs';
+import {
+  HYBRID_VFX_OPS,
+  triageEpisodeHybridShots,
+  compileHybridV2vPrompt,
+  buildVfxPullSheet,
+  buildShootingList,
+  buildDualTrackFcpxml,
+  buildOpenTimelineIo,
+  parseNleTimelineToShots,
+  extractLiveBridgeFrames,
+} from './hybridPipeline.mjs';
 import { parseLocalDocumentFile } from './docParser.mjs';
 import {
   extractIndustrialBreakdown,
@@ -660,7 +671,10 @@ function finalizeExportResult(res, fmt, ep, workspaceDir) {
         audio: 'MP3 混音音轨',
         images: '图片资产包',
         jianying: '剪映草稿',
-        fcpxml: 'FCPXML 1.11 工程',
+        fcpxml: '双轨 FCPXML 1.11',
+        otio: 'OpenTimelineIO (.otio)',
+        vfx_pull_sheet: 'AI-VFX 拉片单 (CSV)',
+        shooting_list: '实拍通告单 (MD)',
         bible_pack: '制片圣经总包',
       };
       const rec = recordProjectExport(workspaceDir, {
@@ -783,6 +797,15 @@ async function performExportDeliverable({
 
   if (fmt === 'fcpxml') {
     return finalizeExportResult(exportFcpxml(ep, workspaceDir), 'fcpxml', ep, workspaceDir);
+  }
+  if (fmt === 'otio') {
+    return finalizeExportResult(exportOtio(ep, workspaceDir), 'otio', ep, workspaceDir);
+  }
+  if (fmt === 'vfx_pull_sheet') {
+    return finalizeExportResult(exportVfxPullSheet(ep, workspaceDir), 'vfx_pull_sheet', ep, workspaceDir);
+  }
+  if (fmt === 'shooting_list') {
+    return finalizeExportResult(exportShootingList(ep, workspaceDir), 'shooting_list', ep, workspaceDir);
   }
   if (fmt === 'bible_pack') {
     return finalizeExportResult(exportBiblePack(ep, workspaceDir), 'bible_pack', ep, workspaceDir);
@@ -1299,30 +1322,94 @@ function exportFcpxml(ep, workspaceDir = activeWorkspaceDir) {
   fs.mkdirSync(outDir, { recursive: true });
   const fileName = `${state.project.id}_${ep.code}.fcpxml`;
   const outFile = path.join(outDir, fileName);
-  const totalSec = ep.shots.reduce((acc, s) => acc + Number(s.durationSec || 3), 0);
-  let offset = 0;
-  const esc = (s) => String(s || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
-  const ratioMap = { '9:16': [1080, 1920], '1:1': [1080, 1080], '3:4': [1080, 1440], '4:5': [1080, 1350], '2.39:1': [1920, 804] };
-  const [w, h] = ratioMap[state.project.aspectRatio] || [1920, 1080];
-  const clipsXml = ep.shots
-    .map((shot) => {
-      const node = `          <gap name="${esc(shot.code)} - ${esc(shot.title)}" offset="${offset.toFixed(2)}s" duration="${Number(shot.durationSec).toFixed(2)}s">\n            <note>${esc(shot.framing)} | ${esc(shot.cameraMove)} | ${esc(shot.dialogue)}</note>\n          </gap>`;
-      offset += Number(shot.durationSec || 3);
-      return node;
-    })
-    .join('\n');
-  fs.writeFileSync(
-    outFile,
-    `<?xml version="1.0" encoding="UTF-8"?>\n<!DOCTYPE fcpxml>\n<fcpxml version="1.11">\n  <resources>\n    <format id="r1" name="FFVideoFormat1080p24" frameDuration="100/2400s" width="${w}" height="${h}"/>\n  </resources>\n  <library>\n    <event name="${esc(state.project.title)}">\n      <project name="${esc(ep.title)}">\n        <sequence format="r1" duration="${totalSec.toFixed(2)}s">\n          <spine>\n${clipsXml}\n          </spine>\n        </sequence>\n      </project>\n    </event>\n  </library>\n</fcpxml>\n`,
-    'utf8'
-  );
+  const { xml, shotCount, v2CompCount } = buildDualTrackFcpxml({
+    project: state.project,
+    episode: ep,
+    workspaceDir,
+  });
+  fs.writeFileSync(outFile, xml, 'utf8');
   return {
     ok: true,
     path: outFile,
+    filePath: outFile,
+    fileName,
     downloadUrl: `/exports/${fileName}`,
     format: 'fcpxml',
+    shotCount,
+    v2CompCount,
+    sizeBytes: Buffer.byteLength(xml, 'utf8'),
+    note: `已导出双轨 FCPXML 1.11（${shotCount} 镜 · V1 底片 + ${v2CompCount} 条 V2 AI 合成）`,
+  };
+}
+
+function exportOtio(ep, workspaceDir = activeWorkspaceDir) {
+  const outDir = path.join(workspaceDir, 'exports');
+  fs.mkdirSync(outDir, { recursive: true });
+  const fileName = `${state.project.id}_${ep.code}.otio`;
+  const outFile = path.join(outDir, fileName);
+  const otio = buildOpenTimelineIo({
+    project: state.project,
+    episode: ep,
+    workspaceDir,
+  });
+  const json = JSON.stringify(otio, null, 2);
+  fs.writeFileSync(outFile, json, 'utf8');
+  return {
+    ok: true,
+    path: outFile,
+    filePath: outFile,
+    fileName,
+    downloadUrl: `/exports/${fileName}`,
+    format: 'otio',
     shotCount: ep.shots.length,
-    note: `已导出 FCPXML 1.11（${ep.shots.length} 镜）`,
+    sizeBytes: Buffer.byteLength(json, 'utf8'),
+    note: `已导出 OpenTimelineIO (.otio) 双轨工程（V1 实拍底片 + V2 AI 合成 · ${ep.shots.length} 镜）`,
+  };
+}
+
+function exportVfxPullSheet(ep, workspaceDir = activeWorkspaceDir) {
+  const outDir = path.join(workspaceDir, 'exports');
+  fs.mkdirSync(outDir, { recursive: true });
+  const fileName = `${state.project.id}_${ep.code}_vfx_pull_sheet.csv`;
+  const mdName = `${state.project.id}_${ep.code}_vfx_pull_sheet.md`;
+  const outFile = path.join(outDir, fileName);
+  const outMd = path.join(outDir, mdName);
+  const { count, csv, markdown } = buildVfxPullSheet(state.project, ep);
+  fs.writeFileSync(outFile, `\uFEFF${csv}`, 'utf8');
+  fs.writeFileSync(outMd, markdown, 'utf8');
+  return {
+    ok: true,
+    path: outFile,
+    filePath: outFile,
+    fileName,
+    downloadUrl: `/exports/${fileName}`,
+    markdownUrl: `/exports/${mdName}`,
+    format: 'vfx_pull_sheet',
+    shotCount: count,
+    count,
+    sizeBytes: Buffer.byteLength(csv, 'utf8'),
+    note: `已导出 AI-VFX 拉片单 CSV/MD（${count} 个 AI/混制镜头）`,
+  };
+}
+
+function exportShootingList(ep, workspaceDir = activeWorkspaceDir) {
+  const outDir = path.join(workspaceDir, 'exports');
+  fs.mkdirSync(outDir, { recursive: true });
+  const fileName = `${state.project.id}_${ep.code}_shooting_list.md`;
+  const outFile = path.join(outDir, fileName);
+  const { count, markdown } = buildShootingList(state.project, ep);
+  fs.writeFileSync(outFile, markdown, 'utf8');
+  return {
+    ok: true,
+    path: outFile,
+    filePath: outFile,
+    fileName,
+    downloadUrl: `/exports/${fileName}`,
+    format: 'shooting_list',
+    shotCount: count,
+    count,
+    sizeBytes: Buffer.byteLength(markdown, 'utf8'),
+    note: `已导出剧组实拍/绿幕通告单（${count} 个现场拍摄镜头）`,
   };
 }
 
@@ -4976,7 +5063,7 @@ const server = http.createServer(async (req, res) => {
     const shotMediaMatch = pathname.match(/^\/api\/shots\/([^/]+)\/media$/);
     if (shotMediaMatch && req.method === 'POST') {
       const shotId = shotMediaMatch[1];
-      const { fileName, dataBase64, mediaType } = await readJsonBody(req);
+      const { fileName, dataBase64, mediaType, asPlate } = await readJsonBody(req);
       const ep = getActiveEpisode();
       const shot = ep.shots.find((s) => s.id === shotId);
       if (!shot) {
@@ -4987,10 +5074,21 @@ const server = http.createServer(async (req, res) => {
       const cleanName = `${shotId}_${Date.now().toString(36)}_${String(fileName || 'import.png').replace(/[^a-zA-Z0-9._-]/g, '_')}`;
       const buf = Buffer.from(String(dataBase64 || '').replace(/^data:[^;]+;base64,/, ''), 'base64');
       fs.writeFileSync(path.join(activeWorkspaceDir, 'media', cleanName), buf);
-      shot.previewUrl = `/media/${cleanName}`;
-      shot.mediaType = mediaType || (/\.(mp4|mov|webm)$/i.test(cleanName) ? 'video' : 'image');
+      const importedUrl = `/media/${cleanName}`;
+      const inferredType = mediaType || (/\.(mp4|mov|webm|mxf)$/i.test(cleanName) ? 'video' : 'image');
+      if (asPlate || !shot.sourcePlateUrl) {
+        shot.sourcePlateUrl = importedUrl;
+        shot.sourcePlateType = inferredType;
+        if (!shot.productionMode) {
+          shot.productionMode = asPlate ? 'hybrid_v2v' : 'live_plate';
+        }
+      }
+      if (!asPlate || !shot.previewUrl) {
+        shot.previewUrl = importedUrl;
+        shot.mediaType = inferredType;
+      }
       shot.ownership = 'external_import';
-      shot.notes = `已导入外部素材 ${fileName}（自动标记为 external_import）`;
+      shot.notes = `已导入外部素材 ${fileName}（自动标记为 external_import${asPlate ? ' · 原始实拍底片' : ''}）`;
       shot.updatedAt = new Date().toISOString();
       for (const j of state.jobs) {
         if (j.shotId === shotId && j.status === 'waiting_external') {
@@ -5362,6 +5460,241 @@ const server = http.createServer(async (req, res) => {
         broadcastState('shots_smart_routed');
       }
       sendJson(res, 200, { ok: true, applied: apply, budgetMode, routes, state: apply ? state : undefined });
+      return;
+    }
+
+    // Live-Action + AI Hybrid Workflow: VFX Operations Catalog
+    if (req.method === 'GET' && pathname === '/api/hybrid/vfx-ops') {
+      sendJson(res, 200, { ok: true, ops: HYBRID_VFX_OPS });
+      return;
+    }
+
+    // Live-Action + AI Hybrid Workflow: 4-Mode Production Triage (live_plate / hybrid_v2v / pure_ai / ai_pickup)
+    if (req.method === 'POST' && pathname === '/api/hybrid/triage') {
+      const body = await readJsonBody(req);
+      const ep = (body?.episodeId && state.episodes.find((e) => e.id === body.episodeId)) || getActiveEpisode();
+      const apply = Boolean(body?.apply);
+      const report = triageEpisodeHybridShots(ep?.shots || []);
+
+      if (apply && ep && Array.isArray(ep.shots) && ep.shots.length > 0) {
+        pushUndo();
+        const byId = new Map(report.triage.map((r) => [r.shotId, r]));
+        for (const shot of ep.shots) {
+          if (shot.ownership === 'locked') continue;
+          const rec = byId.get(shot.id);
+          if (!rec) continue;
+          shot.productionMode = rec.productionMode;
+          if (rec.vfxOp && !shot.vfxOp) {
+            shot.vfxOp = rec.vfxOp;
+          }
+          const smartRoute = resolveSmartModelRoute(shot, { budgetMode: 'balanced' });
+          if (smartRoute?.recommendedModel) {
+            shot.model = smartRoute.recommendedModel;
+          }
+          shot.updatedAt = new Date().toISOString();
+        }
+        flushWorkspace();
+        broadcastState('hybrid_triage_applied');
+      }
+
+      sendJson(res, 200, { ok: true, applied: apply, report, state: apply ? state : undefined });
+      return;
+    }
+
+    // Live-Action + AI Hybrid Workflow: Live-to-AI Bridge Frame Extractor (prev tail -> next head)
+    if (req.method === 'POST' && pathname === '/api/hybrid/bridge-frames') {
+      const body = await readJsonBody(req);
+      const ep = (body?.episodeId && state.episodes.find((e) => e.id === body.episodeId)) || getActiveEpisode();
+      const shots = ep?.shots || [];
+      const idx = shots.findIndex((s) => s.id === body?.shotId);
+      if (idx < 0) {
+        sendJson(res, 404, { ok: false, error: 'Shot not found' });
+        return;
+      }
+      const shot = shots[idx];
+      if (shot.ownership === 'locked') {
+        sendJson(res, 409, { ok: false, error: '该镜头已锁定（locked），不可自动覆写桥接帧' });
+        return;
+      }
+      const prevShot = idx > 0 ? shots[idx - 1] : null;
+      const nextShot = idx < shots.length - 1 ? shots[idx + 1] : null;
+      const prevUrl = prevShot?.sourcePlateUrl || prevShot?.previewUrl || '';
+      const nextUrl = nextShot?.sourcePlateUrl || nextShot?.previewUrl || '';
+      if (!prevUrl && !nextUrl) {
+        sendJson(res, 400, { ok: false, error: '前后相邻镜头均无可用画面或实拍底片，无法提取桥接首尾帧' });
+        return;
+      }
+
+      const extracted = await extractLiveBridgeFrames({
+        prevUrl,
+        nextUrl,
+        workspaceDir: activeWorkspaceDir,
+        shotCode: shot.code || shot.id,
+      });
+
+      pushUndo();
+      shot.productionMode = 'ai_pickup';
+      shot.vfxOp = 'live_bridge';
+      if (extracted.firstFrameUrl) {
+        if (!shot.sourcePlateUrl) shot.sourcePlateUrl = extracted.firstFrameUrl;
+        shot.previewUrl = extracted.firstFrameUrl;
+        shot.mediaType = 'image';
+      }
+      if (extracted.endFrameUrl) {
+        shot.endFrameUrl = extracted.endFrameUrl;
+      }
+      shot.updatedAt = new Date().toISOString();
+      flushWorkspace();
+      broadcastState('hybrid_bridge_extracted');
+      sendJson(res, 200, {
+        ok: true,
+        shot,
+        prevShotCode: prevShot?.code || null,
+        nextShotCode: nextShot?.code || null,
+        ...extracted,
+        state,
+      });
+      return;
+    }
+
+    // Live-Action + AI Hybrid Workflow: Edit-First V2V Execution (non-destructive plate preservation)
+    if (req.method === 'POST' && pathname === '/api/hybrid/run-v2v') {
+      const body = await readJsonBody(req);
+      const ep = (body?.episodeId && state.episodes.find((e) => e.id === body.episodeId)) || getActiveEpisode();
+      const shot = (ep?.shots || []).find((s) => s.id === body?.shotId);
+      if (!shot) {
+        sendJson(res, 404, { ok: false, error: 'Shot not found' });
+        return;
+      }
+      if (shot.ownership === 'locked') {
+        sendJson(res, 409, { ok: false, error: '该镜头已锁定（locked），请先解锁再执行 AI 混制 V2V' });
+        return;
+      }
+
+      const vfxOp = body?.vfxOp || shot.vfxOp || 'set_extension';
+      const keepPrompt = typeof body?.keepPrompt === 'string' ? body.keepPrompt : shot.vfxKeepPrompt || '';
+      const editPrompt = typeof body?.editPrompt === 'string' ? body.editPrompt : shot.videoPrompt || shot.visualPrompt || '';
+      const compiledPrompt = compileHybridV2vPrompt(shot, { editPrompt, vfxOp, keepPrompt });
+      const plateUrl = shot.sourcePlateUrl || shot.previewUrl || '';
+
+      const mediaCfg = loadMediaProviderConfig(WORKSPACES_BASE);
+      const customRegistry = loadModelRegistry(WORKSPACES_BASE);
+      if (!ep.canvasNodes) ep.canvasNodes = [];
+      let linkedNode = ep.canvasNodes.find((n) => n.refId === shot.id);
+      if (!linkedNode) {
+        linkedNode = {
+          id: `node_${shot.id}`,
+          refId: shot.id,
+          type: 'video',
+          title: `${shot.code} · ${shot.title}`,
+          x: 240,
+          y: 160,
+          data: { takeHistory: [] },
+        };
+        ep.canvasNodes.push(linkedNode);
+      }
+      if (!Array.isArray(linkedNode.data.takeHistory)) linkedNode.data.takeHistory = [];
+
+      const tempNode = {
+        ...linkedNode,
+        type: 'video',
+        data: {
+          ...linkedNode.data,
+          prompt: compiledPrompt,
+          mode: 'video-to-video',
+          sourceVideoUrl: plateUrl,
+          referenceImageUrl: plateUrl,
+          endFrameUrl: shot.endFrameUrl || '',
+          generateAudio: Boolean(shot.generateAudio),
+        },
+      };
+
+      const execRes = await executeMediaNode({
+        node: tempNode,
+        episode: ep,
+        project: state.project,
+        assets: state.assets || [],
+        workspaceDir: activeWorkspaceDir,
+        workspacesBase: WORKSPACES_BASE,
+        mediaConfig: mediaCfg,
+        customModelRegistry: customRegistry,
+      });
+
+      if (!execRes?.ok || !execRes?.previewUrl) {
+        sendJson(res, 400, {
+          ok: false,
+          compiledPrompt,
+          error:
+            execRes?.error ||
+            '尚未配置视频 V2V 模型通道，请先前往「快速接入」配置 Runway Gen-4 Aleph / Kling O1 / ComfyUI V2V',
+        });
+        return;
+      }
+
+      pushUndo();
+      // Strictly preserve original plate non-destructively
+      if (!shot.sourcePlateUrl && plateUrl) {
+        shot.sourcePlateUrl = plateUrl;
+        shot.sourcePlateType = shot.mediaType === 'video' ? 'video' : 'image';
+      }
+      shot.productionMode = 'hybrid_v2v';
+      shot.vfxOp = vfxOp;
+      shot.vfxKeepPrompt = keepPrompt;
+      shot.previewUrl = execRes.previewUrl;
+      shot.mediaType = 'video';
+      shot.ownership = 'agent_draft';
+      const unitCost = estimateShotCost(shot, { stage: 'video' });
+      shot.costUsd = Number((Number(shot.costUsd || 0) + unitCost).toFixed(4));
+      shot.updatedAt = new Date().toISOString();
+
+      const take = {
+        id: `take_v2v_${Date.now().toString(36)}`,
+        label: `V2V:${vfxOp} #${linkedNode.data.takeHistory.length + 1}`,
+        previewUrl: execRes.previewUrl,
+        model: execRes.model || shot.model || '',
+        costUsd: unitCost,
+        createdAt: shot.updatedAt,
+      };
+      linkedNode.data.takeHistory.push(take);
+      linkedNode.data.activeTakeIndex = linkedNode.data.takeHistory.length - 1;
+      linkedNode.data.previewUrl = execRes.previewUrl;
+
+      flushWorkspace();
+      broadcastState('hybrid_v2v_done');
+      sendJson(res, 200, { ok: true, shot, take, compiledPrompt, state });
+      return;
+    }
+
+    // Live-Action + AI Hybrid Workflow: Import NLE Rough Cut (.otio or .fcpxml)
+    if (req.method === 'POST' && pathname === '/api/timeline/import-nle') {
+      const body = await readJsonBody(req);
+      const ep = (body?.episodeId && state.episodes.find((e) => e.id === body.episodeId)) || getActiveEpisode();
+      if (!ep) {
+        sendJson(res, 404, { ok: false, error: 'Episode not found' });
+        return;
+      }
+      const parsed = parseNleTimelineToShots(body?.content || '', body?.fileName || 'timeline.otio');
+      if (!parsed.shots || parsed.shots.length === 0) {
+        sendJson(res, 400, { ok: false, error: '未在时间线文件中解析出有效镜头片段（Clip）' });
+        return;
+      }
+      pushUndo();
+      if (body?.replaceExisting) {
+        const lockedShots = (ep.shots || []).filter((s) => s.ownership === 'locked');
+        ep.shots = [...lockedShots, ...parsed.shots];
+      } else {
+        ep.shots = [...(ep.shots || []), ...parsed.shots];
+      }
+      flushWorkspace();
+      broadcastState('nle_timeline_imported');
+      sendJson(res, 200, {
+        ok: true,
+        format: parsed.format,
+        timelineName: parsed.timelineName,
+        importedCount: parsed.shots.length,
+        shots: parsed.shots,
+        state,
+      });
       return;
     }
 

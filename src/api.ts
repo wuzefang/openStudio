@@ -1027,7 +1027,16 @@ export const api = {
       state: WorkspaceState;
     }>('/api/export', { method: 'POST', body: JSON.stringify({ format }) }),
   exportDeliverable: (
-    format: 'ffmpeg' | 'images' | 'audio' | 'jianying' | 'fcpxml' | 'bible_pack'
+    format:
+      | 'ffmpeg'
+      | 'images'
+      | 'audio'
+      | 'jianying'
+      | 'fcpxml'
+      | 'otio'
+      | 'vfx_pull_sheet'
+      | 'shooting_list'
+      | 'bible_pack'
   ) =>
     request<{
       result: {
@@ -1035,9 +1044,11 @@ export const api = {
         path?: string;
         filePath?: string;
         downloadUrl?: string;
+        markdownUrl?: string;
         srtUrl?: string;
         format?: string;
         shotCount?: number;
+        v2CompCount?: number;
         count?: number;
         note?: string;
         error?: string;
@@ -1275,6 +1286,88 @@ export const api = {
     request<{ ok: boolean; job: any; jobs: any[] }>(`/api/jobs/${encodeURIComponent(jobId)}/cancel`, {
       method: 'POST',
       body: '{}',
+    }),
+
+  // Live-Action + AI Hybrid Film Workflow
+  getHybridVfxOps: () =>
+    request<{ ok: boolean; ops: Array<{ id: string; zh: string; en: string; verb: string }> }>(
+      '/api/hybrid/vfx-ops'
+    ),
+  triageHybridShots: (payload?: { episodeId?: string; apply?: boolean }) =>
+    request<{
+      ok: boolean;
+      applied: boolean;
+      report: {
+        totalShots: number;
+        counts: Record<'live_plate' | 'hybrid_v2v' | 'pure_ai' | 'ai_pickup', number>;
+        aiAssistedPct: number;
+        estimatedLocationSavingsPct: number;
+        triage: Array<{
+          shotId: string;
+          code: string;
+          title: string;
+          locked: boolean;
+          productionMode: 'live_plate' | 'hybrid_v2v' | 'pure_ai' | 'ai_pickup';
+          vfxOp?: string;
+          needsGreenScreen: boolean;
+          needsLightingRef: boolean;
+          reason: string;
+        }>;
+      };
+      state?: WorkspaceState;
+    }>('/api/hybrid/triage', {
+      method: 'POST',
+      body: JSON.stringify(payload || {}),
+    }),
+  extractLiveBridgeFrames: (payload: { episodeId?: string; shotId: string }) =>
+    request<{
+      ok: boolean;
+      shot?: Shot;
+      prevShotCode?: string | null;
+      nextShotCode?: string | null;
+      firstFrameUrl?: string;
+      endFrameUrl?: string;
+      error?: string;
+      state?: WorkspaceState;
+    }>('/api/hybrid/bridge-frames', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  runHybridV2v: (payload: {
+    episodeId?: string;
+    shotId: string;
+    vfxOp?: string;
+    editPrompt?: string;
+    keepPrompt?: string;
+  }) =>
+    request<{
+      ok: boolean;
+      shot?: Shot;
+      take?: any;
+      compiledPrompt?: string;
+      error?: string;
+      state?: WorkspaceState;
+    }>('/api/hybrid/run-v2v', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  importNleTimeline: (payload: {
+    episodeId?: string;
+    fileName: string;
+    content: string;
+    replaceExisting?: boolean;
+  }) =>
+    request<{
+      ok: boolean;
+      format?: 'otio' | 'fcpxml';
+      timelineName?: string;
+      importedCount?: number;
+      shots?: Shot[];
+      error?: string;
+      state?: WorkspaceState;
+    }>('/api/timeline/import-nle', {
+      method: 'POST',
+      body: JSON.stringify(payload),
     }),
 
   abortAgentChat: () =>

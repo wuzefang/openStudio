@@ -1,12 +1,15 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   AlertCircle,
   CheckCircle2,
+  ClipboardList,
   Download,
   Eye,
   FileCode2,
+  FileSpreadsheet,
   Film,
   FolderOpen,
+  GitBranch,
   Image as ImageIcon,
   Loader2,
   type LucideIcon,
@@ -14,9 +17,11 @@ import {
   RefreshCw,
   Scissors,
   Trash2,
+  Upload,
   X,
   Zap,
 } from 'lucide-react';
+import { useI18n } from '../i18n';
 import type { ExportRecord } from '../types';
 
 export type DeliverableFormat =
@@ -25,6 +30,9 @@ export type DeliverableFormat =
   | 'audio'
   | 'jianying'
   | 'fcpxml'
+  | 'otio'
+  | 'vfx_pull_sheet'
+  | 'shooting_list'
   | 'bible_pack';
 
 export interface ExportManagerViewProps {
@@ -37,6 +45,7 @@ export interface ExportManagerViewProps {
   loading?: boolean;
   onRefresh: () => Promise<void>;
   onExportDeliverable: (format: DeliverableFormat) => Promise<any>;
+  onImportNle?: (fileName: string, content: string) => Promise<any>;
   onCompileDraftAnimatic?: () => Promise<any>;
   onDeleteExport: (id: string) => Promise<void>;
   onRevealPath: (filePath?: string) => Promise<void>;
@@ -44,8 +53,10 @@ export interface ExportManagerViewProps {
 
 interface ExportCardSpec {
   id: string;
-  title: string;
-  description: string;
+  titleZh: string;
+  titleEn: string;
+  descZh: string;
+  descEn: string;
   badge: string;
   icon: LucideIcon;
   format?: DeliverableFormat;
@@ -55,51 +66,93 @@ interface ExportCardSpec {
 const EXPORT_CARDS: ExportCardSpec[] = [
   {
     id: 'ffmpeg',
-    title: '高清成片 MP4',
-    description: 'FFmpeg 音画合成成片',
+    titleZh: '高清成片 MP4',
+    titleEn: 'HD Master MP4',
+    descZh: 'FFmpeg 音画合成成片',
+    descEn: 'Bundled FFmpeg video + audio mix',
     badge: 'MP4',
     icon: Film,
     format: 'ffmpeg',
   },
   {
     id: 'animatic',
-    title: '2 秒快速预演 ($0)',
-    description: '极速 480p 定节奏预演',
+    titleZh: '2 秒快速预演 ($0)',
+    titleEn: '2s Draft Animatic ($0)',
+    descZh: '极速 480p 定节奏预演',
+    descEn: 'Instant 480p pacing preview',
     badge: 'DRAFT',
     icon: Zap,
     isAnimatic: true,
   },
   {
+    id: 'otio',
+    titleZh: 'OpenTimelineIO 双轨工程',
+    titleEn: 'OpenTimelineIO (.otio)',
+    descZh: 'V1 实拍底片 + V2 AI 合成（DaVinci / Nuke）',
+    descEn: 'Dual-track V1 Raw Plates + V2 AI Comp',
+    badge: 'OTIO',
+    icon: GitBranch,
+    format: 'otio',
+  },
+  {
+    id: 'fcpxml',
+    titleZh: 'DaVinci / 双轨 FCPXML 1.11',
+    titleEn: 'DaVinci / Dual-Track FCPXML',
+    descZh: 'V1 实拍 + V2 合成直导 Resolve / FCP / PR',
+    descEn: 'V1 Plates + V2 AI Comp for Resolve / FCP / PR',
+    badge: 'FCPXML',
+    icon: FileCode2,
+    format: 'fcpxml',
+  },
+  {
+    id: 'vfx_pull_sheet',
+    titleZh: 'AI-VFX 拉片单 (CSV)',
+    titleEn: 'AI-VFX Pull Sheet (CSV)',
+    descZh: '卷号、时间码、余帧与 V2V 保留约束清单',
+    descEn: 'Reel, TC, handles & V2V keep constraints',
+    badge: 'VFX CSV',
+    icon: FileSpreadsheet,
+    format: 'vfx_pull_sheet',
+  },
+  {
+    id: 'shooting_list',
+    titleZh: '剧组实拍/绿幕通告单',
+    titleEn: 'Live Shooting List (MD)',
+    descZh: '实拍镜头、绿幕标注、镜头焦段与灰球打光备注',
+    descEn: 'On-set live & green-screen camera/lighting list',
+    badge: 'SHOOT',
+    icon: ClipboardList,
+    format: 'shooting_list',
+  },
+  {
+    id: 'jianying',
+    titleZh: 'CapCut / 剪映专业版草稿',
+    titleEn: 'CapCut / JianYing Draft',
+    descZh: '带轨道与字幕直导',
+    descEn: 'Self-contained draft with tracks & subtitles',
+    badge: 'CAPCUT',
+    icon: Scissors,
+    format: 'jianying',
+  },
+  {
     id: 'images',
-    title: '批量图片资产包',
-    description: '导出所有画布/分镜定稿图',
+    titleZh: '批量图片资产包',
+    titleEn: 'Keyframe Image Pack',
+    descZh: '导出所有画布/分镜定稿图',
+    descEn: 'Export all storyboard & canvas frames',
     badge: 'IMG',
     icon: ImageIcon,
     format: 'images',
   },
   {
     id: 'audio',
-    title: '混音纯音频 MP3',
-    description: '多轨对白/音效/BGM 混音',
+    titleZh: '混音纯音频 MP3',
+    titleEn: 'Mixed Audio MP3',
+    descZh: '多轨对白/音效/BGM 混音',
+    descEn: 'Multi-track dialogue, SFX & BGM mix',
     badge: 'MP3',
     icon: Music,
     format: 'audio',
-  },
-  {
-    id: 'jianying',
-    title: 'CapCut / 剪映专业版草稿',
-    description: 'Self-contained draft with tracks & subtitles · 带轨道与字幕直导',
-    badge: 'CAPCUT',
-    icon: Scissors,
-    format: 'jianying',
-  },
-  {
-    id: 'fcpxml',
-    title: 'DaVinci / FCPXML 1.11',
-    description: 'DaVinci Resolve / Final Cut Pro / Premiere Pro',
-    badge: 'FCPXML',
-    icon: FileCode2,
-    format: 'fcpxml',
   },
 ];
 
@@ -110,7 +163,10 @@ const FORMAT_LABELS: Record<string, string> = {
   images: 'Image Pack',
   audio: 'Audio Mix MP3',
   jianying: 'CapCut / 剪映',
-  fcpxml: 'DaVinci / FCPXML',
+  fcpxml: 'Dual-Track FCPXML',
+  otio: 'OpenTimelineIO (.otio)',
+  vfx_pull_sheet: 'AI-VFX Pull Sheet',
+  shooting_list: 'Shooting List',
   bible_pack: 'Bible Pack',
 };
 
@@ -158,11 +214,15 @@ export const ExportManagerView: React.FC<ExportManagerViewProps> = ({
   loading = false,
   onRefresh,
   onExportDeliverable,
+  onImportNle,
   onCompileDraftAnimatic,
   onDeleteExport,
   onRevealPath,
 }) => {
+  const { t } = useI18n();
+  const nleInputRef = useRef<HTMLInputElement | null>(null);
   const [busyCardId, setBusyCardId] = useState<string | null>(null);
+  const [importingNle, setImportingNle] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
   const [deletingId, setDeletingId] = useState<string | null>(null);
   const [revealingKey, setRevealingKey] = useState<string | null>(null);
@@ -187,9 +247,33 @@ export const ExportManagerView: React.FC<ExportManagerViewProps> = ({
     try {
       await onRefresh();
     } catch (err) {
-      setNotice({ tone: 'err', text: (err as Error).message || '刷新导出清单失败' });
+      setNotice({ tone: 'err', text: (err as Error).message || t('刷新导出清单失败', 'Failed to refresh exports') });
     } finally {
       setRefreshing(false);
+    }
+  };
+
+  const handleNleFileSelected = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file || !onImportNle) return;
+    setImportingNle(true);
+    setNotice(null);
+    try {
+      const content = await file.text();
+      const res = await onImportNle(file.name, content);
+      const count = res?.importedCount ?? 0;
+      setNotice({
+        tone: 'ok',
+        text: t(
+          `已从 ${file.name} 回导 ${count} 个分镜片段`,
+          `Imported ${count} timeline clips from ${file.name}`
+        ),
+      });
+    } catch (err) {
+      setNotice({ tone: 'err', text: (err as Error).message || t('导入 NLE 时间线失败', 'NLE import failed') });
+    } finally {
+      setImportingNle(false);
     }
   };
 
@@ -198,20 +282,21 @@ export const ExportManagerView: React.FC<ExportManagerViewProps> = ({
     if (card.isAnimatic && !onCompileDraftAnimatic) return;
     setBusyCardId(card.id);
     setNotice(null);
+    const title = t(card.titleZh, card.titleEn);
     try {
       const res = card.isAnimatic
         ? await onCompileDraftAnimatic!()
         : await onExportDeliverable(card.format!);
       const errMsg = res?.error || res?.result?.error;
       if (res?.ok === false || res?.result?.ok === false) {
-        setNotice({ tone: 'err', text: errMsg || `${card.title}导出失败` });
+        setNotice({ tone: 'err', text: errMsg || `${title} ${t('导出失败', 'export failed')}` });
       } else {
-        const noteText = res?.result?.note || res?.note || `${card.title}已生成并写入本地输出目录`;
+        const noteText = res?.result?.note || res?.note || `${title} ${t('已生成', 'exported')}`;
         setNotice({ tone: 'ok', text: noteText });
         await onRefresh().catch(() => {});
       }
     } catch (err) {
-      setNotice({ tone: 'err', text: (err as Error).message || `${card.title}导出失败` });
+      setNotice({ tone: 'err', text: (err as Error).message || `${title} ${t('导出失败', 'export failed')}` });
     } finally {
       setBusyCardId(null);
     }
@@ -223,7 +308,7 @@ export const ExportManagerView: React.FC<ExportManagerViewProps> = ({
     try {
       await onRevealPath(filePath);
     } catch (err) {
-      setNotice({ tone: 'err', text: (err as Error).message || '打开本地目录失败' });
+      setNotice({ tone: 'err', text: (err as Error).message || t('打开本地目录失败', 'Failed to reveal folder') });
     } finally {
       setRevealingKey(null);
     }
@@ -237,7 +322,7 @@ export const ExportManagerView: React.FC<ExportManagerViewProps> = ({
       await onDeleteExport(rec.id);
       if (previewRecord?.id === rec.id) setPreviewRecord(null);
     } catch (err) {
-      setNotice({ tone: 'err', text: (err as Error).message || `删除「${rec.fileName}」失败` });
+      setNotice({ tone: 'err', text: (err as Error).message || `Delete failed: ${rec.fileName}` });
     } finally {
       setDeletingId(null);
     }
@@ -250,14 +335,14 @@ export const ExportManagerView: React.FC<ExportManagerViewProps> = ({
       <div className="stage-header">
         <div style={{ minWidth: 0 }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
-            <h1 className="stage-title">导出与交付管理</h1>
+            <h1 className="stage-title">{t('导出与交付管理', 'Exports & NLE Roundtrip')}</h1>
             <span className="runtime-pill mono">
-              {projectTitle} · {episodeCode} · {shotCount} 镜 / {nodeCount} 节点
+              {projectTitle} · {episodeCode} · {shotCount} {t('镜', 'shots')} / {nodeCount} {t('节点', 'nodes')}
             </span>
           </div>
           <p
             className="stage-subtitle mono"
-            title={exportsDir || '尚未设置输出目录'}
+            title={exportsDir || 'exports/'}
             style={{
               overflow: 'hidden',
               textOverflow: 'ellipsis',
@@ -265,11 +350,31 @@ export const ExportManagerView: React.FC<ExportManagerViewProps> = ({
               maxWidth: '100%',
             }}
           >
-            输出目录：{exportsDir || '本地工程 exports/'}
+            {exportsDir || 'exports/'}
           </p>
         </div>
 
-        <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexShrink: 0 }}>
+        <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexShrink: 0, flexWrap: 'wrap' }}>
+          {onImportNle && (
+            <>
+              <input
+                ref={nleInputRef}
+                type="file"
+                accept=".otio,.fcpxml,.xml,.json"
+                style={{ display: 'none' }}
+                onChange={(e) => void handleNleFileSelected(e)}
+              />
+              <button
+                type="button"
+                className="btn btn-primary"
+                disabled={importingNle}
+                onClick={() => nleInputRef.current?.click()}
+              >
+                {importingNle ? <Loader2 size={13} className="studio-spin" /> : <Upload size={13} />}
+                {t('导入 NLE (.otio/.fcpxml)', 'Import NLE (.otio/.fcpxml)')}
+              </button>
+            </>
+          )}
           <button
             type="button"
             className="btn"
@@ -281,7 +386,7 @@ export const ExportManagerView: React.FC<ExportManagerViewProps> = ({
             ) : (
               <FolderOpen size={13} />
             )}
-            打开输出文件夹
+            {t('打开目录', 'Open Folder')}
           </button>
           <button
             type="button"
@@ -290,7 +395,7 @@ export const ExportManagerView: React.FC<ExportManagerViewProps> = ({
             onClick={() => void handleRefresh()}
           >
             <RefreshCw size={13} className={loading || refreshing ? 'studio-spin' : undefined} />
-            刷新清单
+            {t('刷新', 'Refresh')}
           </button>
         </div>
       </div>
@@ -379,7 +484,7 @@ export const ExportManagerView: React.FC<ExportManagerViewProps> = ({
                     {isBusy ? <Loader2 size={15} className="studio-spin" /> : <Icon size={15} />}
                   </span>
                   <span className="runtime-pill mono" style={{ fontSize: 10.5 }}>
-                    {isBusy ? '生成中…' : card.badge}
+                    {isBusy ? t('生成中…', 'Exporting…') : card.badge}
                   </span>
                 </div>
 
@@ -392,7 +497,7 @@ export const ExportManagerView: React.FC<ExportManagerViewProps> = ({
                       letterSpacing: '-0.01em',
                     }}
                   >
-                    {card.title}
+                    {t(card.titleZh, card.titleEn)}
                   </div>
                   <div
                     style={{
@@ -403,7 +508,7 @@ export const ExportManagerView: React.FC<ExportManagerViewProps> = ({
                       whiteSpace: 'nowrap',
                     }}
                   >
-                    {card.description}
+                    {t(card.descZh, card.descEn)}
                   </div>
                 </div>
               </button>

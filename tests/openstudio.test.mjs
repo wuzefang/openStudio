@@ -389,5 +389,158 @@ describe('Global English Starter Templates (server/templates.mjs)', async () => 
     const local = buildTemplateSeedData('tpl_comfyui_indie_en');
     assert.equal(local.episode.estimatedCostUsd, 0);
     assert.ok(local.episode.shots.every((s) => s.model.startsWith('comfyui-')));
+
+    // Invariant across ALL templates: must include providers, memoryMd, and valid breakdown IDs
+    for (const tpl of PROJECT_TEMPLATES) {
+      const seed = buildTemplateSeedData(tpl.id);
+      assert.equal(typeof seed.memoryMd, 'string', `${tpl.id} missing memoryMd`);
+      assert.equal(typeof seed.providers?.defaultVideoModel, 'string', `${tpl.id} missing providers.defaultVideoModel`);
+      assert.equal(typeof seed.providers?.budgetCapUsd, 'number', `${tpl.id} missing providers.budgetCapUsd`);
+      for (const row of seed.episode.breakdown || []) {
+        assert.ok(row.id && row.sceneCode, `${tpl.id} breakdown row missing id/sceneCode`);
+      }
+    }
   });
 });
+
+describe('Live-Action + AI Hybrid Film Workflow (server/hybridPipeline.mjs)', async () => {
+  const {
+    HYBRID_VFX_OPS,
+    triageEpisodeHybridShots,
+    compileHybridV2vPrompt,
+    buildVfxPullSheet,
+    buildShootingList,
+    buildDualTrackFcpxml,
+    buildOpenTimelineIo,
+    parseNleTimelineToShots,
+  } = await import('../server/hybridPipeline.mjs');
+  const { PROJECT_TEMPLATES, buildTemplateSeedData } = await import('../server/templates.mjs');
+
+  it('exposes 9 industrial VFX ops and routes live_plate ($0) & hybrid_v2v (Aleph / Kling O1)', () => {
+    assert.equal(HYBRID_VFX_OPS.length, 9);
+
+    const liveRoute = resolveSmartModelRoute({ productionMode: 'live_plate', durationSec: 5 });
+    assert.equal(liveRoute.recommendedModel, 'live-plate-only');
+    assert.equal(liveRoute.estimatedCostUsd, 0);
+
+    const relightRoute = resolveSmartModelRoute({
+      productionMode: 'hybrid_v2v',
+      vfxOp: 'relight',
+      durationSec: 5,
+    });
+    assert.equal(relightRoute.recommendedModel, 'gen4_aleph');
+
+    const bgRoute = resolveSmartModelRoute({
+      productionMode: 'hybrid_v2v',
+      vfxOp: 'replace_bg',
+      durationSec: 5,
+    });
+    assert.equal(bgRoute.recommendedModel, 'kling-video-o1');
+  });
+
+  it('builds Edit-First V2V payloads for Runway Gen-4 Aleph and Kling O1 V2V', () => {
+    const aleph = buildVideoGenerationPayload({
+      chCfg: { provider: 'runway_aleph' },
+      usedModel: 'gen4_aleph',
+      ctx: {
+        prompt: 'Relight hallway to storm blue-hour',
+        sourceVideoUrl: 'https://cdn.example.com/plate_01.mp4',
+        aspectRatio: '16:9',
+        referenceImages: [{ dataUrl: 'https://cdn.example.com/ref.png' }],
+      },
+    });
+    assert.equal(aleph.model, 'gen4_aleph');
+    assert.equal(aleph.videoUri, 'https://cdn.example.com/plate_01.mp4');
+    assert.equal(aleph.ratio, '1280:720');
+    assert.equal(aleph.references.length, 1);
+
+    const klingV2v = buildVideoGenerationPayload({
+      chCfg: { provider: 'kling_compat' },
+      usedModel: 'kling-video-o1',
+      ctx: {
+        prompt: 'Replace green screen with rainy neon rooftop',
+        sourceVideoUrl: 'https://cdn.example.com/green_plate.mp4',
+        durationSec: 5,
+        aspectRatio: '16:9',
+        referenceImages: [{ dataUrl: 'https://cdn.example.com/skyline.png' }],
+      },
+    });
+    assert.equal(klingV2v.video_list?.[0]?.video_url, 'https://cdn.example.com/green_plate.mp4');
+    assert.equal(klingV2v.video_list?.[0]?.refer_type, 'base');
+    assert.equal(klingV2v.image_list?.length, 1);
+  });
+
+  it('triages episode shots, compiles Edit-First V2V prompts, and exports Pull Sheet + Shooting List', () => {
+    const shots = [
+      { id: 's1', code: 'S01·01', title: 'Actor dialogue', framing: '特写', dialogue: '别动', ownership: 'locked' },
+      { id: 's2', code: 'S01·02', title: '绿幕屋顶换景', visualPrompt: '绿幕雨夜换景', sourcePlateUrl: '/media/p2.mp4', plateMeta: { reelName: 'A001', timecodeIn: '01:00:01:00', lightingNote: 'Cyan top key' } },
+      { id: 's3', code: 'S01·03', title: '航拍全城大远景', visualPrompt: '航拍太空飞船俯瞰全城' },
+      { id: 's4', code: 'S01·04', title: '实拍转场桥接补拍', visualPrompt: '桥接前后镜头' },
+    ];
+    const report = triageEpisodeHybridShots(shots);
+    assert.equal(report.totalShots, 4);
+    assert.equal(report.counts.live_plate, 1);
+    assert.equal(report.counts.hybrid_v2v, 1);
+    assert.equal(report.counts.pure_ai, 1);
+    assert.equal(report.counts.ai_pickup, 1);
+
+    const compiled = compileHybridV2vPrompt(shots[1], { vfxOp: 'replace_bg', editPrompt: 'storm megacity' });
+    assert.ok(compiled.includes('Replace the background'));
+    assert.ok(compiled.includes('Cyan top key'));
+    assert.ok(compiled.includes('STRICT PRESERVE:'));
+
+    const hydratedShots = shots.map((s, i) => ({
+      ...s,
+      productionMode: report.triage[i].productionMode,
+      vfxOp: report.triage[i].vfxOp,
+    }));
+    const pull = buildVfxPullSheet({ title: 'HybridTest' }, { code: 'EP01', shots: hydratedShots });
+    assert.equal(pull.count, 3);
+    assert.ok(pull.csv.includes('A001'));
+
+    const shoot = buildShootingList({ title: 'HybridTest' }, { code: 'EP01', shots: hydratedShots });
+    assert.equal(shoot.count, 2);
+    assert.ok(shoot.markdown.includes('YES'));
+  });
+
+  it('roundtrips Dual-Track OpenTimelineIO (.otio) and FCPXML 1.11 preserving V1 plates and V2 AI comps', () => {
+    assert.ok(PROJECT_TEMPLATES.some((t) => t.id === 'tpl_hybrid_live_en'));
+    const seed = buildTemplateSeedData('tpl_hybrid_live_en');
+    assert.equal(seed.episode.shots.length, 4);
+    assert.equal(seed.episode.shots[0].productionMode, 'live_plate');
+    assert.equal(seed.episode.shots[0].ownership, 'locked');
+    assert.notEqual(seed.episode.shots[1].sourcePlateUrl, seed.episode.shots[1].previewUrl);
+
+    const otio = buildOpenTimelineIo({
+      project: { id: 'p_hyb', title: seed.projectMeta.title, aspectRatio: '2.39:1' },
+      episode: seed.episode,
+      workspaceDir: '/tmp/openstudio-hybrid-test',
+    });
+    assert.equal(otio.OTIO_SCHEMA, 'Timeline.1');
+    assert.equal(otio.tracks.children.length, 2);
+    assert.equal(otio.tracks.children[0].name, 'V1_Live_Plates');
+    assert.equal(otio.tracks.children[1].name, 'V2_AI_VFX_Comp');
+
+    const importedOtio = parseNleTimelineToShots(JSON.stringify(otio), 'cut.otio');
+    assert.equal(importedOtio.format, 'otio');
+    assert.equal(importedOtio.shots.length, 4);
+    assert.equal(importedOtio.shots[0].productionMode, 'live_plate');
+    assert.equal(importedOtio.shots[1].productionMode, 'hybrid_v2v');
+    assert.notEqual(importedOtio.shots[1].sourcePlateUrl, importedOtio.shots[1].previewUrl);
+
+    const { xml, shotCount, v2CompCount } = buildDualTrackFcpxml({
+      project: { id: 'p_hyb', title: seed.projectMeta.title, aspectRatio: '2.39:1' },
+      episode: seed.episode,
+      workspaceDir: '/tmp/openstudio-hybrid-test',
+    });
+    assert.equal(shotCount, 4);
+    assert.ok(v2CompCount >= 2);
+    assert.ok(xml.includes('lane="1"'));
+
+    const importedXml = parseNleTimelineToShots(xml, 'cut.fcpxml');
+    assert.equal(importedXml.format, 'fcpxml');
+    assert.equal(importedXml.shots.length, 4);
+    assert.equal(importedXml.shots[1].productionMode, 'hybrid_v2v');
+  });
+});
+

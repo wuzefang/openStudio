@@ -4,10 +4,13 @@ import {
   AudioLines,
   ChevronDown,
   ChevronUp,
+  Clapperboard,
   Coins,
+  Columns2,
   Film,
   Image as ImageIcon,
   Layers,
+  Link2,
   Loader2,
   Mic,
   Palette,
@@ -15,12 +18,32 @@ import {
   Sparkles,
   Video,
   Volume2,
+  Wand2,
 } from 'lucide-react';
 import { api } from '../api';
 import { useI18n } from '../i18n';
-import type { CanvasNode, Shot, WorkspaceState } from '../types';
+import type { CanvasNode, HybridVfxOp, Shot, ShotProductionMode, WorkspaceState } from '../types';
 import { triggerBatchJobsRefresh } from './BatchQueueDrawer';
 import { TakeCompareModal } from './TakeCompareModal';
+
+const PRODUCTION_MODES: Array<{ id: ShotProductionMode; zh: string; en: string }> = [
+  { id: 'live_plate', zh: '实拍', en: 'Live' },
+  { id: 'hybrid_v2v', zh: '混制 V2V', en: 'Hybrid V2V' },
+  { id: 'pure_ai', zh: '纯 AI', en: 'Pure AI' },
+  { id: 'ai_pickup', zh: 'AI 补拍', en: 'Pickup' },
+];
+
+const VFX_OP_OPTIONS: Array<{ id: HybridVfxOp; zh: string; en: string }> = [
+  { id: 'replace_bg', zh: '换景/绿幕', en: 'Replace BG' },
+  { id: 'set_extension', zh: '扩景延伸', en: 'Set Extension' },
+  { id: 'relight', zh: '视频重打光', en: 'Relight' },
+  { id: 'weather_time', zh: '改天气/昼夜', en: 'Weather/Time' },
+  { id: 'cleanup', zh: '去威亚/穿帮', en: 'Cleanup' },
+  { id: 'add_extras', zh: '添群演', en: 'Add Extras' },
+  { id: 'alt_angle', zh: '衍生新机位', en: 'Alt Angle' },
+  { id: 'face_age', zh: '修脸/减龄', en: 'Face/De-Age' },
+  { id: 'live_bridge', zh: '首尾桥接', en: 'Live Bridge' },
+];
 
 interface ProductionIntelligenceBarProps {
   episodeId: string;
@@ -44,9 +67,13 @@ export const ProductionIntelligenceBar: React.FC<ProductionIntelligenceBarProps>
   const { t } = useI18n();
   const [expanded, setExpanded] = useState(false);
   const [compareOpen, setCompareOpen] = useState(false);
+  const [compareInitialTab, setCompareInitialTab] = useState<'wipe' | 'takes' | undefined>(undefined);
   const [budgetMode, setBudgetMode] = useState<'draft' | 'balanced' | 'cinema'>('balanced');
   const [preferLocal, setPreferLocal] = useState(false);
   const [routing, setRouting] = useState(false);
+  const [triaging, setTriaging] = useState(false);
+  const [v2vBusy, setV2vBusy] = useState(false);
+  const [bridgeBusy, setBridgeBusy] = useState(false);
   const [ttsBusy, setTtsBusy] = useState(false);
   const [batchTtsBusy, setBatchTtsBusy] = useState(false);
   const [queueBusy, setQueueBusy] = useState<'image' | 'video' | null>(null);
@@ -94,6 +121,11 @@ export const ProductionIntelligenceBar: React.FC<ProductionIntelligenceBarProps>
   );
   const takes = Array.isArray(linkedNode?.data?.takeHistory) ? linkedNode!.data!.takeHistory! : [];
   const activeTakeIndex = Number(linkedNode?.data?.activeTakeIndex ?? Math.max(0, takes.length - 1));
+  const hasPlateWipe = Boolean(
+    selectedShot?.sourcePlateUrl &&
+      selectedShot?.previewUrl &&
+      selectedShot.sourcePlateUrl !== selectedShot.previewUrl
+  );
 
   const handleSmartRouteEpisode = async () => {
     setRouting(true);
@@ -111,6 +143,65 @@ export const ProductionIntelligenceBar: React.FC<ProductionIntelligenceBarProps>
       onToast?.(`${t('选模失败', 'Route failed')}: ${(err as Error).message}`);
     } finally {
       setRouting(false);
+    }
+  };
+
+  const handleHybridTriage = async () => {
+    setTriaging(true);
+    try {
+      const res = await api.triageHybridShots({ episodeId, apply: true });
+      if (res.state) onWorkspaceUpdated?.(res.state);
+      const c = res.report?.counts;
+      onToast?.(
+        t(
+          `混制分流完成：实拍 ${c?.live_plate || 0} · 混制 ${c?.hybrid_v2v || 0} · 纯AI ${c?.pure_ai || 0} · 补拍 ${c?.ai_pickup || 0}`,
+          `Hybrid triage: Live ${c?.live_plate || 0} · V2V ${c?.hybrid_v2v || 0} · AI ${c?.pure_ai || 0} · Pickup ${c?.ai_pickup || 0}`
+        )
+      );
+      void refreshBudget();
+    } catch (err) {
+      onToast?.(`${t('混制分流失败', 'Triage failed')}: ${(err as Error).message}`);
+    } finally {
+      setTriaging(false);
+    }
+  };
+
+  const handleRunV2v = async () => {
+    if (!selectedShot) return;
+    setV2vBusy(true);
+    try {
+      const res = await api.runHybridV2v({
+        episodeId,
+        shotId: selectedShot.id,
+        vfxOp: selectedShot.vfxOp || 'set_extension',
+        keepPrompt: selectedShot.vfxKeepPrompt || '',
+      });
+      if (res.state) onWorkspaceUpdated?.(res.state);
+      onToast?.(t(`${selectedShot.code} V2V 混制完成`, `${selectedShot.code} V2V complete`));
+      void refreshBudget();
+    } catch (err) {
+      onToast?.(`${t('V2V 执行提示', 'V2V notice')}: ${(err as Error).message}`);
+    } finally {
+      setV2vBusy(false);
+    }
+  };
+
+  const handleBridgeFrames = async () => {
+    if (!selectedShot) return;
+    setBridgeBusy(true);
+    try {
+      const res = await api.extractLiveBridgeFrames({ episodeId, shotId: selectedShot.id });
+      if (res.state) onWorkspaceUpdated?.(res.state);
+      onToast?.(
+        t(
+          `已提取前后镜桥接帧 (${res.prevShotCode || '—'} → ${res.nextShotCode || '—'})`,
+          `Extracted bridge frames (${res.prevShotCode || '—'} → ${res.nextShotCode || '—'})`
+        )
+      );
+    } catch (err) {
+      onToast?.(`${t('提取桥接帧失败', 'Bridge failed')}: ${(err as Error).message}`);
+    } finally {
+      setBridgeBusy(false);
     }
   };
 
@@ -258,10 +349,26 @@ export const ProductionIntelligenceBar: React.FC<ProductionIntelligenceBarProps>
           <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
             {selectedShot && (
               <>
+                {hasPlateWipe && (
+                  <button
+                    type="button"
+                    className="btn btn-primary btn-sm"
+                    onClick={() => {
+                      setCompareInitialTab('wipe');
+                      setCompareOpen(true);
+                    }}
+                  >
+                    <Columns2 size={12} />
+                    {t('擦除质检', 'Wipe QC')}
+                  </button>
+                )}
                 <button
                   type="button"
                   className="btn btn-secondary btn-sm"
-                  onClick={() => setCompareOpen(true)}
+                  onClick={() => {
+                    setCompareInitialTab('takes');
+                    setCompareOpen(true);
+                  }}
                   title={t('多版本抽卡对比、局部重绘与视频延展', 'Multi-take A/B compare, inpaint & extend')}
                 >
                   <Layers size={12} />
@@ -289,6 +396,17 @@ export const ProductionIntelligenceBar: React.FC<ProductionIntelligenceBarProps>
                 </button>
               </>
             )}
+
+            <button
+              type="button"
+              className="btn btn-secondary btn-sm"
+              disabled={triaging || shots.length === 0}
+              onClick={() => void handleHybridTriage()}
+              title={t('按实拍/混制V2V/纯AI/补拍自动分流全集分镜', 'Auto-triage episode shots across Live, V2V, AI & Pickup')}
+            >
+              {triaging ? <Loader2 size={12} className="studio-spin" /> : <Clapperboard size={12} />}
+              {t('混制分流', 'Triage')}
+            </button>
 
             <button
               type="button"
@@ -322,6 +440,93 @@ export const ProductionIntelligenceBar: React.FC<ProductionIntelligenceBarProps>
             </button>
           </div>
         </div>
+
+        {/* Compact Single-Row Live-Action + AI Hybrid Controls for Selected Shot */}
+        {selectedShot && (
+          <div
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              gap: 6,
+              flexWrap: 'wrap',
+              paddingTop: 6,
+              borderTop: '1px solid var(--border-hairline)',
+            }}
+          >
+            <div style={{ display: 'inline-flex', alignItems: 'center', gap: 3 }}>
+              {PRODUCTION_MODES.map((m) => {
+                const active = (selectedShot.productionMode || 'pure_ai') === m.id;
+                return (
+                  <button
+                    key={m.id}
+                    type="button"
+                    className={`btn btn-sm ${active ? 'btn-primary' : 'btn-ghost'}`}
+                    style={{ padding: '2px 8px', fontSize: 11.5 }}
+                    onClick={() =>
+                      void onPatchShot(selectedShot.id, {
+                        productionMode: m.id,
+                        ...(m.id === 'hybrid_v2v' && !selectedShot.vfxOp ? { vfxOp: 'set_extension' } : {}),
+                        ...(m.id === 'ai_pickup' && !selectedShot.vfxOp ? { vfxOp: 'live_bridge' } : {}),
+                      })
+                    }
+                  >
+                    {t(m.zh, m.en)}
+                  </button>
+                );
+              })}
+            </div>
+
+            {selectedShot.productionMode === 'hybrid_v2v' && (
+              <>
+                <select
+                  className="apple-input"
+                  style={{ width: 'auto', height: 28, fontSize: 11.5, padding: '0 8px' }}
+                  value={selectedShot.vfxOp || 'set_extension'}
+                  onChange={(e) =>
+                    void onPatchShot(selectedShot.id, { vfxOp: e.target.value as HybridVfxOp })
+                  }
+                >
+                  {VFX_OP_OPTIONS.map((op) => (
+                    <option key={op.id} value={op.id}>
+                      {t(op.zh, op.en)}
+                    </option>
+                  ))}
+                </select>
+                <input
+                  type="text"
+                  className="apple-input"
+                  style={{ flex: '1 1 180px', height: 28, fontSize: 11.5 }}
+                  placeholder={t('保留约束（如：保留演员面部与动作）', 'Keep constraint (e.g. preserve actor face & motion)')}
+                  value={selectedShot.vfxKeepPrompt || ''}
+                  onChange={(e) =>
+                    void onPatchShot(selectedShot.id, { vfxKeepPrompt: e.target.value })
+                  }
+                />
+                <button
+                  type="button"
+                  className="btn btn-primary btn-sm"
+                  disabled={v2vBusy || selectedShot.ownership === 'locked'}
+                  onClick={() => void handleRunV2v()}
+                >
+                  {v2vBusy ? <Loader2 size={11} className="studio-spin" /> : <Wand2 size={11} />}
+                  {t('运行 V2V', 'Run V2V')}
+                </button>
+              </>
+            )}
+
+            {selectedShot.productionMode === 'ai_pickup' && (
+              <button
+                type="button"
+                className="btn btn-secondary btn-sm"
+                disabled={bridgeBusy || selectedShot.ownership === 'locked'}
+                onClick={() => void handleBridgeFrames()}
+              >
+                {bridgeBusy ? <Loader2 size={11} className="studio-spin" /> : <Link2 size={11} />}
+                {t('桥接前后镜', 'Bridge Plates')}
+              </button>
+            )}
+          </div>
+        )}
 
         {/* Dirty alert for current shot only if needed */}
         {selectedShot?.dirtyReason && (
@@ -488,6 +693,7 @@ export const ProductionIntelligenceBar: React.FC<ProductionIntelligenceBarProps>
         shot={selectedShot}
         takes={takes}
         activeTakeIndex={activeTakeIndex}
+        initialTab={compareInitialTab}
         onClose={() => setCompareOpen(false)}
         onWorkspaceUpdated={onWorkspaceUpdated}
       />

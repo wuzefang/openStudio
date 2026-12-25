@@ -1021,7 +1021,18 @@ export default function App() {
   );
 
   const handleExportDeliverable = useCallback(
-    async (format: 'ffmpeg' | 'images' | 'audio' | 'jianying' | 'fcpxml' | 'bible_pack') => {
+    async (
+      format:
+        | 'ffmpeg'
+        | 'images'
+        | 'audio'
+        | 'jianying'
+        | 'fcpxml'
+        | 'otio'
+        | 'vfx_pull_sheet'
+        | 'shooting_list'
+        | 'bible_pack'
+    ) => {
       showToast(`正在导出 ${format.toUpperCase()}…`);
       const res = await api.exportDeliverable(format);
       if (res.state) setState(res.state);
@@ -2369,6 +2380,16 @@ export default function App() {
               onExportDeliverable={async (fmt) => {
                 const res = await handleExportDeliverable(fmt);
                 await refreshExportHistory();
+                return res;
+              }}
+              onImportNle={async (fileName, content) => {
+                const res = await api.importNleTimeline({
+                  episodeId: activeEpisode.id,
+                  fileName,
+                  content,
+                });
+                if (res.state) setState(res.state);
+                showToast(`已从 ${fileName} 回导 ${res.importedCount || 0} 个镜头`);
                 return res;
               }}
               onCompileDraftAnimatic={async () => {

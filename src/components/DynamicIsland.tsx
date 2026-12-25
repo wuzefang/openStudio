@@ -80,7 +80,7 @@ export const DynamicIsland: React.FC<Props> = ({
   const [kind, setKind] = useState<'video' | 'image' | 'voice' | 'custom'>('video');
   const [origin, setOrigin] = useState<'manual' | 'external'>('manual');
   const [shotId, setShotId] = useState<string>(shots[0]?.id || '');
-  const [model, setModel] = useState(state.providers.defaultVideoModel);
+  const [model, setModel] = useState(state.providers?.defaultVideoModel || 'Seedance 2.6 Pro');
   const [resolvingId, setResolvingId] = useState<string | null>(null);
   const wrapRef = useRef<HTMLDivElement>(null);
 
@@ -235,7 +235,7 @@ export const DynamicIsland: React.FC<Props> = ({
               <div style={{ fontSize: 11.5, color: 'var(--ink-secondary)', marginTop: 2 }}>
                 Agent 派发、手动插队、外部工具待回填共享队列 · 累计{' '}
                 <span className="mono">${totalCost.toFixed(2)}</span> / $
-                <span className="mono">{state.providers.budgetCapUsd.toFixed(2)}</span>
+                <span className="mono">{Number(state.providers?.budgetCapUsd ?? 25).toFixed(2)}</span>
               </div>
             </div>
             <div style={{ display: 'flex', gap: 6 }}>

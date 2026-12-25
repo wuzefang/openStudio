@@ -112,6 +112,30 @@ export const MODEL_CAPABILITIES_2026 = Object.freeze({
     supportsMultiShot: true,
     costPerSecUsd: 0.25,
   },
+  'kling-video-o1': {
+    id: 'kling-video-o1',
+    label: 'Kling O1 / 4.5 V2V (实拍底片多元素编辑 · 换景/扩景/群演)',
+    vendor: 'kling_ai',
+    kind: 'video',
+    tier: 'pro',
+    maxReferenceImages: 4,
+    supportsNativeAudio: true,
+    supportsFirstLastFrame: true,
+    supportsVideoEdit: true,
+    costPerSecUsd: 0.2,
+  },
+  'gen4_aleph': {
+    id: 'gen4_aleph',
+    label: 'Runway Gen-4 Aleph V2V (实拍重打光 / 去穿帮 / 改天气 / 新机位)',
+    vendor: 'runway_aleph',
+    kind: 'video',
+    tier: 'pro',
+    maxReferenceImages: 3,
+    supportsNativeAudio: false,
+    supportsFirstLastFrame: false,
+    supportsVideoEdit: true,
+    costPerSecUsd: 0.18,
+  },
   'kling-v3-pro': {
     id: 'kling-v3-pro',
     label: 'Kling 3.0 Pro (4K/48fps · 6连镜 · 原生音频)',
@@ -241,6 +265,42 @@ export function resolveSmartModelRoute(shot = {}, options = {}) {
   const hasEndFrame = Boolean(shot.endFrameUrl);
   const needsLipSync = Boolean(shot.lipSync) || (Boolean(dialogue) && DIALOGUE_CLOSEUP_RE.test(framing + ' ' + promptText));
   const isHighAction = HIGH_ACTION_RE.test(promptText);
+  const productionMode = String(shot.productionMode || '').toLowerCase();
+
+  // Live-action practical plate — zero AI generation cost
+  if (productionMode === 'live_plate') {
+    return {
+      recommendedModel: 'live-plate-only',
+      recommendedLabel: '实拍定稿底片 ($0 · 零 AI 改动)',
+      tier: 'practical',
+      reason: '实拍保留镜头（live_plate）：直接使用实拍原片，不产生 AI 视频算力消耗',
+      maxReferenceImages: 0,
+      supportsNativeAudio: true,
+      supportsFirstLastFrame: false,
+      needsLipSync: false,
+      estimatedCostUsd: 0,
+    };
+  }
+
+  // Hybrid Live-Action + AI V2V plate editing -> Runway Gen-4 Aleph or Kling O1
+  if (productionMode === 'hybrid_v2v' && !preferLocal) {
+    const op = String(shot.vfxOp || '');
+    const useAleph = ['relight', 'cleanup', 'weather_time', 'alt_angle'].includes(op);
+    const cap = MODEL_CAPABILITIES_2026[useAleph ? 'gen4_aleph' : 'kling-video-o1'];
+    return {
+      recommendedModel: cap.id,
+      recommendedLabel: cap.label,
+      tier: 'hybrid_v2v',
+      reason: useAleph
+        ? `实拍底片 V2V (${op})：推荐 Runway Gen-4 Aleph 原片重打光/去穿帮/改天气`
+        : `实拍底片 V2V (${op || 'set_extension'})：推荐 Kling O1 多元素编辑保留表演并扩展背景`,
+      maxReferenceImages: cap.maxReferenceImages,
+      supportsNativeAudio: Boolean(cap.supportsNativeAudio),
+      supportsFirstLastFrame: Boolean(cap.supportsFirstLastFrame),
+      needsLipSync: false,
+      estimatedCostUsd: Number(((cap.costPerSecUsd || 0.2) * durationSec).toFixed(3)),
+    };
+  }
 
   if (preferLocal) {
     const cap = MODEL_CAPABILITIES_2026['comfyui-ltx-2.5'];

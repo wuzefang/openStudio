@@ -31,6 +31,26 @@ export const PROJECT_TEMPLATES = [
     targetAudience: 'Indie AI Filmmakers · GitHub / Hacker News / Film Festivals',
   },
   {
+    id: 'tpl_hybrid_live_en',
+    category: 'Global · Hybrid',
+    name: 'Live-Action + AI Hybrid Scene (V2V & OTIO)',
+    defaultProjectTitle: 'Midnight Rooftop · Hybrid VFX',
+    badge: '2.39:1 · V2V + OTIO',
+    aspectRatio: '2.39:1',
+    formatType: 'cinema_film',
+    workspaceLens: 'cinema_series',
+    tier: 'Hybrid Film',
+    genre: 'Live-Action + AI VFX Hybrid · Anamorphic',
+    tagline:
+      'Real-world hybrid film pipeline: 1 locked live plate + 2 V2V green-screen/relight shots (Plate ↔ AI Comp Wipe QC) + 1 AI pickup bridge + Dual-Track OTIO/FCPXML.',
+    palette: ['#0A141E', '#133A2E', '#22D3EE'],
+    styleBible:
+      'ARRI Alexa 35 2.39:1 anamorphic live-action cinematography seamlessly blended with Edit-First AI V2V set extension and stormy cyan-amber relighting; preserve 100% actor micro-expressions and 35mm film grain.',
+    defaultLogline:
+      'Shot on a small soundstage with green screen and practical rain, extended into a storm-battered megacity rooftop via Edit-First V2V and dual-track DaVinci Resolve OTIO roundtrip.',
+    targetAudience: 'Film/TV Crews · VFX Supervisors · Hybrid Commercial & Drama Teams',
+  },
+  {
     id: 'tpl_comfyui_indie_en',
     category: 'Global · $0 Local',
     name: 'ComfyUI $0 Indie Short (100% Local)',
@@ -4597,8 +4617,289 @@ function buildComfyuiIndieEnBlueprint(tpl, opts, now) {
   };
 }
 
+function buildHybridLiveEnBlueprint(tpl, opts, now) {
+  const title = opts.title || tpl.defaultProjectTitle;
+  const aspectRatio = opts.aspectRatio || tpl.aspectRatio || '2.39:1';
+  const styleBible = opts.styleBible || tpl.styleBible;
+  const logline = opts.logline || tpl.defaultLogline;
+
+  const mediaFrames = [
+    { file: 'hybrid_shot_01_live.svg', code: 'S01·01', sceneLabel: 'LIVE PLATE · LOCKED ACTOR CLOSE-UP', palette: ['#0C1118', '#1C2836', '#06090F', '#E2E8F0'], motif: 'portrait', aspect: aspectRatio },
+    { file: 'hybrid_shot_02_plate.svg', code: 'S01·02·RAW', sceneLabel: 'RAW PLATE · SOUNDSTAGE GREEN SCREEN', palette: ['#0D2E1E', '#155233', '#071A11', '#4ADE80'], motif: 'portrait', aspect: aspectRatio },
+    { file: 'hybrid_shot_02_comp.svg', code: 'S01·02·V2V', sceneLabel: 'AI COMP · STORM ROOFTOP REPLACE_BG', palette: ['#071220', '#132C46', '#040912', '#22D3EE'], motif: 'harbor', aspect: aspectRatio },
+    { file: 'hybrid_shot_03_plate.svg', code: 'S01·03·RAW', sceneLabel: 'RAW PLATE · PRACTICAL TUNGSTEN HALLWAY', palette: ['#261C12', '#47311C', '#120C07', '#F59E0B'], motif: 'corridor', aspect: aspectRatio },
+    { file: 'hybrid_shot_03_comp.svg', code: 'S01·03·V2V', sceneLabel: 'AI COMP · BLUE-HOUR STORM RELIGHT', palette: ['#081426', '#163154', '#050A14', '#38BDF8'], motif: 'corridor', aspect: aspectRatio },
+    { file: 'hybrid_shot_04_pickup.svg', code: 'S01·04·AI', sceneLabel: 'AI PICKUP · LIVE-TO-AI BRIDGE TRANSITION', palette: ['#0B1324', '#1E293B', '#050912', '#A855F7'], motif: 'harbor', aspect: aspectRatio },
+    { file: 'asset_hybrid_lin.svg', code: 'CAST·01', sceneLabel: 'LIN CHEN · LEAD DETECTIVE (LIVE ACTOR)', palette: ['#0E1726', '#1E3148', '#060A12', '#22D3EE'], motif: 'portrait', aspect: '3:4' },
+  ];
+
+  const assets = [
+    {
+      id: 'asset_hybrid_lin',
+      kind: 'character',
+      name: 'Lin Chen',
+      role: 'Lead · Practical Actor Plate',
+      summary: 'Live-action lead detective in charcoal wool trench coat, wet hair, subtle rain droplets.',
+      visualAnchor: 'Preserve real actor facial likeness, wet charcoal trench coat, 50mm anamorphic bokeh, cool cyan rim light.',
+      turnaroundSpec: 'On-set gray-ball + chrome-ball lighting reference + 3-angle actor plate.',
+      outfits: ['Charcoal Trench Coat'],
+      consistencySeed: 'LIVE-ACTOR: A003_C014_PLATE',
+      ownership: 'locked',
+      previewUrl: '/media/asset_hybrid_lin.svg',
+    },
+  ];
+
+  const shots = [
+    {
+      id: 'shot_hybrid_1',
+      code: 'S01·01',
+      scene: 'INT. ROOFTOP STAIRWELL - NIGHT',
+      title: 'Lin grips the encrypted drive (Live Plate)',
+      durationSec: 4,
+      framing: 'Close-Up',
+      cameraMove: 'Handheld Micro-Drift',
+      speaker: 'Lin Chen',
+      dialogue: 'Keep the camera rolling—we only get one window before the storm hits.',
+      visualPrompt: `Live-action ARRI Alexa 35 close-up of @Lin Chen in practical wet stairwell, untouched actor performance, ${styleBible}`,
+      videoPrompt: 'Untouched live-action hero close-up plate — zero AI modification.',
+      model: 'live-plate-only',
+      castIds: ['asset_hybrid_lin'],
+      ownership: 'locked',
+      productionMode: 'live_plate',
+      sourcePlateUrl: '/media/hybrid_shot_01_live.svg',
+      sourcePlateType: 'image',
+      previewUrl: '/media/hybrid_shot_01_live.svg',
+      mediaType: 'image',
+      plateMeta: {
+        reelName: 'A003_C011',
+        timecodeIn: '01:01:12:04',
+        timecodeOut: '01:01:16:04',
+        handlesFrames: 8,
+        cameraLens: 'ARRI Alexa 35 · 50mm T1.4 Anamorphic',
+        lightingNote: 'Practical overhead sodium tube + rain mist',
+      },
+      hybridQc: { lightingMatch: true, skinFaceStable: true, edgesClean: true, grainLensMatch: true },
+      updatedAt: now,
+      qcStatus: 'pass',
+      lipSync: false,
+    },
+    {
+      id: 'shot_hybrid_2',
+      code: 'S01·02',
+      scene: 'EXT. MEGACITY ROOFTOP - STORM NIGHT',
+      title: 'Green-screen rooftop confrontation → Storm Megacity V2V',
+      durationSec: 5,
+      framing: 'Medium Wide',
+      cameraMove: 'Dolly Arc Left',
+      speaker: 'Lin Chen',
+      dialogue: 'Look past the skyline—every tower just went dark.',
+      visualPrompt: `Storm-battered neon megacity skyline with driving rain, flickering cyan billboards, wet rooftop concrete reflections, ${styleBible}`,
+      videoPrompt: 'Replace soundstage green screen with a storm-battered neon megacity skyline and rain-slick rooftop parapet.',
+      model: 'kling-video-o1',
+      castIds: ['asset_hybrid_lin'],
+      ownership: 'agent_draft',
+      productionMode: 'hybrid_v2v',
+      vfxOp: 'replace_bg',
+      vfxKeepPrompt: 'Preserve actor facial micro-expressions, trench coat wind movement, dialogue lip motion, and foreground wet guardrail.',
+      sourcePlateUrl: '/media/hybrid_shot_02_plate.svg',
+      sourcePlateType: 'image',
+      previewUrl: '/media/hybrid_shot_02_comp.svg',
+      mediaType: 'image',
+      plateMeta: {
+        reelName: 'A003_C014',
+        timecodeIn: '01:02:14:08',
+        timecodeOut: '01:02:19:08',
+        handlesFrames: 8,
+        cameraLens: 'ARRI Alexa 35 · 35mm T1.8 Anamorphic',
+        lightingNote: 'Soft cyan top sky-panel + warm practical rim from camera-left',
+      },
+      hybridQc: { lightingMatch: true, skinFaceStable: true, edgesClean: false, grainLensMatch: true },
+      updatedAt: now,
+      qcStatus: 'pending',
+      lipSync: false,
+    },
+    {
+      id: 'shot_hybrid_3',
+      code: 'S01·03',
+      scene: 'INT. SERVICE CORRIDOR - NIGHT',
+      title: 'Practical hallway sprint → Storm Blue-Hour Relight V2V',
+      durationSec: 4,
+      framing: 'Medium',
+      cameraMove: 'Steadicam Follow',
+      speaker: '',
+      dialogue: '',
+      visualPrompt: `Relight practical concrete corridor into stormy blue-hour lightning flashes through side vents while preserving running actor motion, ${styleBible}`,
+      videoPrompt: 'Relight warm tungsten hallway into cool storm blue-hour with intermittent exterior lightning through high windows.',
+      model: 'gen4_aleph',
+      castIds: ['asset_hybrid_lin'],
+      ownership: 'agent_draft',
+      productionMode: 'hybrid_v2v',
+      vfxOp: 'relight',
+      vfxKeepPrompt: 'Keep exact actor gait, wet coat highlights, concrete wall geometry, and Steadicam camera motion.',
+      sourcePlateUrl: '/media/hybrid_shot_03_plate.svg',
+      sourcePlateType: 'image',
+      previewUrl: '/media/hybrid_shot_03_comp.svg',
+      mediaType: 'image',
+      plateMeta: {
+        reelName: 'A003_C019',
+        timecodeIn: '01:04:02:12',
+        timecodeOut: '01:04:06:12',
+        handlesFrames: 8,
+        cameraLens: 'ARRI Alexa 35 · 28mm T2.0',
+        lightingNote: 'Original tungsten practicals → match 5600K storm flash',
+      },
+      hybridQc: { lightingMatch: false, skinFaceStable: true, edgesClean: true, grainLensMatch: false },
+      updatedAt: now,
+      qcStatus: 'pending',
+      lipSync: false,
+    },
+    {
+      id: 'shot_hybrid_4',
+      code: 'S01·04',
+      scene: 'EXT. HELIPAD BRIDGE - NIGHT',
+      title: 'Live-to-AI bridge pickup shot (No crew re-shoot)',
+      durationSec: 4,
+      framing: 'Wide',
+      cameraMove: 'Whip Crane Up',
+      speaker: '',
+      dialogue: '',
+      visualPrompt: `Seamless transition bridging outgoing hallway exit frame into wide stormy megacity helipad aerial reveal, ${styleBible}`,
+      videoPrompt: 'Smoothly bridge the outgoing live-action frame into a sweeping crane reveal over the rain-swept helipad.',
+      model: 'kling-video-o1',
+      castIds: ['asset_hybrid_lin'],
+      ownership: 'agent_draft',
+      productionMode: 'ai_pickup',
+      vfxOp: 'live_bridge',
+      sourcePlateUrl: '/media/hybrid_shot_03_comp.svg',
+      sourcePlateType: 'image',
+      previewUrl: '/media/hybrid_shot_04_pickup.svg',
+      endFrameUrl: '/media/hybrid_shot_02_comp.svg',
+      mediaType: 'image',
+      updatedAt: now,
+      qcStatus: 'pending',
+      lipSync: false,
+    },
+  ];
+
+  const scriptMd = `# EP01 · ${title} (Live-Action + AI Hybrid)\n\n### SCENE 1 · INT. ROOFTOP STAIRWELL - NIGHT [LIVE PLATE]\nLIN CHEN grips the encrypted drive in a rain-soaked stairwell.\nLIN CHEN: "Keep the camera rolling—we only get one window before the storm hits."\n\n### SCENE 2 · EXT. MEGACITY ROOFTOP - STORM NIGHT [HYBRID V2V · REPLACE_BG]\nSoundstage green-screen plate extended via Edit-First V2V into a storm-battered megacity skyline.\nLIN CHEN: "Look past the skyline—every tower just went dark."\n\n### SCENE 3 · INT. SERVICE CORRIDOR - NIGHT [HYBRID V2V · RELIGHT]\nPractical Steadicam corridor sprint relit to stormy blue-hour lightning.\n\n### SCENE 4 · EXT. HELIPAD BRIDGE - NIGHT [AI PICKUP · LIVE BRIDGE]\nAI bridge shot stitched from adjacent live plates so the crew avoids a costly pickup day.\n`;
+
+  const canvasNodes = [
+    { id: 'node_hyb_script', type: 'script', title: 'Hybrid Breakdown', subtitle: '4 shots · Live + V2V + Pickup', x: 40, y: 120, ownership: 'user_edited', status: 'done', data: { prompt: scriptMd } },
+    ...shots.map((s, i) => ({
+      id: `node_${s.id}`,
+      type: 'shot',
+      title: `${s.code} ${s.title}`,
+      subtitle: `${s.durationSec}s · ${s.productionMode} · ${s.model}`,
+      x: 380 + i * 330,
+      y: 120,
+      refId: s.id,
+      ownership: s.ownership,
+      status: s.ownership === 'locked' ? 'done' : 'idle',
+      data: {
+        prompt: s.visualPrompt,
+        model: s.model,
+        mode: s.productionMode === 'hybrid_v2v' ? 'video-to-video' : 'image-to-video',
+        durationSec: s.durationSec,
+        previewUrl: s.previewUrl,
+        takeHistory:
+          s.sourcePlateUrl && s.sourcePlateUrl !== s.previewUrl
+            ? [
+                { id: `take_${s.id}_raw`, label: 'Raw Live Plate (V1)', previewUrl: s.sourcePlateUrl, model: 'camera-raw', costUsd: 0, createdAt: now },
+                { id: `take_${s.id}_v2v`, label: `AI Comp (${s.vfxOp})`, previewUrl: s.previewUrl, model: s.model, costUsd: 0.72, createdAt: now },
+              ]
+            : [],
+        activeTakeIndex: s.sourcePlateUrl && s.sourcePlateUrl !== s.previewUrl ? 1 : 0,
+      },
+    })),
+    { id: 'node_hyb_out', type: 'output', title: 'Dual-Track NLE', subtitle: 'OTIO / FCPXML (V1 Plate + V2 AI)', x: 1720, y: 120, ownership: 'agent_draft', status: 'idle' },
+  ];
+
+  const canvasEdges = [
+    { id: 'e_hyb_1', from: 'node_hyb_script', to: 'node_shot_hybrid_1', kind: 'sequence' },
+    { id: 'e_hyb_2', from: 'node_shot_hybrid_1', to: 'node_shot_hybrid_2', kind: 'sequence' },
+    { id: 'e_hyb_3', from: 'node_shot_hybrid_2', to: 'node_shot_hybrid_3', kind: 'sequence' },
+    { id: 'e_hyb_4', from: 'node_shot_hybrid_3', to: 'node_shot_hybrid_4', kind: 'sequence' },
+    { id: 'e_hyb_5', from: 'node_shot_hybrid_4', to: 'node_hyb_out', kind: 'sequence' },
+  ];
+
+  return {
+    template: tpl,
+    mediaFrames,
+    projectMeta: {
+      title,
+      subtitle: `${tpl.badge} · ${tpl.genre}`,
+      aspectRatio,
+      formatType: 'cinema_film',
+      workspaceLens: 'cinema_series',
+      tier: opts.tier || tpl.tier,
+      genre: opts.genre || tpl.genre,
+      styleBible,
+      coverUrl: '/media/hybrid_shot_02_comp.svg',
+      targetEpisodes: 1,
+      isDemoTemplate: true,
+    },
+    bible: {
+      logline,
+      targetAudience: tpl.targetAudience,
+      distributionChannels: ['OpenTimelineIO (.otio)', 'DaVinci Resolve Dual-Track FCPXML', 'AI-VFX Pull Sheet (CSV)'],
+      episodePlanCount: 1,
+      targetRuntimeSec: 17,
+      worldBible: 'Live-Action + AI Hybrid Film Pipeline: actors shot practically, environments & lighting transformed via Edit-First V2V, delivered on V1/V2 tracks.',
+      visualBible: styleBible,
+      colorPalette: tpl.palette,
+      complianceNotes: 'Locked live_plate shots are strictly protected from AI modification; sourcePlateUrl is preserved non-destructively on all V2V shots.',
+      relationships: [],
+      beats: [],
+    },
+    episode: {
+      id: 'ep_01',
+      code: 'EP01',
+      title,
+      arc: 'Live-Action + AI Hybrid Scene',
+      productionTier: 'premium',
+      reviewStatus: 'draft',
+      estimatedCostUsd: 1.92,
+      primaryLocation: 'Soundstage + Megacity Rooftop',
+      logline,
+      subtitleStyle: 'cinema',
+      colorGrade: 'ARRI LogC4 · Cyan & Amber Storm',
+      consistencyLock: { locked: true, characterIds: ['asset_hybrid_lin'], sceneIds: [], stylePrompt: styleBible },
+      scriptMd,
+      breakdown: [
+        { sceneNumber: '1', heading: 'INT. ROOFTOP STAIRWELL - NIGHT', location: 'Stairwell', timeOfDay: 'NIGHT', cast: ['Lin Chen'], props: ['Encrypted Drive'], vfx: 'None (Live Plate)', sound: 'Rain + Breath' },
+        { sceneNumber: '2', heading: 'EXT. MEGACITY ROOFTOP - STORM NIGHT', location: 'Soundstage Green Screen', timeOfDay: 'NIGHT', cast: ['Lin Chen'], props: ['Guardrail'], vfx: 'replace_bg (Kling O1 V2V)', sound: 'Storm Wind' },
+      ],
+      shots,
+      canvasNodes,
+      canvasEdges,
+      audioClips: [],
+      updatedAt: now,
+    },
+    assets,
+    skills: [
+      {
+        id: 'hybrid-v2v-guardrails',
+        name: 'Hybrid Live-Action + V2V Guardrails',
+        scope: 'storyboard & vfx',
+        enabled: true,
+        description: 'Protects live_plate shots, preserves raw sourcePlateUrl, and enforces Edit-First V2V prompts.',
+        content: '# Skill: Live-Action + AI Hybrid\n\n- Never overwrite `locked` live plates.\n- Always keep `sourcePlateUrl` intact for Wipe QC and Dual-Track OTIO/FCPXML export.',
+      },
+    ],
+    jobs: [],
+    welcomeMessage: {
+      id: 'msg_welcome',
+      role: 'assistant',
+      content: `Loaded **${title}** — **Live-Action + AI Hybrid** showcase.\n\n- **S01·01** is a \`locked\` live plate (\`$0\`).\n- **S01·02 & S01·03** have separate Raw Plates & AI Comps ready for the **Plate ↔ AI Wipe Slider** and **Dual-Track OTIO / FCPXML** export.`,
+      traces: [{ tool: 'template_blueprint', summary: 'Loaded tpl_hybrid_live_en (Live-Action + AI Hybrid)', status: 'ok' }],
+      createdAt: now,
+    },
+  };
+}
+
 const TEMPLATE_BUILDERS = {
   tpl_cyberpunk_noir_en: buildCyberpunkNoirEnBlueprint,
+  tpl_hybrid_live_en: buildHybridLiveEnBlueprint,
   tpl_comfyui_indie_en: buildComfyuiIndieEnBlueprint,
   tpl_commercial_tvc: buildCommercialTvcBlueprint,
   tpl_music_mv: buildMusicMvBlueprint,
@@ -4634,7 +4935,38 @@ export function buildTemplateSeedData(templateId, options = {}) {
         : undefined,
   };
 
-  return builder(tpl, cleanOpts, now);
+  const seed = builder(tpl, cleanOpts, now);
+  if (!seed.providers || typeof seed.providers !== 'object') {
+    seed.providers = {
+      llmBaseUrl: 'https://api.openai.com/v1',
+      llmModel: 'gpt-4o-mini',
+      llmApiKey: '',
+      defaultImageModel: 'Seedream 5.0',
+      defaultVideoModel: resolvedId === 'tpl_comfyui_indie_en' ? 'comfyui-ltx-2.5' : 'Seedance 2.6 Pro',
+      defaultTtsModel: 'MiniMax Speech-02',
+      comfyUiUrl: 'http://127.0.0.1:8188',
+      budgetCapUsd: resolvedId === 'tpl_comfyui_indie_en' ? 0 : 25.0,
+    };
+  }
+  if (typeof seed.memoryMd !== 'string') {
+    seed.memoryMd = `# Director Memory · ${seed.projectMeta?.title || tpl.name}\n\n- Visual Bible: ${seed.projectMeta?.styleBible || tpl.styleBible || ''}\n- Never overwrite \`locked\` shots or assets.\n`;
+  }
+  if (seed.episode && Array.isArray(seed.episode.breakdown)) {
+    seed.episode.breakdown = seed.episode.breakdown.map((row, idx) => ({
+      id: row.id || `bd_${idx + 1}`,
+      sceneCode: row.sceneCode || `SC-${String(row.sceneNumber || idx + 1).padStart(2, '0')}`,
+      ...row,
+    }));
+  }
+  if (seed.episode && Array.isArray(seed.episode.shots)) {
+    seed.episode.shots = seed.episode.shots.map((s) => ({
+      audioNote: '',
+      notes: '',
+      transition: 'cut',
+      ...s,
+    }));
+  }
+  return seed;
 }
 
 /**

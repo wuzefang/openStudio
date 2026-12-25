@@ -127,6 +127,37 @@ export interface DailiesNote {
   createdAt: string;
 }
 
+export type ShotProductionMode = 'live_plate' | 'hybrid_v2v' | 'pure_ai' | 'ai_pickup';
+
+export type HybridVfxOp =
+  | 'replace_bg'
+  | 'set_extension'
+  | 'relight'
+  | 'weather_time'
+  | 'cleanup'
+  | 'add_extras'
+  | 'alt_angle'
+  | 'face_age'
+  | 'live_bridge';
+
+export interface PlateMetadata {
+  reelName?: string;
+  timecodeIn?: string;
+  timecodeOut?: string;
+  handlesFrames?: number;
+  cameraLens?: string;
+  colorSpace?: string;
+  lightingNote?: string;
+  lightingRefUrl?: string;
+}
+
+export interface HybridQcChecklist {
+  lightingMatch?: boolean;
+  skinFaceStable?: boolean;
+  edgesClean?: boolean;
+  grainLensMatch?: boolean;
+}
+
 export interface Shot {
   id: string;
   code: string;
@@ -159,6 +190,14 @@ export interface Shot {
   dirtyAt?: string;
   previz?: PrevizBlocking;
   dailiesNotes?: DailiesNote[];
+  // Live-Action + AI Hybrid Production Fields
+  productionMode?: ShotProductionMode;
+  sourcePlateUrl?: string;
+  sourcePlateType?: 'video' | 'image' | string;
+  plateMeta?: PlateMetadata;
+  vfxOp?: HybridVfxOp;
+  vfxKeepPrompt?: string;
+  hybridQc?: HybridQcChecklist;
 }
 
 export interface SceneBreakdown {

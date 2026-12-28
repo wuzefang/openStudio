@@ -432,6 +432,220 @@ export function hydrateEpisodeIfEmpty(ep, defaultVideoModel = 'Seedance 1.5 Pro'
   return ep;
 }
 
+export const SCENE_PRODUCTION_ROUTES = Object.freeze([
+  { id: 'pure_ai', label: '纯 AI 制作', shotMode: 'pure_ai', vfxOp: undefined },
+  { id: 'white_stage_hybrid', label: '白棚混制', shotMode: 'hybrid_v2v', vfxOp: 'replace_bg' },
+  { id: 'green_screen_hybrid', label: '绿幕混制', shotMode: 'hybrid_v2v', vfxOp: 'replace_bg' },
+  { id: 'set_extension', label: '实景扩景', shotMode: 'hybrid_v2v', vfxOp: 'set_extension' },
+  { id: 'live_plate', label: '纯实拍', shotMode: 'live_plate', vfxOp: undefined },
+]);
+
+export function mapSceneRouteToShotConfig(routeMode = 'pure_ai') {
+  return SCENE_PRODUCTION_ROUTES.find((r) => r.id === routeMode) || SCENE_PRODUCTION_ROUTES[0];
+}
+
+/**
+ * Industry 8-Color Breakdown extraction for a scene (Cast, Props, Wardrobe, Set Dressing, VFX, Sound, Stunts, Notes).
+ */
+export function extractScene8ColorElements(scene = {}, assets = []) {
+  const existing = scene?.elements8;
+  const text = `${scene.heading || ''} ${scene.location || ''} ${scene.summary || ''} ${scene.body || ''}`;
+  const cast = Array.isArray(existing?.cast)
+    ? existing.cast
+    : Array.isArray(scene.cast)
+      ? [...scene.cast]
+      : [];
+  const props = Array.isArray(existing?.props)
+    ? existing.props
+    : Array.isArray(scene.props)
+      ? [...scene.props]
+      : [];
+
+  const uniq = (arr) => Array.from(new Set(arr.map((s) => String(s || '').trim()).filter(Boolean)));
+  const extractMatches = (re) => {
+    const out = [];
+    let m;
+    while ((m = re.exec(text)) !== null) {
+      if (m[0]) out.push(m[0].trim());
+    }
+    return uniq(out);
+  };
+
+  const wardrobe = Array.isArray(existing?.wardrobe)
+    ? existing.wardrobe
+    : uniq([
+        ...extractMatches(/(?:黑|白|红|蓝|灰|湿透|战损|古装|铠甲|长袍|西装|礼服|风衣|大衣|披风|斗篷|制服|官服|道袍|戏服)[^\s，。；、,.;!?]{0,4}/g),
+        ...(Array.isArray(assets)
+          ? assets
+              .filter((a) => a.kind === 'character' && cast.includes(a.name))
+              .flatMap((a) => (a.outfitVariants || []).filter((o) => (o.sceneCodes || []).includes(scene.sceneCode)).map((o) => `${a.name}:${o.name}`))
+          : []),
+      ]).slice(0, 8);
+
+  const setDressing = Array.isArray(existing?.setDressing)
+    ? existing.setDressing
+    : uniq([
+        scene.location ? `${scene.intExt ? `${scene.intExt}/` : ''}${scene.location}` : '',
+        ...extractMatches(/(?:霓虹|路灯|大雨|暴雨|大雪|雾气|烛火|废墟|客栈|码头|宫殿|酒楼|船舱|街道|屋顶|绿幕|白棚)/g),
+      ]).slice(0, 6);
+
+  const vfx = Array.isArray(existing?.vfx)
+    ? existing.vfx
+    : uniq([
+        ...(scene.vfx ? [scene.vfx] : []),
+        ...extractMatches(/(?:特效|法术|魔法|火焰|雷电|爆炸|飞船|巨兽|坍塌|扩景|换景|威亚|绿幕|白棚|重打光|机甲|航拍全景)/g),
+      ]).slice(0, 6);
+
+  const sound = Array.isArray(existing?.sound)
+    ? existing.sound
+    : uniq([
+        ...(scene.sound ? [scene.sound] : []),
+        ...extractMatches(/(?:雷声|雨声|风声|脚步声|枪声|警笛|电话铃|心跳|爆炸声|剑鸣|海浪|钟声|配乐)/g),
+      ]).slice(0, 6);
+
+  const stunts = Array.isArray(existing?.stunts)
+    ? existing.stunts
+    : extractMatches(/(?:打斗|搏斗|追逐|跳楼|坠落|飞身|吊威亚|爆破|飙车|翻滚|剑斗|武打|刺杀)/g).slice(0, 6);
+
+  const notes = Array.isArray(existing?.notes)
+    ? existing.notes
+    : scene.scriptDirty
+      ? ['剧本飞页已修订，待同步下游镜头']
+      : [];
+
+  return {
+    cast: uniq(cast),
+    props: uniq(props),
+    wardrobe,
+    setDressing,
+    vfx,
+    sound,
+    stunts,
+    notes,
+  };
+}
+
+export function recommendSceneProductionRoute(scene = {}, sceneShots = []) {
+  const explicit = scene?.productionMode;
+  if (explicit && SCENE_PRODUCTION_ROUTES.some((r) => r.id === explicit)) {
+    return explicit;
+  }
+  const text = `${scene.heading || ''} ${scene.location || ''} ${scene.summary || ''} ${scene.body || ''} ${scene.vfx || ''}`.toLowerCase();
+  if (/白棚|苹果箱|折叠桌|white stage/.test(text)) return 'white_stage_hybrid';
+  if (/绿幕|蓝幕|green screen|chroma/.test(text)) return 'green_screen_hybrid';
+  if (/扩景|威亚|穿帮|横店|实景延伸|set extension|wire/.test(text)) return 'set_extension';
+  if (Array.isArray(sceneShots) && sceneShots.length > 0) {
+    if (sceneShots.some((s) => s.productionMode === 'hybrid_v2v')) return 'set_extension';
+    if (sceneShots.every((s) => s.productionMode === 'live_plate')) return 'live_plate';
+  }
+  if (/实拍|live plate/.test(text)) return 'live_plate';
+  return 'pure_ai';
+}
+
+/**
+ * Builds the Film Production Routing Board (顺场表路由中枢):
+ * per-scene 8-color breakdown + production route + shot counts + call sheet markdown.
+ */
+export function buildSceneRoutingBoard(episodes = [], assets = []) {
+  const routes = [];
+  const counts = {
+    pure_ai: 0,
+    white_stage_hybrid: 0,
+    green_screen_hybrid: 0,
+    set_extension: 0,
+    live_plate: 0,
+  };
+
+  for (const ep of Array.isArray(episodes) ? episodes : []) {
+    const scenes =
+      Array.isArray(ep.scenes) && ep.scenes.length > 0
+        ? ep.scenes
+        : (ep.breakdown || []).map((b, idx) => ({
+            id: b.id || `sc_${ep.id}_${idx + 1}`,
+            episodeId: ep.id,
+            sceneNumber: idx + 1,
+            sceneCode: b.sceneCode || `${ep.code}-${idx + 1}`,
+            heading: b.heading || b.location || `场${idx + 1}`,
+            location: b.location || b.heading || '未命名场景',
+            intExt: b.intExt || '内',
+            timeOfDay: b.timeOfDay || '日',
+            summary: b.summary || '',
+            body: '',
+            cast: b.cast || [],
+            props: b.props || [],
+            vfx: b.vfx || '',
+            sound: b.sound || '',
+            productionMode: b.productionMode,
+            elements8: b.elements8,
+            scriptDirty: Boolean(b.scriptDirty),
+          }));
+
+    for (const sc of scenes) {
+      const sceneShots = (ep.shots || []).filter(
+        (s) => s.sceneId === sc.id || (sc.sceneCode && s.scene && s.scene.includes(sc.sceneCode))
+      );
+      const productionMode = recommendSceneProductionRoute(sc, sceneShots);
+      counts[productionMode] = (counts[productionMode] || 0) + 1;
+      const elements8 = extractScene8ColorElements(sc, assets);
+      const lockedShotCount = sceneShots.filter((s) => s.ownership === 'locked').length;
+      const dirtyShotCount = sceneShots.filter((s) => Boolean(s.dirtyReason)).length;
+      const totalDurationSec = Number(
+        sceneShots.reduce((acc, s) => acc + Math.max(0, Number(s.durationSec || 0)), 0).toFixed(1)
+      );
+
+      routes.push({
+        sceneId: sc.id,
+        episodeId: ep.id,
+        episodeCode: ep.code,
+        sceneCode: sc.sceneCode,
+        heading: sc.heading || `${sc.intExt || ''}/${sc.timeOfDay || ''} · ${sc.location || ''}`,
+        location: sc.location || sc.heading || '未命名场景',
+        intExt: sc.intExt || '',
+        timeOfDay: sc.timeOfDay || '',
+        productionMode,
+        scriptDirty: Boolean(sc.scriptDirty),
+        shotCount: sceneShots.length,
+        lockedShotCount,
+        dirtyShotCount,
+        totalDurationSec,
+        elements8,
+      });
+    }
+  }
+
+  const totalScenes = routes.length;
+  const aiOrHybrid =
+    counts.pure_ai + counts.white_stage_hybrid + counts.green_screen_hybrid + counts.set_extension;
+
+  return {
+    routes,
+    summary: {
+      totalScenes,
+      counts,
+      aiOrHybridPct: totalScenes > 0 ? Math.round((aiOrHybrid / totalScenes) * 100) : 0,
+      dirtySceneCount: routes.filter((r) => r.scriptDirty || r.dirtyShotCount > 0).length,
+    },
+  };
+}
+
+export function buildCallSheetMarkdown(project = {}, routingBoard = { routes: [], summary: {} }) {
+  const modeLabel = (id) => SCENE_PRODUCTION_ROUTES.find((r) => r.id === id)?.label || id;
+  const lines = [
+    `# 日通告与顺场分流单 · 《${project.title || 'OpenStudio'}》`,
+    '',
+    `总场次：**${routingBoard.routes.length}** · 纯AI：**${routingBoard.summary?.counts?.pure_ai || 0}** · 白棚混制：**${routingBoard.summary?.counts?.white_stage_hybrid || 0}** · 绿幕混制：**${routingBoard.summary?.counts?.green_screen_hybrid || 0}** · 实景扩景：**${routingBoard.summary?.counts?.set_extension || 0}** · 纯实拍：**${routingBoard.summary?.counts?.live_plate || 0}**`,
+    '',
+    '| 集/场次 | 场景与内外日夜 | 制作路由 | 镜头数 | 角色 | 服装/道具 | 特效/动作 | 飞页状态 |',
+    '| :--- | :--- | :---: | :---: | :--- | :--- | :--- | :---: |',
+    ...routingBoard.routes.map((r) => {
+      const wardProps = [...(r.elements8.wardrobe || []), ...(r.elements8.props || [])].slice(0, 4).join('、') || '—';
+      const vfxStunt = [...(r.elements8.vfx || []), ...(r.elements8.stunts || [])].slice(0, 4).join('、') || '—';
+      return `| ${r.episodeCode} · ${r.sceneCode} | ${r.intExt ? `${r.intExt}/${r.timeOfDay} · ` : ''}${r.location} | ${modeLabel(r.productionMode)} | ${r.shotCount}镜 (${r.totalDurationSec}s) | ${r.elements8.cast.join('、') || '—'} | ${wardProps} | ${vfxStunt} | ${r.scriptDirty ? '⚠ 飞页修订' : '正常'} |`;
+    }),
+  ];
+  return lines.join('\n');
+}
+
 /**
  * Stripboard (顺场表): aggregates scenes across all 100 episodes by location & lighting
  * so production teams reuse locked 3D sets, scene anchors, and cast outfits maximally.

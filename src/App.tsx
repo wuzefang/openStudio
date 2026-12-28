@@ -1048,6 +1048,9 @@ export default function App() {
         | 'ffmpeg'
         | 'images'
         | 'audio'
+        | 'audio_stems'
+        | 'camera_dispatch'
+        | 'blender_script'
         | 'jianying'
         | 'fcpxml'
         | 'otio'
@@ -1057,10 +1060,11 @@ export default function App() {
         | 'lookbook'
         | 'stripboard_grouped'
         | 'nle_markers'
-        | 'bible_pack'
+        | 'bible_pack',
+      options?: { burnSubtitles?: boolean; useShowLut?: boolean; watermarkText?: string }
     ) => {
       showToast(`正在导出 ${format.toUpperCase()}…`);
-      const res = await api.exportDeliverable(format);
+      const res = await api.exportDeliverable(format, options);
       if (res.state) setState(res.state);
       const result = res.result || {};
       const outPath = result.path || result.filePath || null;
@@ -1080,9 +1084,11 @@ export default function App() {
         );
       }
       return {
+        ok: result.ok !== false,
         path: outPath || undefined,
         downloadUrl: dlUrl || undefined,
         note: result.note || result.error,
+        error: result.error,
       };
     },
     [showToast]
@@ -2485,11 +2491,25 @@ export default function App() {
               nodeCount={(activeEpisode.canvasNodes || []).length}
               exportsList={exportHistory}
               exportsDir={exportsDir || `${state.project.workspaceDir}\\exports`}
+              showLutName={state.project.showLutName}
+              showLutSize={state.project.showLutSize}
               loading={exportHistoryLoading}
               onRefresh={refreshExportHistory}
-              onExportDeliverable={async (fmt) => {
-                const res = await handleExportDeliverable(fmt);
+              onExportDeliverable={async (fmt, opts) => {
+                const res = await handleExportDeliverable(fmt, opts);
                 await refreshExportHistory();
+                return res;
+              }}
+              onUploadShowLut={async (fileName, content) => {
+                const res = await api.uploadShowLut({ fileName, content });
+                if (res.state) setState(res.state);
+                showToast(`已挂载全剧 Show LUT：${res.lut?.fileName || fileName}`);
+                return res;
+              }}
+              onClearShowLut={async () => {
+                const res = await api.uploadShowLut({ clear: true });
+                if (res.state) setState(res.state);
+                showToast('已移除全剧 Show LUT');
                 return res;
               }}
               onImportNle={async (fileName, content) => {

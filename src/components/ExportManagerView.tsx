@@ -1,8 +1,10 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
   AlertCircle,
+  Box,
   CheckCircle2,
   ClipboardList,
+  Compass,
   Download,
   Eye,
   FileCode2,
@@ -14,9 +16,12 @@ import {
   Loader2,
   type LucideIcon,
   Music,
+  Palette,
   RefreshCw,
   Scissors,
+  Shield,
   ShieldCheck,
+  Sliders,
   Trash2,
   Upload,
   X,
@@ -29,6 +34,9 @@ export type DeliverableFormat =
   | 'ffmpeg'
   | 'images'
   | 'audio'
+  | 'audio_stems'
+  | 'camera_dispatch'
+  | 'blender_script'
   | 'jianying'
   | 'fcpxml'
   | 'otio'
@@ -47,9 +55,16 @@ export interface ExportManagerViewProps {
   nodeCount: number;
   exportsList: ExportRecord[];
   exportsDir: string;
+  showLutName?: string;
+  showLutSize?: number;
   loading?: boolean;
   onRefresh: () => Promise<void>;
-  onExportDeliverable: (format: DeliverableFormat) => Promise<any>;
+  onExportDeliverable: (
+    format: DeliverableFormat,
+    options?: { useShowLut?: boolean; watermarkText?: string }
+  ) => Promise<any>;
+  onUploadShowLut?: (fileName: string, content: string) => Promise<any>;
+  onClearShowLut?: () => Promise<any>;
   onImportNle?: (fileName: string, content: string) => Promise<any>;
   onCompileDraftAnimatic?: () => Promise<any>;
   onDeleteExport: (id: string) => Promise<void>;
@@ -199,6 +214,36 @@ const EXPORT_CARDS: ExportCardSpec[] = [
     icon: Music,
     format: 'audio',
   },
+  {
+    id: 'audio_stems',
+    titleZh: '4 轨专业声音 Stems',
+    titleEn: '4-Track Audio Stems (48k/24b)',
+    descZh: 'DX 对白 + Foley + 环境音 + BGM + FullMix 48kHz/24-bit WAV',
+    descEn: 'Separate 48kHz 24-bit PCM WAV stems for Fairlight / Pro Tools',
+    badge: '48K WAV',
+    icon: Sliders,
+    format: 'audio_stems',
+  },
+  {
+    id: 'camera_dispatch',
+    titleZh: '现场机位调度包',
+    titleEn: 'On-Set Camera Dispatch Pack',
+    descZh: '每镜 2D 俯视机位/FOV 站位图、焦段、绿幕与打光通告 (HTML/PDF)',
+    descEn: 'Printable HTML/PDF blocking diagrams, lens FOV & lighting notes',
+    badge: 'DISPATCH',
+    icon: Compass,
+    format: 'camera_dispatch',
+  },
+  {
+    id: 'blender_script',
+    titleZh: 'Blender 3D 机位脚本 (Beta)',
+    titleEn: 'Blender Camera Script (Beta)',
+    descZh: '生成 Blender 4.x Python 机位与 24fps 时间线标记（建议 3D 组复核）',
+    descEn: 'Blender 4.x bpy camera & marker script (Beta · verify crop/scale)',
+    badge: 'BETA .PY',
+    icon: Box,
+    format: 'blender_script',
+  },
 ];
 
 const FORMAT_LABELS: Record<string, string> = {
@@ -207,6 +252,9 @@ const FORMAT_LABELS: Record<string, string> = {
   draft_animatic: 'Draft Animatic',
   images: 'Image Pack',
   audio: 'Audio Mix MP3',
+  audio_stems: '4-Track Stems (48k/24b)',
+  camera_dispatch: 'Camera Dispatch Pack',
+  blender_script: 'Blender Script (Beta)',
   jianying: 'CapCut / 剪映',
   fcpxml: 'Dual-Track FCPXML',
   otio: 'OpenTimelineIO (.otio)',
@@ -260,9 +308,13 @@ export const ExportManagerView: React.FC<ExportManagerViewProps> = ({
   nodeCount,
   exportsList,
   exportsDir,
+  showLutName,
+  showLutSize,
   loading = false,
   onRefresh,
   onExportDeliverable,
+  onUploadShowLut,
+  onClearShowLut,
   onImportNle,
   onCompileDraftAnimatic,
   onDeleteExport,
@@ -270,8 +322,13 @@ export const ExportManagerView: React.FC<ExportManagerViewProps> = ({
 }) => {
   const { t } = useI18n();
   const nleInputRef = useRef<HTMLInputElement | null>(null);
+  const lutInputRef = useRef<HTMLInputElement | null>(null);
   const [busyCardId, setBusyCardId] = useState<string | null>(null);
   const [importingNle, setImportingNle] = useState(false);
+  const [uploadingLut, setUploadingLut] = useState(false);
+  const [useShowLut, setUseShowLut] = useState(true);
+  const [watermarkEnabled, setWatermarkEnabled] = useState(false);
+  const [watermarkText, setWatermarkText] = useState('CONFIDENTIAL SCREENER');
   const [refreshing, setRefreshing] = useState(false);
   const [deletingId, setDeletingId] = useState<string | null>(null);
   const [revealingKey, setRevealingKey] = useState<string | null>(null);
@@ -326,6 +383,34 @@ export const ExportManagerView: React.FC<ExportManagerViewProps> = ({
     }
   };
 
+  const handleLutFileSelected = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file || !onUploadShowLut) return;
+    setUploadingLut(true);
+    setNotice(null);
+    try {
+      const content = await file.text();
+      const res = await onUploadShowLut(file.name, content);
+      if (res?.ok === false) {
+        setNotice({ tone: 'err', text: res.error || t('LUT 解析失败', 'Invalid .cube LUT') });
+      } else {
+        setUseShowLut(true);
+        setNotice({
+          tone: 'ok',
+          text: t(
+            `已挂载全剧 Show LUT：${res?.lut?.fileName || file.name} (${res?.lut?.size || 0}³ 3D LUT)`,
+            `Attached Show LUT: ${res?.lut?.fileName || file.name}`
+          ),
+        });
+      }
+    } catch (err) {
+      setNotice({ tone: 'err', text: (err as Error).message || t('上传 .cube LUT 失败', 'LUT upload failed') });
+    } finally {
+      setUploadingLut(false);
+    }
+  };
+
   const handleTriggerCard = async (card: ExportCardSpec) => {
     if (busyCardId) return;
     if (card.isAnimatic && !onCompileDraftAnimatic) return;
@@ -333,9 +418,16 @@ export const ExportManagerView: React.FC<ExportManagerViewProps> = ({
     setNotice(null);
     const title = t(card.titleZh, card.titleEn);
     try {
+      const exportOpts =
+        card.format === 'ffmpeg'
+          ? {
+              useShowLut: Boolean(useShowLut && showLutName),
+              watermarkText: watermarkEnabled ? watermarkText.trim() || 'CONFIDENTIAL SCREENER' : '',
+            }
+          : undefined;
       const res = card.isAnimatic
         ? await onCompileDraftAnimatic!()
-        : await onExportDeliverable(card.format!);
+        : await onExportDeliverable(card.format!, exportOpts);
       const errMsg = res?.error || res?.result?.error;
       if (res?.ok === false || res?.result?.ok === false) {
         setNotice({ tone: 'err', text: errMsg || `${title} ${t('导出失败', 'export failed')}` });
@@ -485,7 +577,105 @@ export const ExportManagerView: React.FC<ExportManagerViewProps> = ({
           </div>
         )}
 
-        {/* 6 Crisp 1-Click Export Cards */}
+        {/* Show LUT (.cube) & Forensic Watermark Master Controls */}
+        <div
+          className="surface-card"
+          data-testid="delivery-color-security-bar"
+          style={{
+            padding: '10px 14px',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            gap: 14,
+            flexWrap: 'wrap',
+          }}
+        >
+          <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 12.5, fontWeight: 600 }}>
+              <Palette size={14} />
+              {t('全剧 Show LUT (.cube)', 'Show LUT (.cube)')}
+            </span>
+            {onUploadShowLut && (
+              <>
+                <input
+                  ref={lutInputRef}
+                  data-testid="show-lut-file-input"
+                  type="file"
+                  accept=".cube"
+                  style={{ display: 'none' }}
+                  onChange={(e) => void handleLutFileSelected(e)}
+                />
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  disabled={uploadingLut}
+                  onClick={() => lutInputRef.current?.click()}
+                >
+                  {uploadingLut ? <Loader2 size={12} className="studio-spin" /> : <Upload size={12} />}
+                  {showLutName ? t('更换 .cube', 'Replace .cube') : t('挂载 .cube LUT', 'Attach .cube LUT')}
+                </button>
+              </>
+            )}
+            {showLutName ? (
+              <label style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 12 }}>
+                <input
+                  type="checkbox"
+                  checked={useShowLut}
+                  onChange={(e) => setUseShowLut(e.target.checked)}
+                />
+                <span
+                  className="runtime-pill mono"
+                  data-testid="active-lut-pill"
+                  style={{ fontSize: 11, whiteSpace: 'nowrap', flexShrink: 0 }}
+                >
+                  {showLutName}
+                  {showLutSize ? ` · ${showLutSize}³` : ''}
+                </span>
+                {onClearShowLut && (
+                  <button
+                    type="button"
+                    className="btn btn-ghost btn-icon"
+                    style={{ width: 20, height: 20, padding: 0 }}
+                    title={t('移除 Show LUT', 'Clear Show LUT')}
+                    onClick={() => void onClearShowLut()}
+                  >
+                    <X size={11} />
+                  </button>
+                )}
+              </label>
+            ) : (
+              <span style={{ fontSize: 11.5, color: 'var(--ink-tertiary)' }}>
+                {t('未挂载（MP4 母带导出时自动套用 FFmpeg lut3d）', 'None attached (applied via FFmpeg lut3d on MP4 export)')}
+              </span>
+            )}
+          </div>
+
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+            <label style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 12.5, cursor: 'pointer' }}>
+              <input
+                type="checkbox"
+                data-testid="export-watermark-toggle"
+                checked={watermarkEnabled}
+                onChange={(e) => setWatermarkEnabled(e.target.checked)}
+              />
+              <Shield size={13} />
+              <span>{t('成片烧录取证水印', 'Burn Forensic Watermark')}</span>
+            </label>
+            {watermarkEnabled && (
+              <input
+                type="text"
+                className="input"
+                data-testid="export-watermark-input"
+                value={watermarkText}
+                onChange={(e) => setWatermarkText(e.target.value)}
+                placeholder={t('审片对象 / 剧组标识', 'Recipient / Screener ID')}
+                style={{ width: 190, height: 28, fontSize: 12, padding: '0 8px' }}
+              />
+            )}
+          </div>
+        </div>
+
+        {/* 1-Click Export Cards */}
         <div className="exp-grid">
           {EXPORT_CARDS.map((card) => {
             const Icon = card.icon;

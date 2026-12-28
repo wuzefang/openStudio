@@ -240,6 +240,112 @@ export interface Shot {
   vfxOp?: HybridVfxOp;
   vfxKeepPrompt?: string;
   hybridQc?: HybridQcChecklist;
+  compLayers?: ShotCompLayers;
+  cutFromEdit?: boolean;
+  rerollCount?: number;
+}
+
+export interface ShotCompLayers {
+  plateUrl?: string;
+  cleanPlateUrl?: string;
+  maskDataUrl?: string;
+  aiCompUrl?: string;
+  finalCompUrl?: string;
+  activeOperation?: 'inpaint' | 'cleanup' | 'relight' | 'replace_bg' | 'set_extension';
+  inpaintPrompt?: string;
+  updatedAt?: string;
+}
+
+export type SceneProductionRoute =
+  | 'pure_ai'
+  | 'white_stage_hybrid'
+  | 'green_screen_hybrid'
+  | 'set_extension'
+  | 'live_plate';
+
+export interface Scene8ColorElements {
+  cast: string[];
+  props: string[];
+  wardrobe: string[];
+  setDressing: string[];
+  vfx: string[];
+  sound: string[];
+  stunts: string[];
+  notes: string[];
+}
+
+export interface SceneRouteRow {
+  sceneId: string;
+  episodeId: string;
+  episodeCode: string;
+  sceneCode: string;
+  heading: string;
+  location: string;
+  intExt: string;
+  timeOfDay: string;
+  productionMode: SceneProductionRoute;
+  scriptDirty: boolean;
+  shotCount: number;
+  lockedShotCount: number;
+  dirtyShotCount: number;
+  totalDurationSec: number;
+  elements8: Scene8ColorElements;
+}
+
+export interface NleRoundtripDiffSummary {
+  existingCount: number;
+  incomingCount: number;
+  addedCount: number;
+  removedCount: number;
+  durationChangedCount: number;
+  reorderedCount: number;
+  unchangedCount: number;
+  lockedProtectedCount: number;
+  estimatedSavedCostUsd: number;
+}
+
+export interface NleRoundtripDiff {
+  summary: NleRoundtripDiffSummary;
+  added: Array<{
+    nextIndex: number;
+    code: string;
+    title: string;
+    durationSec: number;
+    productionMode: string;
+    sourcePlateUrl?: string;
+  }>;
+  removed: Array<{
+    shotId: string;
+    code: string;
+    title: string;
+    locked: boolean;
+    durationSec: number;
+    estimatedSavedCostUsd: number;
+  }>;
+  durationChanged: Array<{
+    shotId: string;
+    code: string;
+    title: string;
+    locked: boolean;
+    oldDurationSec: number;
+    newDurationSec: number;
+    deltaSec: number;
+    deltaFrames: number;
+    needsExtend: boolean;
+  }>;
+  reordered: Array<{
+    shotId: string;
+    code: string;
+    title: string;
+    oldIndex: number;
+    nextIndex: number;
+  }>;
+  unchanged: Array<{
+    shotId: string;
+    code: string;
+    title: string;
+    locked: boolean;
+  }>;
 }
 
 export interface SceneDialogueBaseline {
@@ -277,6 +383,8 @@ export interface SceneEntity {
   dialogues?: SceneDialogueBaseline[];
   vfx?: string;
   sound?: string;
+  productionMode?: SceneProductionRoute;
+  elements8?: Scene8ColorElements;
   shotStatus?: 'empty' | 'compiling' | 'ready' | 'needs_fix' | 'failed';
   lastError?: string;
 }
@@ -617,6 +725,10 @@ export interface ProjectMeta {
   activeEpisodeId: string;
   workspaceDir: string;
   coverUrl?: string;
+  showLutName?: string;
+  showLutPath?: string;
+  showLutTitle?: string;
+  showLutSize?: number;
   updatedAt: string;
 }
 

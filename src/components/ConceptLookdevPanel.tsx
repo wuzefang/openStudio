@@ -10,6 +10,7 @@ import {
   Palette,
   Plus,
   RefreshCw,
+  Sparkles,
   Trash2,
 } from 'lucide-react';
 import { api } from '../api';
@@ -26,6 +27,7 @@ interface ConceptCard {
   timeOfDay: string;
   colorHex: string;
   status: 'draft' | 'approved' | 'rejected';
+  promotedAssetId?: string;
 }
 
 interface StripGroup {
@@ -145,6 +147,29 @@ export const ConceptLookdevPanel: React.FC<ConceptLookdevPanelProps> = ({
     if (res?.ok) {
       setCards(res.board?.cards || []);
       if (res.state) onWorkspaceUpdated?.(res.state);
+    }
+  };
+
+  const handlePromoteCardToAsset = async (card: ConceptCard) => {
+    setBusy(true);
+    try {
+      const res = await api.promoteConceptCard(card.id);
+      if (res?.ok) {
+        setCards(res.board?.cards || []);
+        if (res.state) {
+          onWorkspaceUpdated?.(res.state);
+          setAssets(res.state.assets || []);
+        }
+        onToast?.(
+          res.created
+            ? t(`已将「${card.title}」转为正式资产卡`, `Promoted "${card.title}" to Asset Library`)
+            : t(`已同步更新正式资产「${card.title}」`, `Synced "${card.title}" in Asset Library`)
+        );
+      }
+    } catch (err) {
+      onToast?.((err as Error).message || t('转入资产库失败', 'Failed to promote to asset'));
+    } finally {
+      setBusy(false);
     }
   };
 
@@ -347,7 +372,7 @@ export const ConceptLookdevPanel: React.FC<ConceptLookdevPanelProps> = ({
             onSubmit={handleAddCard}
             style={{
               display: 'grid',
-              gridTemplateColumns: '125px 1fr 1fr 120px 95px auto',
+              gridTemplateColumns: 'repeat(auto-fit, minmax(160px, 1fr))',
               gap: 8,
               alignItems: 'center',
               padding: 12,
@@ -462,6 +487,17 @@ export const ConceptLookdevPanel: React.FC<ConceptLookdevPanelProps> = ({
                       >
                         <Check size={11} />
                         {card.status === 'approved' ? t('已定稿', 'Approved') : t('定稿', 'Approve')}
+                      </button>
+                      <button
+                        type="button"
+                        className="btn btn-sm"
+                        disabled={busy}
+                        onClick={() => void handlePromoteCardToAsset(card)}
+                        style={{ padding: '2px 7px', fontSize: 11 }}
+                        title={t('将此概念定调直接转入正式项目资产库', 'Promote concept card into formal Asset Library')}
+                      >
+                        <Sparkles size={11} color="var(--accent)" />
+                        {(card as any).promotedAssetId ? t('已入资产', 'In Assets') : t('转资产', 'To Asset')}
                       </button>
                       <button
                         type="button"

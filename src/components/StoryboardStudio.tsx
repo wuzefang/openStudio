@@ -41,6 +41,7 @@ import type {
   CanvasNode,
   Episode,
   ModelCapability,
+  NleRoundtripDiff,
   Ownership,
   PrevizBlocking,
   Shot,
@@ -55,6 +56,7 @@ import {
 import { AppleSelect } from './AppleSelect';
 import { CinemaOpticalBar } from './CinemaOpticalBar';
 import { ProductionIntelligenceBar } from './ProductionIntelligenceBar';
+import { ShotRetouchModal } from './ShotRetouchModal';
 import {
   DEFAULT_OPTICAL_STACK,
   type OpticalStackConfig,
@@ -748,6 +750,7 @@ export const StoryboardStudio: React.FC<Props> = ({
   const [blockingOpen, setBlockingOpen] = useState(false);
   const [cinemaOpen, setCinemaOpen] = useState(true);
   const [comparePrevOpen, setComparePrevOpen] = useState(false);
+  const [retouchModalOpen, setRetouchModalOpen] = useState(false);
   const [dailiesOpen, setDailiesOpen] = useState(false);
   const [compiledPromptOpen, setCompiledPromptOpen] = useState(false);
   const [addIngOpen, setAddIngOpen] = useState(false);
@@ -769,6 +772,14 @@ export const StoryboardStudio: React.FC<Props> = ({
   const [rebuildingSceneId, setRebuildingSceneId] = useState<string | null>(null);
   const [auditingEpisode, setAuditingEpisode] = useState(false);
   const [importingNle, setImportingNle] = useState(false);
+  const [nleDiffModal, setNleDiffModal] = useState<{
+    fileName: string;
+    content: string;
+    timelineName: string;
+    diff: NleRoundtripDiff;
+    removeCutShots: boolean;
+  } | null>(null);
+  const [applyingNleDiff, setApplyingNleDiff] = useState(false);
   const [auditDrawerOpen, setAuditDrawerOpen] = useState(false);
   const [patchingAssetId, setPatchingAssetId] = useState<string | null>(null);
   const [sandboxPatchPrompt, setSandboxPatchPrompt] = useState<{
@@ -1257,6 +1268,28 @@ export const StoryboardStudio: React.FC<Props> = ({
     setImportingNle(true);
     try {
       const content = await file.text();
+      // If episode already has shots, compute Bidirectional NLE Roundtrip Diff first so director sees cut/extended/locked impact!
+      if ((episode.shots || []).length > 0) {
+        const diffRes = await api.diffNleTimeline({
+          episodeId: episode.id,
+          fileName: file.name,
+          content,
+        });
+        if (!diffRes.ok || !diffRes.diff) {
+          setStatusNotice(`粗剪回批解析失败：${diffRes.error || '无法解析文件'}`);
+          onToast?.(diffRes.error || '粗剪回批失败');
+          return;
+        }
+        setNleDiffModal({
+          fileName: file.name,
+          content,
+          timelineName: diffRes.timelineName || file.name,
+          diff: diffRes.diff,
+          removeCutShots: false,
+        });
+        return;
+      }
+
       const res = await api.importNleTimeline({
         episodeId: episode.id,
         fileName: file.name,
@@ -1275,6 +1308,35 @@ export const StoryboardStudio: React.FC<Props> = ({
       setStatusNotice(`粗剪导入异常：${err?.message || '未知错误'}`);
     } finally {
       setImportingNle(false);
+    }
+  };
+
+  const handleConfirmApplyNleDiff = async () => {
+    if (!nleDiffModal || applyingNleDiff) return;
+    setApplyingNleDiff(true);
+    try {
+      const res = await api.applyNleDiff({
+        episodeId: episode.id,
+        fileName: nleDiffModal.fileName,
+        content: nleDiffModal.content,
+        removeCutShots: nleDiffModal.removeCutShots,
+      });
+      if (!res.ok) {
+        setStatusNotice(`应用回批失败：${res.error || '未知错误'}`);
+        return;
+      }
+      if (res.state) onWorkspaceUpdated?.(res.state);
+      const s = res.diff?.summary;
+      const msg = s
+        ? `剪辑回批完成：新增 ${s.addedCount} · 删镜停算 ${s.removedCount}（省 $${s.estimatedSavedCostUsd.toFixed(2)}）· 改时长 ${s.durationChangedCount} · 锁定保持 ${s.lockedProtectedCount}`
+        : `已应用剪辑回批 ${nleDiffModal.fileName}`;
+      setStatusNotice(msg);
+      onToast?.(msg);
+      setNleDiffModal(null);
+    } catch (err: any) {
+      setStatusNotice(`应用回批异常：${err?.message || '未知错误'}`);
+    } finally {
+      setApplyingNleDiff(false);
     }
   };
 
@@ -3687,6 +3749,16 @@ export const StoryboardStudio: React.FC<Props> = ({
                 <button
                   type="button"
                   className="btn btn-sm"
+                  onClick={() => setRetouchModalOpen(true)}
+                  title="打开五层混制通道树与局部无损精修画板（Mask Inpaint / 去威亚 / 重打光 / A/B 卷帘对比）"
+                >
+                  <Layers size={12} />
+                  通道精修
+                </button>
+
+                <button
+                  type="button"
+                  className="btn btn-sm"
                   style={
                     selectedShot.ownership === 'locked'
                       ? {
@@ -4334,6 +4406,245 @@ export const StoryboardStudio: React.FC<Props> = ({
           </div>
         </div>
       </footer>
+
+      {retouchModalOpen && selectedShot && (
+        <ShotRetouchModal
+          episodeId={episode.id}
+          shot={selectedShot}
+          onClose={() => setRetouchModalOpen(false)}
+          onWorkspaceUpdated={onWorkspaceUpdated}
+          onToast={onToast}
+        />
+      )}
+
+      {/* Bidirectional NLE Roundtrip Diff Modal (PR / DaVinci .otio & .fcpxml) */}
+      {nleDiffModal && (
+        <div
+          className="modal-backdrop"
+          onClick={() => !applyingNleDiff && setNleDiffModal(null)}
+        >
+          <div
+            className="surface-card"
+            data-testid="nle-diff-modal"
+            style={{
+              width: 640,
+              maxWidth: '94vw',
+              maxHeight: '84vh',
+              padding: 0,
+              display: 'flex',
+              flexDirection: 'column',
+              overflow: 'hidden',
+              boxShadow: 'var(--shadow-float)',
+            }}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div
+              style={{
+                padding: '15px 20px',
+                borderBottom: '1px solid var(--border-hairline)',
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                gap: 10,
+              }}
+            >
+              <div>
+                <div style={{ fontWeight: 650, fontSize: 15 }}>
+                  NLE 双向工程回批 Diff · {nleDiffModal.timelineName}
+                </div>
+                <div style={{ fontSize: 12, color: 'var(--ink-secondary)', marginTop: 2 }}>
+                  自动比对剪辑删镜（停算省算力）、时长增减（标记 Handles 补帧）与定稿锁定保护
+                </div>
+              </div>
+              <button
+                type="button"
+                className="btn btn-ghost btn-icon btn-sm"
+                disabled={applyingNleDiff}
+                onClick={() => setNleDiffModal(null)}
+                aria-label="关闭"
+              >
+                <X size={15} />
+              </button>
+            </div>
+
+            <div
+              style={{
+                padding: '12px 20px',
+                borderBottom: '1px solid var(--border-hairline)',
+                display: 'grid',
+                gridTemplateColumns: 'repeat(4, minmax(0, 1fr))',
+                gap: 8,
+                background: 'var(--bg-surface-2)',
+              }}
+            >
+              <div style={{ padding: '8px 10px', borderRadius: 9, background: 'var(--bg-surface)', border: '1px solid var(--border-hairline)' }}>
+                <div style={{ fontSize: 11, color: 'var(--ink-tertiary)' }}>新增镜头</div>
+                <div className="mono" style={{ fontSize: 16, fontWeight: 700, color: '#34d399', marginTop: 2 }}>
+                  +{nleDiffModal.diff.summary.addedCount}
+                </div>
+              </div>
+              <div style={{ padding: '8px 10px', borderRadius: 9, background: 'var(--bg-surface)', border: '1px solid var(--border-hairline)' }}>
+                <div style={{ fontSize: 11, color: 'var(--ink-tertiary)' }}>删镜停算</div>
+                <div className="mono" style={{ fontSize: 16, fontWeight: 700, color: '#ff6961', marginTop: 2 }}>
+                  -{nleDiffModal.diff.summary.removedCount}
+                  <span style={{ fontSize: 11, fontWeight: 500, marginLeft: 5 }}>
+                    (省 ${nleDiffModal.diff.summary.estimatedSavedCostUsd.toFixed(2)})
+                  </span>
+                </div>
+              </div>
+              <div style={{ padding: '8px 10px', borderRadius: 9, background: 'var(--bg-surface)', border: '1px solid var(--border-hairline)' }}>
+                <div style={{ fontSize: 11, color: 'var(--ink-tertiary)' }}>改时长 / 补帧</div>
+                <div className="mono" style={{ fontSize: 16, fontWeight: 700, color: '#f59e0b', marginTop: 2 }}>
+                  {nleDiffModal.diff.summary.durationChangedCount}
+                </div>
+              </div>
+              <div style={{ padding: '8px 10px', borderRadius: 9, background: 'var(--bg-surface)', border: '1px solid var(--border-hairline)' }}>
+                <div style={{ fontSize: 11, color: 'var(--ink-tertiary)' }}>定稿锁定保持</div>
+                <div className="mono" style={{ fontSize: 16, fontWeight: 700, color: 'var(--accent)', marginTop: 2 }}>
+                  {nleDiffModal.diff.summary.lockedProtectedCount}
+                </div>
+              </div>
+            </div>
+
+            <div
+              style={{
+                padding: '12px 20px',
+                overflowY: 'auto',
+                flex: 1,
+                minHeight: 0,
+                display: 'flex',
+                flexDirection: 'column',
+                gap: 7,
+                fontSize: 12,
+              }}
+            >
+              {nleDiffModal.diff.removed.map((item) => (
+                <div
+                  key={`rem-${item.shotId}`}
+                  style={{
+                    padding: '7px 10px',
+                    borderRadius: 8,
+                    background: 'rgba(255, 69, 58, 0.09)',
+                    border: '1px solid rgba(255, 69, 58, 0.25)',
+                    display: 'flex',
+                    justifyContent: 'space-between',
+                    gap: 8,
+                  }}
+                >
+                  <span>
+                    <strong className="mono" style={{ color: '#ff6961', marginRight: 6 }}>
+                      [删镜·停算] {item.code}
+                    </strong>
+                    {item.title}
+                  </span>
+                  <span className="mono" style={{ color: '#ff6961', flexShrink: 0 }}>
+                    省 ${item.estimatedSavedCostUsd.toFixed(2)}
+                  </span>
+                </div>
+              ))}
+              {nleDiffModal.diff.durationChanged.map((item) => (
+                <div
+                  key={`dur-${item.shotId}`}
+                  style={{
+                    padding: '7px 10px',
+                    borderRadius: 8,
+                    background: 'rgba(245, 158, 11, 0.09)',
+                    border: '1px solid rgba(245, 158, 11, 0.25)',
+                    display: 'flex',
+                    justifyContent: 'space-between',
+                    gap: 8,
+                  }}
+                >
+                  <span>
+                    <strong className="mono" style={{ color: '#f59e0b', marginRight: 6 }}>
+                      [改时长] {item.code}
+                    </strong>
+                    {item.title}
+                  </span>
+                  <span className="mono" style={{ color: '#f59e0b', flexShrink: 0 }}>
+                    {item.oldDurationSec}s → {item.newDurationSec}s ({item.deltaFrames > 0 ? '+' : ''}
+                    {item.deltaFrames}f)
+                  </span>
+                </div>
+              ))}
+              {nleDiffModal.diff.added.map((item, idx) => (
+                <div
+                  key={`add-${idx}`}
+                  style={{
+                    padding: '7px 10px',
+                    borderRadius: 8,
+                    background: 'rgba(52, 211, 153, 0.09)',
+                    border: '1px solid rgba(52, 211, 153, 0.25)',
+                    display: 'flex',
+                    justifyContent: 'space-between',
+                    gap: 8,
+                  }}
+                >
+                  <span>
+                    <strong className="mono" style={{ color: '#34d399', marginRight: 6 }}>
+                      [新增] {item.code}
+                    </strong>
+                    {item.title}
+                  </span>
+                  <span className="mono" style={{ color: '#34d399', flexShrink: 0 }}>
+                    {item.durationSec}s
+                  </span>
+                </div>
+              ))}
+              {nleDiffModal.diff.removed.length === 0 &&
+                nleDiffModal.diff.durationChanged.length === 0 &&
+                nleDiffModal.diff.added.length === 0 && (
+                  <div style={{ color: 'var(--ink-secondary)', padding: '16px 0', textAlign: 'center' }}>
+                    时间线与当前分镜完全一致（仅检查排序或定稿状态，无需改动）。
+                  </div>
+                )}
+            </div>
+
+            <div
+              style={{
+                padding: '12px 20px',
+                borderTop: '1px solid var(--border-hairline)',
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                gap: 10,
+                flexWrap: 'wrap',
+              }}
+            >
+              <label style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 12, color: 'var(--ink-secondary)', cursor: 'pointer' }}>
+                <input
+                  type="checkbox"
+                  checked={!nleDiffModal.removeCutShots}
+                  onChange={(e) =>
+                    setNleDiffModal((prev) =>
+                      prev ? { ...prev, removeCutShots: !e.target.checked } : prev
+                    )
+                  }
+                />
+                <span>已删镜标为归档停算（保留历史记录，不物理删除）</span>
+              </label>
+              <div style={{ display: 'flex', gap: 8 }}>
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  disabled={applyingNleDiff}
+                  onClick={() => setNleDiffModal(null)}
+                >
+                  取消
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-sm btn-primary"
+                  disabled={applyingNleDiff}
+                  onClick={() => void handleConfirmApplyNleDiff()}
+                >
+                  {applyingNleDiff ? '应用中…' : '确认应用回批'}
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

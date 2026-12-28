@@ -25,6 +25,17 @@ import {
 } from '../server/assetCompiler.mjs';
 import { checkSceneSpatialContinuity } from '../server/spatialTracker.mjs';
 import {
+  buildSceneRoutingBoard,
+  buildCallSheetMarkdown,
+  extractScene8ColorElements,
+} from '../server/series.mjs';
+import { checkShotCircuitBreaker, summarizeEpisodeBudget } from '../server/costTracker.mjs';
+import {
+  diffNleTimelineAgainstEpisode,
+  applyNleTimelineDiff,
+} from '../server/hybridPipeline.mjs';
+import { addConceptCard, promoteConceptCardToAsset } from '../server/conceptLookdevService.mjs';
+import {
   auditSceneShots,
   normalizeCinemaSpecs,
   sanitizeShotPromptText,
@@ -38,6 +49,16 @@ import { resolveNodeAssetReferences } from '../server/assetReferenceResolver.mjs
 import { saveProjectSkillFile } from '../server/openSkillsEngine.mjs';
 import { COMMAND_CATALOG, executeCommand } from '../server/commandService.mjs';
 import { executeMediaNode } from '../server/mediaProvider.mjs';
+import {
+  parseCubeLut,
+  applyCubeLutRgb,
+  renderWatermarkPngBuffer,
+  buildFfmpegPostPassPlan,
+  exportAudioStemsWav,
+  exportCameraDispatchPack,
+  exportBlenderCameraScript,
+} from '../server/ffmpegExporter.mjs';
+import { createLanReviewSession, renderLanReviewHtml } from '../server/lanReviewService.mjs';
 
 function makeTempDir(prefix) {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
@@ -967,5 +988,305 @@ test('assetReferenceResolver lets shot.selectedOutfitByAssetId override scene de
     assert.ok(resolved.anchorText.includes('战损沾泥黑色长风衣林雾'));
   } finally {
     fs.rmSync(wsDir, { recursive: true, force: true });
+  }
+});
+
+test('Film Core Sprint A+B: 8-Color Stripboard Routing, Per-Shot Circuit Breaker & Bidirectional NLE Diff', () => {
+  // 1. 8-Color Stripboard Routing Board & Call Sheet
+  const episodes = [
+    {
+      id: 'ep_01',
+      code: 'EP01',
+      scenes: [
+        {
+          id: 'sc_1',
+          sceneCode: '1-1',
+          location: '古装酒楼大堂',
+          intExt: '内',
+          timeOfDay: '夜',
+          body: '白棚内摆苹果箱走位，主角穿黑风衣挥剑搏斗，窗外雷声大作。',
+          cast: ['林雾'],
+          props: ['青铜剑'],
+          vfx: '白棚换景重打光',
+          sound: '雷声与剑鸣',
+          scriptDirty: true,
+        },
+        {
+          id: 'sc_2',
+          sceneCode: '1-2',
+          location: '横店城墙',
+          intExt: '外',
+          timeOfDay: '夜',
+          body: '横店实景扩景并去威亚，主角飞身跃起。',
+          cast: ['林雾'],
+          props: [],
+          vfx: '实景延伸去威亚',
+          sound: '风声',
+        },
+      ],
+      shots: [
+        { id: 'sh_1', code: 'S01·01', sceneId: 'sc_1', scene: '1-1', title: '开场持剑', durationSec: 4, ownership: 'locked', model: 'kling-video-o1', costUsd: 0.8 },
+        { id: 'sh_2', code: 'S01·02', sceneId: 'sc_1', scene: '1-1', title: '白棚搏斗', durationSec: 5, ownership: 'user_edited', model: 'kling-video-o1', costUsd: 1.0 },
+        { id: 'sh_3', code: 'S01·03', sceneId: 'sc_2', scene: '1-2', title: '城墙跃起', durationSec: 6, ownership: 'agent_draft', model: 'doubao-seedance-2-6-pro', costUsd: 1.5 },
+      ],
+      canvasNodes: [],
+    },
+  ];
+  const routing = buildSceneRoutingBoard(episodes, []);
+  assert.equal(routing.routes.length, 2);
+  assert.equal(routing.routes[0].productionMode, 'white_stage_hybrid');
+  assert.equal(routing.routes[1].productionMode, 'set_extension');
+  assert.equal(routing.summary.dirtySceneCount, 1);
+  const el8 = extractScene8ColorElements(episodes[0].scenes[0], []);
+  assert.ok(el8.wardrobe.length >= 1);
+  assert.ok(el8.stunts.length >= 1);
+  const callSheet = buildCallSheetMarkdown({ title: '测试剧组' }, routing);
+  assert.ok(callSheet.includes('白棚混制'));
+  assert.ok(callSheet.includes('飞页修订'));
+
+  // 1b. Breakdown-only episode MUST preserve manual productionMode override
+  const bdOnlyRouting = buildSceneRoutingBoard([
+    {
+      id: 'ep_bd',
+      code: 'EP01',
+      breakdown: [
+        { id: 'bd_1', sceneCode: 'SC-01', heading: '白棚大堂', productionMode: 'green_screen_hybrid', cast: ['林雾'], props: [] },
+      ],
+      shots: [],
+    },
+  ]);
+  assert.equal(bdOnlyRouting.routes[0].productionMode, 'green_screen_hybrid');
+  assert.equal(bdOnlyRouting.summary.counts.green_screen_hybrid, 1);
+
+  // 2. Per-Shot Reroll Circuit Breaker
+  const heavyShot = {
+    id: 'sh_heavy',
+    code: 'S01·09',
+    title: '反复抽卡镜头',
+    durationSec: 5,
+    costUsd: 3.4,
+    directorDeck: { takes: [{}, {}, {}, {}, {}] },
+  };
+  const breaker = checkShotCircuitBreaker(heavyShot, episodes[0], { maxRerollsPerShot: 5, maxCostPerShotUsd: 3.0 });
+  assert.equal(breaker.tripped, true);
+  assert.ok(breaker.reason.includes('单镜算力熔断'));
+  const budget = summarizeEpisodeBudget({ shots: [heavyShot], canvasNodes: [] }, { maxRerollsPerShot: 5, maxCostPerShotUsd: 3.0 });
+  assert.equal(budget.trippedShotCount, 1);
+
+  // 3. Bidirectional NLE Roundtrip Diff (1 locked unchanged, 1 duration extended +2s/+48f, 1 removed/cut saving cost, 1 added)
+  const incomingCut = [
+    { id: 'inc_1', code: 'S01·01', title: '开场持剑', durationSec: 4, plateMeta: { fps: 24 } },
+    { id: 'inc_2', code: 'S01·02', title: '白棚搏斗', durationSec: 7, plateMeta: { fps: 24 } },
+    { id: 'inc_4', code: 'S01·04', title: '新增特写补拍', durationSec: 3, productionMode: 'live_plate', plateMeta: { fps: 24 } },
+  ];
+  const diff = diffNleTimelineAgainstEpisode(episodes[0].shots, incomingCut);
+  assert.equal(diff.summary.unchangedCount, 1);
+  assert.equal(diff.summary.lockedProtectedCount, 1);
+  assert.equal(diff.summary.durationChangedCount, 1);
+  assert.equal(diff.durationChanged[0].deltaFrames, 48);
+  assert.equal(diff.summary.removedCount, 1);
+  assert.equal(diff.removed[0].shotId, 'sh_3');
+  assert.ok(diff.summary.estimatedSavedCostUsd > 0);
+  assert.equal(diff.summary.addedCount, 1);
+
+  // Apply diff non-destructively
+  const applied = applyNleTimelineDiff(episodes[0], { shots: incomingCut }, { removeCutShots: false });
+  assert.deepEqual(applied.cancelledShotIds, ['sh_3']);
+  const lockedAfter = episodes[0].shots.find((s) => s.id === 'sh_1');
+  assert.equal(lockedAfter.ownership, 'locked');
+  assert.equal(lockedAfter.dirtyReason, undefined);
+  const extendedAfter = episodes[0].shots.find((s) => s.id === 'sh_2');
+  assert.equal(extendedAfter.durationSec, 7);
+  assert.ok(extendedAfter.dirtyReason.includes('+48f'));
+  const cutAfter = episodes[0].shots.find((s) => s.id === 'sh_3');
+  assert.equal(cutAfter.cutFromEdit, true);
+  assert.equal(episodes[0].shots.some((s) => s.code === 'S01·04'), true);
+});
+
+test('Sprint C: promoteConceptCardToAsset converts approved concept card into formal AssetCard idempotently', () => {
+  const st = { project: { title: '大漠风云' }, bible: {}, assets: [] };
+  const card = addConceptCard(st, {
+    category: 'character',
+    title: '冷面剑客·沈孤舟',
+    imageUrl: '/media/shen.png',
+    note: '玄色斗篷，断眉疤痕，冷青轮廓光',
+    timeOfDay: '夜',
+  });
+  const p1 = promoteConceptCardToAsset(st, card.id);
+  assert.equal(p1.created, true);
+  assert.equal(p1.asset.kind, 'character');
+  assert.equal(p1.asset.previewUrl, '/media/shen.png');
+  assert.equal(p1.card.status, 'approved');
+  assert.equal(p1.card.promotedAssetId, p1.asset.id);
+  assert.equal(st.assets.length, 1);
+
+  // Promoting a second time updates idempotently without duplicating asset!
+  const p2 = promoteConceptCardToAsset(st, card.id);
+  assert.equal(p2.created, false);
+  assert.equal(st.assets.length, 1);
+});
+
+test('Sprint D: .cube 3D Show LUT, RGBA PNG forensic watermark, 48k/24b WAV stems, Camera Dispatch HTML, Blender Beta script & LAN watermark', async () => {
+  // 1. Parse valid 2x2x2 warm-shift .cube 3D LUT & verify trilinear RGB transform
+  const cubeText = [
+    'TITLE "TealAmber Show LUT"',
+    'LUT_3D_SIZE 2',
+    'DOMAIN_MIN 0.0 0.0 0.0',
+    'DOMAIN_MAX 1.0 1.0 1.0',
+    '0.0 0.0 0.0',
+    '1.0 0.0 0.0',
+    '0.0 0.85 0.0',
+    '1.0 0.85 0.0',
+    '0.0 0.0 0.65',
+    '1.0 0.0 0.65',
+    '0.0 0.85 0.65',
+    '1.0 0.85 0.65',
+  ].join('\n');
+  const lut = parseCubeLut(cubeText);
+  assert.equal(lut.ok, true);
+  assert.equal(lut.title, 'TealAmber Show LUT');
+  assert.equal(lut.size, 2);
+  const shifted = applyCubeLutRgb(lut, 0.5, 0.5, 0.5);
+  assert.deepEqual(shifted, [0.5, 0.425, 0.325]);
+
+  // Reject malformed .cube LUT cleanly
+  const badLut = parseCubeLut('LUT_3D_SIZE 4\n0 0 0\n');
+  assert.equal(badLut.ok, false);
+
+  // 2. Pure-Node RGBA PNG forensic watermark + FFmpeg post-pass filtergraph plan
+  const wmPng = renderWatermarkPngBuffer('DIRECTOR SCREENER | EP01');
+  assert.equal(wmPng.subarray(0, 8).toString('hex'), '89504e470d0a1a0a');
+  assert.equal(wmPng[25], 6); // PNG color type 6 = RGBA
+  const plan = buildFfmpegPostPassPlan({
+    hasLut: true,
+    lutFileName: 'show.cube',
+    hasWatermark: true,
+    watermarkInputIdx: 1,
+    shouldBurnSrt: true,
+    localSrtName: 'subs.srt',
+  });
+  assert.equal(plan.requiresReencode, true);
+  assert.equal(plan.finalVideoMap, '[v_sub]');
+  assert.ok(plan.videoFilters.some((f) => f.includes('lut3d=file=show.cube')));
+  assert.ok(plan.videoFilters.some((f) => f.includes('overlay=x=(W-w)/2')));
+  assert.ok(plan.videoFilters.some((f) => f.includes('subtitles=subs.srt')));
+
+  // 3. 4-Track 48kHz / 24-bit PCM WAV Audio Stems + FullMix
+  const tmpDir = makeTempDir('openstudio-sprintd-');
+  const project = {
+    id: 'proj_sprintd',
+    title: '夜雨回声',
+    aspectRatio: '2.39:1',
+    showLutName: 'TealAmber.cube',
+  };
+  const episode = {
+    id: 'ep_1',
+    code: 'EP01',
+    title: '暴雨码头',
+    shots: [
+      {
+        id: 'sh_1',
+        code: 'S01·01',
+        title: '码头全景雨夜',
+        lens: '35mm',
+        framing: '全景',
+        cameraMove: '缓慢推轨',
+        durationSec: 4,
+        productionMode: 'live_vfx_ext',
+        greenScreen: true,
+        speaker: '林雾',
+        dialogue: '这班渡轮不该在三点靠岸。',
+        prompt: 'Anamorphic rain-slicked pier at night, green screen sky extension.',
+        previz: { cameraX: 50, cameraY: 85, targetX: 50, targetY: 32, actors: [{ label: '林雾', x: 48, y: 36, color: '#38bdf8' }] },
+      },
+      {
+        id: 'sh_2',
+        code: 'S01·02',
+        title: '特写证物箱',
+        lens: '85mm',
+        framing: '特写',
+        cameraMove: '固定',
+        durationSec: 2,
+        productionMode: 'pure_live',
+        prompt: '85mm macro close-up on wet metal case.',
+      },
+    ],
+    audioClips: [],
+    canvasNodes: [],
+  };
+
+  try {
+    const stemsRes = await exportAudioStemsWav({ episode, workspaceDir: tmpDir });
+    assert.equal(stemsRes.ok, true);
+    assert.equal(stemsRes.sampleRate, 48000);
+    assert.equal(stemsRes.bitDepth, 24);
+    assert.equal(stemsRes.stems.length, 5);
+    assert.ok(fs.existsSync(stemsRes.manifestPath));
+    for (const s of stemsRes.stems) {
+      assert.ok(fs.existsSync(s.filePath), `Missing stem ${s.fileName}`);
+      const wav = fs.readFileSync(s.filePath);
+      assert.equal(wav.subarray(0, 4).toString('ascii'), 'RIFF');
+      assert.equal(wav.subarray(8, 12).toString('ascii'), 'WAVE');
+      assert.equal(wav.readUInt16LE(20), 1); // PCM
+      assert.equal(wav.readUInt16LE(22), 2); // Stereo
+      assert.equal(wav.readUInt32LE(24), 48000); // 48kHz
+      assert.equal(wav.readUInt32LE(28), 288000); // ByteRate = 48000 * 2 * 3
+      assert.equal(wav.readUInt16LE(32), 6); // BlockAlign
+      assert.equal(wav.readUInt16LE(34), 24); // 24-bit
+      assert.equal(wav.readUInt32LE(40), 6 * 48000 * 6); // 6s * 48000 * 6 bytes
+    }
+
+    // 4. On-Set Camera Dispatch Pack (HTML + 2D Blocking SVG)
+    const dispatch = exportCameraDispatchPack({ project, episode, workspaceDir: tmpDir });
+    assert.equal(dispatch.ok, true);
+    assert.equal(dispatch.shotCount, 2);
+    const html = fs.readFileSync(dispatch.filePath, 'utf8');
+    assert.ok(html.includes('<svg'));
+    assert.ok(html.includes('GREEN / BLUE SCREEN CYC'));
+    assert.ok(html.includes('CAM 35mm'));
+    assert.ok(html.includes('CAM 85mm'));
+    assert.ok(html.includes('TealAmber.cube'));
+    assert.ok(html.includes('@media print'));
+
+    // 5. Blender 4.x Camera Script (Beta)
+    const blender = exportBlenderCameraScript({ project, episode, workspaceDir: tmpDir });
+    assert.equal(blender.ok, true);
+    assert.equal(blender.beta, true);
+    const py = fs.readFileSync(blender.filePath, 'utf8');
+    assert.ok(py.includes('import bpy'));
+    assert.ok(py.includes('[BETA]'));
+    assert.ok(py.includes('OpenStudio_EP01_Cameras'));
+    assert.ok(py.includes('"lens_mm": 35'));
+    assert.ok(py.includes('"lens_mm": 85'));
+    assert.ok(py.includes('scene.timeline_markers.new'));
+
+    // 6. LAN Review Dynamic Forensic Watermark
+    const sessOn = createLanReviewSession({
+      projectId: 'proj_sprintd',
+      projectTitle: '夜雨回声',
+      episodeId: 'ep_1',
+      episodeCode: 'EP01',
+      port: 4799,
+      watermarkEnabled: true,
+      watermarkLabel: '制片终审',
+    });
+    const htmlOn = renderLanReviewHtml(sessOn);
+    assert.ok(htmlOn.includes('id="wmLayer"'));
+    assert.ok(htmlOn.includes('const WM_ENABLED = true;'));
+    assert.ok(htmlOn.includes('updateForensicWatermark'));
+    assert.ok(htmlOn.includes('制片终审'));
+
+    const sessOff = createLanReviewSession({
+      projectId: 'proj_sprintd',
+      projectTitle: '夜雨回声',
+      episodeId: 'ep_1',
+      episodeCode: 'EP01',
+      port: 4799,
+      watermarkEnabled: false,
+    });
+    const htmlOff = renderLanReviewHtml(sessOff);
+    assert.ok(htmlOff.includes('const WM_ENABLED = false;'));
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });

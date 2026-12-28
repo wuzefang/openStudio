@@ -97,6 +97,49 @@ function isRealMediaUrl(url = '') {
 }
 
 /**
+ * Per-Shot Reroll Circuit Breaker: prevents blind reroll spend by halting generation
+ * once a single shot exceeds max takes or max USD spend (director can explicitly override).
+ */
+export function checkShotCircuitBreaker(shot = {}, episode = {}, options = {}) {
+  const maxRerollsPerShot = Math.max(1, Number(options.maxRerollsPerShot ?? 5));
+  const maxCostPerShotUsd = Math.max(0.25, Number(options.maxCostPerShotUsd ?? 3.0));
+  const deckTakes = Array.isArray(shot?.directorDeck?.takes) ? shot.directorDeck.takes : [];
+  const linkedNodes = Array.isArray(episode?.canvasNodes)
+    ? episode.canvasNodes.filter((n) => n && n.refId === shot.id)
+    : [];
+  let nodeTakeCount = 0;
+  let nodeSpent = 0;
+  for (const node of linkedNodes) {
+    const hist = Array.isArray(node?.data?.takeHistory) ? node.data.takeHistory : [];
+    nodeTakeCount += hist.length;
+    for (const t of hist) nodeSpent += Math.max(0, Number(t?.costUsd || 0));
+  }
+  const takeCount = Math.max(deckTakes.length, nodeTakeCount, Number(shot?.rerollCount || 0));
+  const spentUsd = Number(Math.max(Number(shot?.costUsd || 0), nodeSpent).toFixed(4));
+
+  const trippedByTakes = takeCount >= maxRerollsPerShot;
+  const trippedByCost = spentUsd >= maxCostPerShotUsd;
+  const tripped = trippedByTakes || trippedByCost;
+  let reason = '';
+  if (trippedByTakes && trippedByCost) {
+    reason = `单镜算力熔断：已生成 ${takeCount} 版（上限 ${maxRerollsPerShot}）且累计花费 $${spentUsd.toFixed(2)}（上限 $${maxCostPerShotUsd.toFixed(2)}）`;
+  } else if (trippedByTakes) {
+    reason = `单镜算力熔断：该镜头已重抽 ${takeCount} 版（达到单镜上限 ${maxRerollsPerShot} 版），已冻结盲抽以防烧卡`;
+  } else if (trippedByCost) {
+    reason = `单镜算力熔断：该镜头累计花费 $${spentUsd.toFixed(2)}（达到上限 $${maxCostPerShotUsd.toFixed(2)}）`;
+  }
+
+  return {
+    tripped,
+    reason,
+    takeCount,
+    maxRerollsPerShot,
+    spentUsd,
+    maxCostPerShotUsd,
+  };
+}
+
+/**
  * Summarize actual spend, reroll waste, and projected remaining cost for an episode.
  */
 export function summarizeEpisodeBudget(episode = {}, options = {}) {
@@ -164,6 +207,7 @@ export function summarizeEpisodeBudget(episode = {}, options = {}) {
     }
     estimatedRemainingUsd += remaining;
 
+    const breaker = checkShotCircuitBreaker(shot, episode, options);
     shotBreakdown.push({
       shotId: shot.id,
       code: shot.code || shot.id,
@@ -172,6 +216,9 @@ export function summarizeEpisodeBudget(episode = {}, options = {}) {
       durationSec: Number(shot.durationSec || 5),
       spentUsd: Number(spent.toFixed(4)),
       estimatedRemainingUsd: Number(remaining.toFixed(4)),
+      takeCount: breaker.takeCount,
+      breakerTripped: breaker.tripped,
+      breakerReason: breaker.reason,
       dirty: Boolean(shot.dirtyReason),
       locked: shot.ownership === 'locked',
     });
@@ -197,6 +244,7 @@ export function summarizeEpisodeBudget(episode = {}, options = {}) {
     overBudget: projectedTotalUsd > budgetCapUsd,
     shotCount: shots.length,
     dirtyShotCount: shotBreakdown.filter((s) => s.dirty).length,
+    trippedShotCount: shotBreakdown.filter((s) => s.breakerTripped).length,
     byModel,
     shotBreakdown,
   };

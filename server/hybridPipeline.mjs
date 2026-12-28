@@ -17,6 +17,7 @@ import { promisify } from 'node:util';
 import { pathToFileURL } from 'node:url';
 import { getFfmpegBin } from './ffmpegBinary.mjs';
 import { translateNasPath } from './nasStorageService.mjs';
+import { estimateShotCost } from './costTracker.mjs';
 
 const execFileAsync = promisify(execFile);
 
@@ -1070,4 +1071,238 @@ export function buildAiProvenanceReport(project, episode, { workspaceDir = '', p
     markdown: mdLines.join('\n'),
   };
 }
+
+function normalizePlateBase(url = '') {
+  const s = String(url || '').trim().split('?')[0].split('#')[0];
+  if (!s) return '';
+  return path.basename(s).toLowerCase();
+}
+
+function normalizeMatchKey(text = '') {
+  return String(text || '')
+    .trim()
+    .toLowerCase()
+    .replace(/\s+/g, ' ');
+}
+
+/**
+ * Bidirectional NLE Roundtrip Diff Engine (Premiere / DaVinci .otio & .fcpxml):
+ * Computes exact Added / Removed (auto-cancel compute!) / Duration-Changed (Handles extend) /
+ * Reordered / Unchanged (100% locked protection) diff between existing episode shots and incoming cut.
+ */
+export function diffNleTimelineAgainstEpisode(existingShots = [], incomingShots = [], options = {}) {
+  const fpsDefault = Math.max(1, Number(options.fps || 24));
+  const durationThresholdSec = Number(options.durationThresholdSec ?? 0.15);
+  const existing = (Array.isArray(existingShots) ? existingShots : []).filter((s) => s && !s.cutFromEdit);
+  const incoming = Array.isArray(incomingShots) ? incomingShots : [];
+
+  const byCode = new Map();
+  const byPlate = new Map();
+  const byTitle = new Map();
+  existing.forEach((s, idx) => {
+    const codeKey = normalizeMatchKey(s.code);
+    if (codeKey && !byCode.has(codeKey)) byCode.set(codeKey, { shot: s, index: idx });
+    const plateKey = normalizePlateBase(s.sourcePlateUrl);
+    if (plateKey && !byPlate.has(plateKey)) byPlate.set(plateKey, { shot: s, index: idx });
+    const titleKey = normalizeMatchKey(s.title);
+    if (titleKey && !byTitle.has(titleKey)) byTitle.set(titleKey, { shot: s, index: idx });
+  });
+
+  const matchedExistingIds = new Set();
+  const added = [];
+  const durationChanged = [];
+  const reordered = [];
+  const unchanged = [];
+  const timelinePlan = [];
+
+  incoming.forEach((inc, nextIdx) => {
+    const codeKey = normalizeMatchKey(inc.code);
+    const plateKey = normalizePlateBase(inc.sourcePlateUrl);
+    const titleKey = normalizeMatchKey(inc.title);
+
+    let hit = null;
+    if (codeKey && byCode.has(codeKey) && !matchedExistingIds.has(byCode.get(codeKey).shot.id)) {
+      hit = { ...byCode.get(codeKey), matchBy: 'code' };
+    } else if (plateKey && byPlate.has(plateKey) && !matchedExistingIds.has(byPlate.get(plateKey).shot.id)) {
+      hit = { ...byPlate.get(plateKey), matchBy: 'plate' };
+    } else if (titleKey && byTitle.has(titleKey) && !matchedExistingIds.has(byTitle.get(titleKey).shot.id)) {
+      hit = { ...byTitle.get(titleKey), matchBy: 'title' };
+    }
+
+    if (!hit) {
+      added.push({
+        nextIndex: nextIdx,
+        code: inc.code,
+        title: inc.title,
+        durationSec: Number(inc.durationSec || 4),
+        productionMode: inc.productionMode || 'live_plate',
+        sourcePlateUrl: inc.sourcePlateUrl || '',
+        incoming: inc,
+      });
+      timelinePlan.push({ kind: 'added', incoming: inc, nextIndex: nextIdx });
+      return;
+    }
+
+    const ex = hit.shot;
+    matchedExistingIds.add(ex.id);
+    const oldDur = Number(ex.durationSec || 0);
+    const newDur = Number(inc.durationSec || 0);
+    const deltaSec = Number((newDur - oldDur).toFixed(2));
+    const fps = Number(inc?.plateMeta?.fps || ex?.plateMeta?.fps || fpsDefault);
+    const deltaFrames = Math.round(deltaSec * fps);
+    const moved = hit.index !== nextIdx;
+
+    if (Math.abs(deltaSec) >= durationThresholdSec) {
+      durationChanged.push({
+        shotId: ex.id,
+        code: ex.code,
+        title: ex.title,
+        locked: ex.ownership === 'locked',
+        matchBy: hit.matchBy,
+        oldDurationSec: oldDur,
+        newDurationSec: newDur,
+        deltaSec,
+        deltaFrames,
+        needsExtend: deltaSec > 0,
+        oldIndex: hit.index,
+        nextIndex: nextIdx,
+        incoming: inc,
+      });
+      timelinePlan.push({
+        kind: 'duration_changed',
+        shotId: ex.id,
+        deltaSec,
+        deltaFrames,
+        incoming: inc,
+        nextIndex: nextIdx,
+      });
+    } else if (moved) {
+      reordered.push({
+        shotId: ex.id,
+        code: ex.code,
+        title: ex.title,
+        locked: ex.ownership === 'locked',
+        matchBy: hit.matchBy,
+        oldIndex: hit.index,
+        nextIndex: nextIdx,
+      });
+      timelinePlan.push({ kind: 'reordered', shotId: ex.id, incoming: inc, nextIndex: nextIdx });
+    } else {
+      unchanged.push({
+        shotId: ex.id,
+        code: ex.code,
+        title: ex.title,
+        locked: ex.ownership === 'locked',
+        matchBy: hit.matchBy,
+      });
+      timelinePlan.push({ kind: 'unchanged', shotId: ex.id, incoming: inc, nextIndex: nextIdx });
+    }
+  });
+
+  const removed = [];
+  let estimatedSavedCostUsd = 0;
+  for (let i = 0; i < existing.length; i += 1) {
+    const ex = existing[i];
+    if (matchedExistingIds.has(ex.id)) continue;
+    const estCost = estimateShotCost(ex, { stage: 'video' });
+    estimatedSavedCostUsd += estCost;
+    removed.push({
+      shotId: ex.id,
+      code: ex.code,
+      title: ex.title,
+      locked: ex.ownership === 'locked',
+      durationSec: Number(ex.durationSec || 4),
+      estimatedSavedCostUsd: estCost,
+      oldIndex: i,
+    });
+  }
+
+  estimatedSavedCostUsd = Number(estimatedSavedCostUsd.toFixed(4));
+  const lockedProtectedCount =
+    unchanged.filter((u) => u.locked).length + reordered.filter((r) => r.locked).length;
+
+  return {
+    summary: {
+      existingCount: existing.length,
+      incomingCount: incoming.length,
+      addedCount: added.length,
+      removedCount: removed.length,
+      durationChangedCount: durationChanged.length,
+      reorderedCount: reordered.length,
+      unchangedCount: unchanged.length,
+      lockedProtectedCount,
+      estimatedSavedCostUsd,
+    },
+    added,
+    removed,
+    durationChanged,
+    reordered,
+    unchanged,
+    timelinePlan,
+  };
+}
+
+/**
+ * Applies a computed NLE roundtrip diff non-destructively onto an episode.
+ * Never overwrites locked unchanged shots; cancels AI compute on cut shots; flags Handles on extended shots.
+ */
+export function applyNleTimelineDiff(ep, parsedTimeline, { removeCutShots = false } = {}) {
+  const existing = Array.isArray(ep?.shots) ? ep.shots : [];
+  const incoming = Array.isArray(parsedTimeline?.shots) ? parsedTimeline.shots : [];
+  const diff = diffNleTimelineAgainstEpisode(existing, incoming);
+  const byId = new Map(existing.map((s) => [s.id, s]));
+  const now = new Date().toISOString();
+
+  const nextActiveShots = [];
+  for (const step of diff.timelinePlan) {
+    if (step.kind === 'added') {
+      nextActiveShots.push({
+        ...step.incoming,
+        notes: `${step.incoming.notes || 'NLE 回批新增镜头'}`,
+        updatedAt: now,
+      });
+      continue;
+    }
+    const ex = byId.get(step.shotId);
+    if (!ex) continue;
+    if (step.kind === 'duration_changed') {
+      const sign = step.deltaSec > 0 ? '+' : '';
+      ex.durationSec = Number(step.incoming.durationSec || ex.durationSec || 4);
+      ex.plateMeta = {
+        ...(ex.plateMeta || {}),
+        ...(step.incoming.plateMeta || {}),
+      };
+      ex.dirtyReason = `剪辑回批时长变化 ${sign}${step.deltaSec}s (${sign}${step.deltaFrames}f)，建议核对 Handles 补帧`;
+      ex.dirtyAt = now;
+      ex.updatedAt = now;
+    } else if (step.kind === 'reordered') {
+      ex.updatedAt = now;
+    }
+    // unchanged locked shots remain 100% untouched!
+    nextActiveShots.push(ex);
+  }
+
+  const cancelledShotIds = diff.removed.map((r) => r.shotId);
+  const cutArchiveShots = [];
+  for (const rem of diff.removed) {
+    const ex = byId.get(rem.shotId);
+    if (!ex) continue;
+    if (!removeCutShots) {
+      ex.cutFromEdit = true;
+      ex.dirtyReason = `剪辑工程已删镜（已自动停算，预计节省 $${rem.estimatedSavedCostUsd.toFixed(2)}）`;
+      ex.dirtyAt = now;
+      ex.updatedAt = now;
+      cutArchiveShots.push(ex);
+    }
+  }
+
+  ep.shots = [...nextActiveShots, ...cutArchiveShots];
+  return {
+    diff,
+    cancelledShotIds,
+    activeCount: nextActiveShots.length,
+    archivedCutCount: cutArchiveShots.length,
+  };
+}
+
 

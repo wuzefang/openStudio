@@ -84,6 +84,69 @@ export function deleteConceptCard(state, cardId) {
 }
 
 /**
+ * Promotes an approved (or draft) Concept Art card directly into a formal project AssetCard
+ * with full visual anchor & preview image, closing the Pre-Script Concept -> Formal Lookdev loop.
+ */
+export function promoteConceptCardToAsset(state, cardId, { kindOverride } = {}) {
+  const board = ensureConceptBoard(state);
+  const card = board.cards.find((c) => c.id === cardId);
+  if (!card) throw new Error('Concept card not found');
+  if (!Array.isArray(state.assets)) state.assets = [];
+
+  const kindMap = {
+    character: 'character',
+    location: 'scene',
+    prop: 'prop',
+    mood: 'style',
+    lighting: 'style',
+  };
+  const assetKind = ['character', 'scene', 'prop', 'style', 'voice'].includes(kindOverride)
+    ? kindOverride
+    : kindMap[card.category] || 'scene';
+
+  const now = new Date().toISOString();
+  const existing = card.promotedAssetId
+    ? state.assets.find((a) => a.id === card.promotedAssetId)
+    : state.assets.find(
+        (a) => a.kind === assetKind && String(a.name || '').trim().toLowerCase() === card.title.toLowerCase()
+      );
+
+  if (existing) {
+    if (card.imageUrl && !existing.previewUrl) existing.previewUrl = card.imageUrl;
+    if (card.note && !existing.visualAnchor) existing.visualAnchor = card.note;
+    existing.updatedAt = now;
+    card.status = 'approved';
+    card.promotedAssetId = existing.id;
+    card.updatedAt = now;
+    board.updatedAt = now;
+    return { asset: existing, card, created: false };
+  }
+
+  const asset = {
+    id: `asset_con_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 5)}`,
+    kind: assetKind,
+    name: card.title || '未命名资产',
+    role: card.locationTag || (assetKind === 'character' ? '概念定妆角色' : assetKind === 'scene' ? '概念核心场景' : '概念资产'),
+    summary: card.note || `由概念美术「${card.title}」定调转入`,
+    visualAnchor: [card.note, card.locationTag ? `场景：${card.locationTag}` : '', card.timeOfDay ? `光效：${card.timeOfDay}` : '']
+      .filter(Boolean)
+      .join(' · ') || card.title,
+    previewUrl: card.imageUrl || '',
+    ownership: 'user_edited',
+    outfits: [],
+    outfitVariants: [],
+    stateTimeline: [],
+    updatedAt: now,
+  };
+  state.assets.unshift(asset);
+  card.status = 'approved';
+  card.promotedAssetId = asset.id;
+  card.updatedAt = now;
+  board.updatedAt = now;
+  return { asset, card, created: true };
+}
+
+/**
  * Adds a versioned Lookdev snapshot (v1/v2/v3) onto an existing AssetCard, or approves & locks a version.
  */
 export function recordAssetLookdevVersion(asset, { imageUrl = '', prompt = '', note = '', status = 'draft', approveAndLock = false } = {}) {

@@ -234,6 +234,298 @@ function runFfmpeg(args, options = {}) {
   });
 }
 
+let cachedFfmpegAvailable = null;
+export function isFfmpegAvailable() {
+  if (cachedFfmpegAvailable !== null) return cachedFfmpegAvailable;
+  try {
+    execFileSync(getFfmpegBin(), ['-version'], {
+      stdio: ['ignore', 'pipe', 'pipe'],
+      timeout: 5000,
+      windowsHide: true,
+    });
+    cachedFfmpegAvailable = true;
+  } catch {
+    cachedFfmpegAvailable = false;
+  }
+  return cachedFfmpegAvailable;
+}
+
+/**
+ * Parse and validate an Adobe / DaVinci Resolve `.cube` 3D LUT file.
+ */
+export function parseCubeLut(rawText) {
+  const lines = String(rawText || '').split(/\r?\n/);
+  let title = '';
+  let size = 0;
+  let domainMin = [0, 0, 0];
+  let domainMax = [1, 1, 1];
+  const values = [];
+
+  for (const rawLine of lines) {
+    const line = rawLine.trim();
+    if (!line || line.startsWith('#')) continue;
+    if (/^TITLE\s+/i.test(line)) {
+      title = line.replace(/^TITLE\s+/i, '').replace(/^["']|["']$/g, '').trim();
+      continue;
+    }
+    if (/^LUT_3D_SIZE\s+/i.test(line)) {
+      size = parseInt(line.split(/\s+/)[1], 10) || 0;
+      continue;
+    }
+    if (/^LUT_1D_SIZE\s+/i.test(line)) {
+      return { ok: false, error: '当前仅支持标准 3D .cube LUT（检测到 LUT_1D_SIZE）' };
+    }
+    if (/^DOMAIN_MIN\s+/i.test(line)) {
+      const p = line.split(/\s+/).slice(1, 4).map(Number);
+      if (p.length === 3 && p.every(Number.isFinite)) domainMin = p;
+      continue;
+    }
+    if (/^DOMAIN_MAX\s+/i.test(line)) {
+      const p = line.split(/\s+/).slice(1, 4).map(Number);
+      if (p.length === 3 && p.every(Number.isFinite)) domainMax = p;
+      continue;
+    }
+    const parts = line.split(/\s+/);
+    if (parts.length >= 3) {
+      const r = Number(parts[0]);
+      const g = Number(parts[1]);
+      const b = Number(parts[2]);
+      if (Number.isFinite(r) && Number.isFinite(g) && Number.isFinite(b)) {
+        values.push(r, g, b);
+      }
+    }
+  }
+
+  if (size < 2 || size > 65) {
+    return { ok: false, error: `无效的 LUT_3D_SIZE (${size || 0})，合法范围为 2..65` };
+  }
+  const expectedTriplets = size * size * size;
+  const actualTriplets = values.length / 3;
+  if (actualTriplets !== expectedTriplets) {
+    return {
+      ok: false,
+      error: `.cube 数据点数量不匹配：LUT_3D_SIZE=${size} 需要 ${expectedTriplets} 组 RGB，实际解析到 ${actualTriplets} 组`,
+    };
+  }
+
+  return {
+    ok: true,
+    title: title || 'Show LUT',
+    size,
+    domainMin,
+    domainMax,
+    table: new Float32Array(values),
+  };
+}
+
+/**
+ * Pure-Node 3D trilinear interpolation for a parsed `.cube` LUT.
+ * Standard `.cube` order: R varies fastest, then G, then B (index = r + g*N + b*N*N).
+ */
+export function applyCubeLutRgb(lut, rIn, gIn, bIn) {
+  if (!lut || !lut.ok || !lut.table) return [rIn, gIn, bIn];
+  const N = lut.size;
+  const norm = (v, minV, maxV) => {
+    const span = maxV - minV || 1;
+    return Math.min(1, Math.max(0, (v - minV) / span));
+  };
+  const rx = norm(rIn, lut.domainMin[0], lut.domainMax[0]) * (N - 1);
+  const gx = norm(gIn, lut.domainMin[1], lut.domainMax[1]) * (N - 1);
+  const bx = norm(bIn, lut.domainMin[2], lut.domainMax[2]) * (N - 1);
+
+  const r0 = Math.floor(rx), r1 = Math.min(N - 1, r0 + 1), fr = rx - r0;
+  const g0 = Math.floor(gx), g1 = Math.min(N - 1, g0 + 1), fg = gx - g0;
+  const b0 = Math.floor(bx), b1 = Math.min(N - 1, b0 + 1), fb = bx - b0;
+
+  const sample = (ri, gi, bi) => {
+    const off = (ri + gi * N + bi * N * N) * 3;
+    return [lut.table[off], lut.table[off + 1], lut.table[off + 2]];
+  };
+
+  const lerp3 = (a, b, t) => [
+    a[0] + (b[0] - a[0]) * t,
+    a[1] + (b[1] - a[1]) * t,
+    a[2] + (b[2] - a[2]) * t,
+  ];
+
+  const c00 = lerp3(sample(r0, g0, b0), sample(r1, g0, b0), fr);
+  const c10 = lerp3(sample(r0, g1, b0), sample(r1, g1, b0), fr);
+  const c01 = lerp3(sample(r0, g0, b1), sample(r1, g0, b1), fr);
+  const c11 = lerp3(sample(r0, g1, b1), sample(r1, g1, b1), fr);
+  const c0 = lerp3(c00, c10, fg);
+  const c1 = lerp3(c01, c11, fg);
+  return lerp3(c0, c1, fb).map((v) => Number(v.toFixed(6)));
+}
+
+// Compact 5x7 ASCII bitmap font for portable zero-dependency RGBA PNG forensic watermarks
+const BITMAP_FONT_5X7 = {
+  A: ['01110', '10001', '10001', '11111', '10001', '10001', '10001'],
+  B: ['11110', '10001', '10001', '11110', '10001', '10001', '11110'],
+  C: ['01110', '10001', '10000', '10000', '10000', '10001', '01110'],
+  D: ['11100', '10010', '10001', '10001', '10001', '10010', '11100'],
+  E: ['11111', '10000', '10000', '11110', '10000', '10000', '11111'],
+  F: ['11111', '10000', '10000', '11110', '10000', '10000', '10000'],
+  G: ['01110', '10001', '10000', '10111', '10001', '10001', '01110'],
+  H: ['10001', '10001', '10001', '11111', '10001', '10001', '10001'],
+  I: ['01110', '00100', '00100', '00100', '00100', '00100', '01110'],
+  J: ['00111', '00010', '00010', '00010', '10010', '10010', '01100'],
+  K: ['10001', '10010', '10100', '11000', '10100', '10010', '10001'],
+  L: ['10000', '10000', '10000', '10000', '10000', '10000', '11111'],
+  M: ['10001', '11011', '10101', '10101', '10001', '10001', '10001'],
+  N: ['10001', '11001', '10101', '10011', '10001', '10001', '10001'],
+  O: ['01110', '10001', '10001', '10001', '10001', '10001', '01110'],
+  P: ['11110', '10001', '10001', '11110', '10000', '10000', '10000'],
+  Q: ['01110', '10001', '10001', '10001', '10101', '10010', '01101'],
+  R: ['11110', '10001', '10001', '11110', '10100', '10010', '10001'],
+  S: ['01111', '10000', '10000', '01110', '00001', '00001', '11110'],
+  T: ['11111', '00100', '00100', '00100', '00100', '00100', '00100'],
+  U: ['10001', '10001', '10001', '10001', '10001', '10001', '01110'],
+  V: ['10001', '10001', '10001', '10001', '10001', '01010', '00100'],
+  W: ['10001', '10001', '10001', '10101', '10101', '11011', '10001'],
+  X: ['10001', '10001', '01010', '00100', '01010', '10001', '10001'],
+  Y: ['10001', '10001', '01010', '00100', '00100', '00100', '00100'],
+  Z: ['11111', '00001', '00010', '00100', '01000', '10000', '11111'],
+  '0': ['01110', '10011', '10101', '10101', '11001', '10001', '01110'],
+  '1': ['00100', '01100', '00100', '00100', '00100', '00100', '01110'],
+  '2': ['01110', '10001', '00001', '00010', '00100', '01000', '11111'],
+  '3': ['11110', '00001', '00001', '01110', '00001', '00001', '11110'],
+  '4': ['00010', '00110', '01010', '10010', '11111', '00010', '00010'],
+  '5': ['11111', '10000', '11110', '00001', '00001', '10001', '01110'],
+  '6': ['01110', '10000', '11110', '10001', '10001', '10001', '01110'],
+  '7': ['11111', '00001', '00010', '00100', '01000', '01000', '01000'],
+  '8': ['01110', '10001', '10001', '01110', '10001', '10001', '01110'],
+  '9': ['01110', '10001', '10001', '01111', '00001', '00010', '01100'],
+  '-': ['00000', '00000', '00000', '11111', '00000', '00000', '00000'],
+  '_': ['00000', '00000', '00000', '00000', '00000', '00000', '11111'],
+  '.': ['00000', '00000', '00000', '00000', '00000', '01100', '01100'],
+  ':': ['00000', '00100', '00100', '00000', '00100', '00100', '00000'],
+  '/': ['00001', '00010', '00010', '00100', '01000', '01000', '10000'],
+  '|': ['00100', '00100', '00100', '00100', '00100', '00100', '00100'],
+  '#': ['01010', '11111', '01010', '01010', '11111', '01010', '00000'],
+  ' ': ['00000', '00000', '00000', '00000', '00000', '00000', '00000'],
+};
+
+/**
+ * Pure-Node RGBA PNG forensic watermark overlay generator.
+ * Works with FFmpeg's universal `overlay` filter on all platforms (no libfreetype/fontconfig dependency).
+ */
+export function renderWatermarkPngBuffer(rawText, maxWidth = 860) {
+  const safeAscii = String(rawText || 'OPENSTUDIO FORENSIC')
+    .toUpperCase()
+    .replace(/[^\x20-\x7E]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 64) || 'OPENSTUDIO FORENSIC';
+
+  const scale = 2;
+  const charW = 6 * scale;
+  const charH = 7 * scale;
+  const padX = 16;
+  const padY = 10;
+  const w = Math.min(maxWidth, Math.max(180, safeAscii.length * charW + padX * 2));
+  const h = charH + padY * 2;
+  const rowStride = 1 + w * 4;
+  const raw = Buffer.alloc(rowStride * h);
+
+  // Subtle dark translucent forensic pill background (rgba(8, 12, 22, 118))
+  for (let y = 0; y < h; y += 1) {
+    const rowOff = y * rowStride;
+    raw[rowOff] = 0;
+    for (let x = 0; x < w; x += 1) {
+      const px = rowOff + 1 + x * 4;
+      raw[px] = 8;
+      raw[px + 1] = 12;
+      raw[px + 2] = 22;
+      raw[px + 3] = 118;
+    }
+  }
+
+  for (let ci = 0; ci < safeAscii.length; ci += 1) {
+    const ch = safeAscii[ci];
+    const glyph = BITMAP_FONT_5X7[ch] || BITMAP_FONT_5X7['-'];
+    const baseX = padX + ci * charW;
+    if (baseX + 5 * scale >= w - 4) break;
+    for (let gy = 0; gy < 7; gy += 1) {
+      const rowBits = glyph[gy];
+      for (let gx = 0; gx < 5; gx += 1) {
+        if (rowBits[gx] !== '1') continue;
+        for (let sy = 0; sy < scale; sy += 1) {
+          for (let sx = 0; sx < scale; sx += 1) {
+            const x = baseX + gx * scale + sx;
+            const y = padY + gy * scale + sy;
+            const px = y * rowStride + 1 + x * 4;
+            raw[px] = 248;
+            raw[px + 1] = 250;
+            raw[px + 2] = 252;
+            raw[px + 3] = 188;
+          }
+        }
+      }
+    }
+  }
+
+  const ihdr = Buffer.alloc(13);
+  ihdr.writeUInt32BE(w, 0);
+  ihdr.writeUInt32BE(h, 4);
+  ihdr[8] = 8; // bit depth
+  ihdr[9] = 6; // color type: Truecolor + Alpha (RGBA)
+  ihdr[10] = 0;
+  ihdr[11] = 0;
+  ihdr[12] = 0;
+
+  const compressed = zlib.deflateSync(raw, { level: 6 });
+  return Buffer.concat([
+    Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]),
+    makePngChunk('IHDR', ihdr),
+    makePngChunk('IDAT', compressed),
+    makePngChunk('IEND', Buffer.alloc(0)),
+  ]);
+}
+
+/**
+ * Pure helper composing FFmpeg post-pass video filter chain:
+ *   1. `.cube` 3D Show LUT (`lut3d=file=show.cube`)
+ *   2. Forensic RGBA PNG watermark (`overlay=...`)
+ *   3. Optional SRT subtitles (`subtitles=...`)
+ */
+export function buildFfmpegPostPassPlan({
+  hasLut = false,
+  lutFileName = 'show.cube',
+  hasWatermark = false,
+  watermarkInputIdx = 1,
+  shouldBurnSrt = false,
+  localSrtName = 'subs.srt',
+} = {}) {
+  const videoFilters = [];
+  let curLabel = '0:v';
+
+  if (hasLut) {
+    const nextLabel = 'v_lut';
+    videoFilters.push(`[${curLabel}]lut3d=file=${lutFileName}[${nextLabel}]`);
+    curLabel = nextLabel;
+  }
+
+  if (hasWatermark) {
+    const nextLabel = 'v_wm';
+    videoFilters.push(
+      `[${curLabel}][${watermarkInputIdx}:v]overlay=x=(W-w)/2:y=H-h-24:format=auto[${nextLabel}]`
+    );
+    curLabel = nextLabel;
+  }
+
+  if (shouldBurnSrt) {
+    const nextLabel = 'v_sub';
+    const subStyle =
+      'FontSize=18,PrimaryColour=&H00FFFFFF,OutlineColour=&H00000000,BorderStyle=1,Outline=2,Shadow=1,MarginV=24';
+    videoFilters.push(`[${curLabel}]subtitles=${localSrtName}:force_style='${subStyle}'[${nextLabel}]`);
+    curLabel = nextLabel;
+  }
+
+  const requiresReencode = videoFilters.length > 0;
+  const finalVideoMap = requiresReencode ? `[${curLabel}]` : '0:v:0';
+  return { videoFilters, finalVideoMap, requiresReencode };
+}
+
 function collectRealAudioTracks(episode, workspaceDir) {
   const tracks = [];
   const seenDiskPaths = new Set();
@@ -587,11 +879,19 @@ function writeMatchingSrt(clips, audioClips, srtPath) {
 
 /**
  * Stitch episode shots (or fallback X-sorted visual canvasNodes) into a real playable H.264 MP4 via host FFmpeg,
- * with real multi-track audio mixing (A1 dialogue / A2 sfx / A3 bgm + automatic BGM ducking) and optional SRT burn-in.
+ * with real multi-track audio mixing (A1 dialogue / A2 sfx / A3 bgm + automatic BGM ducking),
+ * optional `.cube` 3D Show LUT grading (`lut3d`), optional forensic watermark PNG burn-in, and optional SRT burn-in.
  *
- * @param {{ episode: any, workspaceDir: string, project?: any, burnSubtitles?: boolean }} params
+ * @param {{ episode: any, workspaceDir: string, project?: any, burnSubtitles?: boolean, lutPath?: string, watermarkText?: string }} params
  */
-export async function exportRealFfmpegMp4({ episode, workspaceDir, project, burnSubtitles = false }) {
+export async function exportRealFfmpegMp4({
+  episode,
+  workspaceDir,
+  project,
+  burnSubtitles = false,
+  lutPath = '',
+  watermarkText = '',
+}) {
   const exportsDir = path.join(workspaceDir, 'exports');
   fs.mkdirSync(exportsDir, { recursive: true });
 
@@ -655,7 +955,20 @@ export async function exportRealFfmpegMp4({ episode, workspaceDir, project, burn
     const realAudioTracks = collectRealAudioTracks(episode, workspaceDir);
     const hasSrt = writeMatchingSrt(clips, episode?.audioClips, outSrtPath);
     const shouldBurn = Boolean(burnSubtitles && hasSrt);
-    const needsPostPass = realAudioTracks.length > 0 || shouldBurn;
+
+    // Resolve optional `.cube` 3D Show LUT
+    let resolvedLutPath = '';
+    const candidateLut = String(lutPath || '').trim();
+    if (candidateLut && fs.existsSync(candidateLut) && /\.cube$/i.test(candidateLut)) {
+      resolvedLutPath = candidateLut;
+    }
+    const hasLut = Boolean(resolvedLutPath);
+
+    // Resolve optional forensic watermark text
+    const trimmedWatermark = String(watermarkText || '').trim();
+    const hasWatermark = Boolean(trimmedWatermark);
+
+    const needsPostPass = realAudioTracks.length > 0 || shouldBurn || hasLut || hasWatermark;
 
     const stitchedPath = needsPostPass ? path.join(tmpDir, 'stitched_base.mp4') : outMp4Path;
 
@@ -692,10 +1005,13 @@ export async function exportRealFfmpegMp4({ episode, workspaceDir, project, burn
     );
 
     let burnedSubtitles = false;
+    let appliedLut = false;
+    let appliedWatermark = false;
     if (needsPostPass) {
       const postArgs = ['-y', '-i', stitchedPath];
       const filterParts = [];
       const mixLabels = [];
+      let nextInputIdx = 1;
 
       if (realAudioTracks.length > 0) {
         const dialogueIntervals = buildDialogueDuckIntervals(realAudioTracks);
@@ -709,12 +1025,13 @@ export async function exportRealFfmpegMp4({ episode, workspaceDir, project, burn
           const label = `a_trk_${i}`;
           filterParts.push(
             buildTrackFilterChain({
-              inputIdx: i + 1,
+              inputIdx: nextInputIdx,
               track,
               outputLabel: label,
               dialogueIntervals,
             })
           );
+          nextInputIdx += 1;
           mixLabels.push(`[${label}]`);
         }
 
@@ -730,25 +1047,42 @@ export async function exportRealFfmpegMp4({ episode, workspaceDir, project, burn
         }
       }
 
-      let videoMap = '0:v:0';
+      let watermarkInputIdx = -1;
+      if (hasLut) {
+        fs.copyFileSync(resolvedLutPath, path.join(tmpDir, 'show.cube'));
+      }
+      if (hasWatermark) {
+        const stamp = `${trimmedWatermark} | ${epCode} | ${new Date().toISOString().slice(0, 16).replace('T', ' ')}`;
+        const wmPngPath = path.join(tmpDir, 'watermark.png');
+        fs.writeFileSync(wmPngPath, renderWatermarkPngBuffer(stamp, Math.max(320, width - 40)));
+        postArgs.push('-i', wmPngPath);
+        watermarkInputIdx = nextInputIdx;
+        nextInputIdx += 1;
+      }
       if (shouldBurn) {
-        // Copy SRT into tmpDir and execute with cwd=tmpDir to avoid Windows drive-letter escaping issues in libass
-        const localSrtName = 'subs.srt';
-        fs.copyFileSync(outSrtPath, path.join(tmpDir, localSrtName));
-        const subStyle =
-          'FontSize=18,PrimaryColour=&H00FFFFFF,OutlineColour=&H00000000,BorderStyle=1,Outline=2,Shadow=1,MarginV=24';
-        filterParts.push(`[0:v]subtitles=${localSrtName}:force_style='${subStyle}'[vout]`);
-        videoMap = '[vout]';
+        fs.copyFileSync(outSrtPath, path.join(tmpDir, 'subs.srt'));
+      }
+
+      const plan = buildFfmpegPostPassPlan({
+        hasLut,
+        lutFileName: 'show.cube',
+        hasWatermark,
+        watermarkInputIdx,
+        shouldBurnSrt: shouldBurn,
+        localSrtName: 'subs.srt',
+      });
+      if (plan.videoFilters.length > 0) {
+        filterParts.push(...plan.videoFilters);
       }
 
       if (filterParts.length > 0) {
         postArgs.push('-filter_complex', filterParts.join(';'));
       }
 
-      postArgs.push('-map', videoMap);
+      postArgs.push('-map', plan.finalVideoMap);
       postArgs.push('-map', realAudioTracks.length > 0 ? '[aout]' : '0:a:0');
 
-      if (shouldBurn) {
+      if (plan.requiresReencode) {
         postArgs.push(
           '-c:v',
           'libx264',
@@ -773,6 +1107,8 @@ export async function exportRealFfmpegMp4({ episode, workspaceDir, project, burn
 
       runFfmpeg(postArgs, { timeoutMs: 180000, cwd: tmpDir });
       burnedSubtitles = shouldBurn;
+      appliedLut = hasLut;
+      appliedWatermark = hasWatermark;
     }
 
     const stat = fs.statSync(outMp4Path);
@@ -791,6 +1127,10 @@ export async function exportRealFfmpegMp4({ episode, workspaceDir, project, burn
       audioTrackCount: realAudioTracks.length,
       hasRealAudioMix: realAudioTracks.length > 0,
       burnedSubtitles,
+      appliedLut,
+      lutName: appliedLut ? path.basename(resolvedLutPath) : null,
+      appliedWatermark,
+      watermarkText: appliedWatermark ? trimmedWatermark : null,
       resolution: { width, height },
     };
   } catch (err) {
@@ -1528,5 +1868,580 @@ export function exportJianyingDraftBundle({ project, episode, workspaceDir }) {
     audioTrackCount: audioSegments.length,
     durationSec: Number((cursorUs / 1_000_000).toFixed(2)),
     note: `已导出自包含剪映专业版草稿（${noteParts.join(' · ')}，含 draft_meta_info.json 与 Resources/）`,
+  };
+}
+
+// ============================================================================
+// Sprint D — 4-Track 48kHz / 24-bit PCM WAV Audio Stems Exporter
+// ============================================================================
+
+/**
+ * Pure-Node RIFF/WAVE generator for standard 48kHz / 24-bit Stereo PCM WAV (`pcm_s24le`).
+ * Produces frame-accurate silent stems when a track has no clips or when FFmpeg is unavailable.
+ */
+export function buildSilentPcm24WavBuffer(durationSec = 2, sampleRate = 48000, channels = 2) {
+  const safeDur = Math.max(0.5, Math.min(60, Number(durationSec) || 2));
+  const sr = Math.max(8000, Number(sampleRate) || 48000);
+  const ch = Math.max(1, Math.min(2, Number(channels) || 2));
+  const bitsPerSample = 24;
+  const bytesPerSample = bitsPerSample / 8; // 3
+  const blockAlign = ch * bytesPerSample; // 6 for stereo 24-bit
+  const byteRate = sr * blockAlign; // 288000 for 48kHz 24-bit stereo
+  const totalFrames = Math.round(safeDur * sr);
+  const dataSize = totalFrames * blockAlign;
+
+  const buf = Buffer.alloc(44 + dataSize);
+  buf.write('RIFF', 0, 'ascii');
+  buf.writeUInt32LE(36 + dataSize, 4);
+  buf.write('WAVE', 8, 'ascii');
+  buf.write('fmt ', 12, 'ascii');
+  buf.writeUInt32LE(16, 16); // PCM fmt chunk size
+  buf.writeUInt16LE(1, 20); // AudioFormat = 1 (PCM)
+  buf.writeUInt16LE(ch, 22);
+  buf.writeUInt32LE(sr, 24);
+  buf.writeUInt32LE(byteRate, 28);
+  buf.writeUInt16LE(blockAlign, 32);
+  buf.writeUInt16LE(bitsPerSample, 34);
+  buf.write('data', 36, 'ascii');
+  buf.writeUInt32LE(dataSize, 40);
+  // Remaining bytes are zero-initialized silence (0x000000 = 0 in signed 24-bit PCM)
+  return buf;
+}
+
+function classifyStemKey(rawTrack, title = '') {
+  const t = `${String(rawTrack || '')} ${String(title || '')}`.toLowerCase();
+  if (/(dialogue|dialog|voice|vo|dx|对白|配音|台词)/.test(t)) return 'dx';
+  if (/(ambience|ambient|env|roomtone|atmo|环境音|氛围音|底噪)/.test(t)) return 'ambience';
+  if (/(bgm|music|score|ost|配乐|音乐)/.test(t)) return 'bgm';
+  return 'foley';
+}
+
+const STEM_SPECS = [
+  { key: 'dx', fileName: '01_DX_Dialogue.wav', label: 'DX 对白轨 (Dialogue)' },
+  { key: 'foley', fileName: '02_Foley_SFX.wav', label: 'Foley / SFX 动效轨' },
+  { key: 'ambience', fileName: '03_Ambience.wav', label: 'Ambience 环境氛围轨' },
+  { key: 'bgm', fileName: '04_BGM_Score.wav', label: 'BGM 配乐轨 (Score)' },
+];
+
+/**
+ * Export 4 separate professional 48kHz / 24-bit PCM WAV stems + FullMix + manifest.
+ * Uses bundled FFmpeg when real clips & FFmpeg binary exist; guarantees valid 48k/24b WAV stems even on empty tracks.
+ */
+export async function exportAudioStemsWav({ episode, workspaceDir }) {
+  const exportsDir = path.join(workspaceDir, 'exports');
+  fs.mkdirSync(exportsDir, { recursive: true });
+
+  const epCode = sanitizeFileToken(episode?.code || 'EP01', 'EP01');
+  const folderName = `${epCode}_stems_48k24b`;
+  const outputDir = path.join(exportsDir, folderName);
+  fs.mkdirSync(outputDir, { recursive: true });
+
+  const shots = Array.isArray(episode?.shots) ? episode.shots : [];
+  const shotsDur = shots.reduce((acc, s) => acc + Math.max(0.5, Number(s?.durationSec || 3)), 0);
+
+  // Collect real audio clips (with or without ffprobe)
+  const ffmpegOk = isFfmpegAvailable();
+  const realTracks = ffmpegOk ? collectRealAudioTracks(episode, workspaceDir) : [];
+  const audioDur = realTracks.reduce((acc, tr) => Math.max(acc, tr.startSec + (tr.durationSec || 0)), 0);
+  const targetDurSec = Number(Math.max(2, shotsDur, audioDur).toFixed(2));
+  const durFixed = targetDurSec.toFixed(3);
+
+  const grouped = { dx: [], foley: [], ambience: [], bgm: [] };
+  for (const tr of realTracks) {
+    const key = classifyStemKey(tr.track, tr.title);
+    grouped[key].push(tr);
+  }
+
+  const renderStemViaFfmpeg = (tracks, outWavPath, useDucking = false) => {
+    const dialogueIntervals = useDucking ? buildDialogueDuckIntervals(tracks) : [];
+    const args = ['-y'];
+    const filterParts = [];
+    const mixLabels = [];
+
+    for (let i = 0; i < tracks.length; i += 1) {
+      const tr = tracks[i];
+      args.push('-i', tr.diskPath);
+      const label = `s_${i}`;
+      const filters = ['aresample=48000', 'aformat=sample_fmts=s32:channel_layouts=stereo'];
+      if (tr.durationSec > 0) {
+        filters.push(`atrim=0:${tr.durationSec.toFixed(3)}`, 'asetpts=PTS-STARTPTS');
+      }
+      const delayMs = Math.max(0, Math.round(tr.startSec * 1000));
+      if (delayMs > 0) filters.push(`adelay=${delayMs}:all=1`);
+      const baseVol = clampNumber(tr.volume, 0, 2, tr.track === 'bgm' ? 0.35 : 0.95);
+      if (useDucking && tr.track === 'bgm' && dialogueIntervals.length > 0) {
+        const duckVol = Math.max(0.05, baseVol * 0.28);
+        const cond = dialogueIntervals
+          .map(([s, e]) => `between(t,${s.toFixed(2)},${e.toFixed(2)})`)
+          .join('+');
+        filters.push(`volume='if(gt(${cond},0),${duckVol.toFixed(3)},${baseVol.toFixed(3)})':eval=frame`);
+      } else {
+        filters.push(`volume=${baseVol.toFixed(3)}`);
+      }
+      filterParts.push(`[${i}:a]${filters.join(',')}[${label}]`);
+      mixLabels.push(`[${label}]`);
+    }
+
+    if (mixLabels.length === 1) {
+      filterParts.push(`${mixLabels[0]}atrim=0:${durFixed},apad=whole_dur=${durFixed}[aout]`);
+    } else {
+      filterParts.push(
+        `${mixLabels.join('')}amix=inputs=${mixLabels.length}:duration=longest:dropout_transition=0:normalize=0,atrim=0:${durFixed},apad=whole_dur=${durFixed},alimiter=limit=0.95[aout]`
+      );
+    }
+
+    args.push(
+      '-filter_complex',
+      filterParts.join(';'),
+      '-map',
+      '[aout]',
+      '-c:a',
+      'pcm_s24le',
+      '-ar',
+      '48000',
+      '-ac',
+      '2',
+      outWavPath
+    );
+    runFfmpeg(args, 180000);
+  };
+
+  const stems = [];
+  let totalBytes = 0;
+  let usedFfmpegCount = 0;
+
+  for (const spec of STEM_SPECS) {
+    const outPath = path.join(outputDir, spec.fileName);
+    const stemTracks = grouped[spec.key];
+    let renderedWithFfmpeg = false;
+    if (ffmpegOk && stemTracks.length > 0) {
+      renderStemViaFfmpeg(stemTracks, outPath, false);
+      renderedWithFfmpeg = true;
+      usedFfmpegCount += 1;
+    } else {
+      fs.writeFileSync(outPath, buildSilentPcm24WavBuffer(targetDurSec, 48000, 2));
+    }
+    const stat = fs.statSync(outPath);
+    totalBytes += stat.size;
+    stems.push({
+      key: spec.key,
+      label: spec.label,
+      fileName: spec.fileName,
+      filePath: outPath,
+      downloadUrl: `/exports/${folderName}/${spec.fileName}`,
+      clipCount: stemTracks.length,
+      renderedWithFfmpeg,
+      sampleRate: 48000,
+      bitDepth: 24,
+      channels: 2,
+      codec: 'pcm_s24le',
+      sizeBytes: stat.size,
+    });
+  }
+
+  // Full Mix stem (`00_FullMix_48k24b.wav`)
+  const fullMixName = '00_FullMix_48k24b.wav';
+  const fullMixPath = path.join(outputDir, fullMixName);
+  let fullMixUsedFfmpeg = false;
+  if (ffmpegOk && realTracks.length > 0) {
+    renderStemViaFfmpeg(realTracks, fullMixPath, true);
+    fullMixUsedFfmpeg = true;
+    usedFfmpegCount += 1;
+  } else {
+    fs.writeFileSync(fullMixPath, buildSilentPcm24WavBuffer(targetDurSec, 48000, 2));
+  }
+  const fullMixStat = fs.statSync(fullMixPath);
+  totalBytes += fullMixStat.size;
+  stems.unshift({
+    key: 'full_mix',
+    label: 'Full Mix 全轨母带 (48kHz/24-bit)',
+    fileName: fullMixName,
+    filePath: fullMixPath,
+    downloadUrl: `/exports/${folderName}/${fullMixName}`,
+    clipCount: realTracks.length,
+    renderedWithFfmpeg: fullMixUsedFfmpeg,
+    sampleRate: 48000,
+    bitDepth: 24,
+    channels: 2,
+    codec: 'pcm_s24le',
+    sizeBytes: fullMixStat.size,
+  });
+
+  const manifestPath = path.join(outputDir, 'stems_manifest.json');
+  const manifest = {
+    ok: true,
+    format: 'audio_stems',
+    folderName,
+    episodeCode: episode?.code || epCode,
+    sampleRate: 48000,
+    bitDepth: 24,
+    channels: 2,
+    codec: 'pcm_s24le',
+    durationSec: targetDurSec,
+    totalBytes,
+    usedFfmpeg: usedFfmpegCount > 0,
+    exportedAt: new Date().toISOString(),
+    stems: stems.map(({ filePath: _omit, ...pub }) => pub),
+  };
+  fs.writeFileSync(manifestPath, JSON.stringify(manifest, null, 2), 'utf8');
+
+  return {
+    ok: true,
+    format: 'audio_stems',
+    folderName,
+    outputDir,
+    filePath: manifestPath,
+    path: manifestPath,
+    fileName: `${folderName}/stems_manifest.json`,
+    manifestPath,
+    manifestUrl: `/exports/${folderName}/stems_manifest.json`,
+    downloadUrl: `/exports/${folderName}/stems_manifest.json`,
+    sampleRate: 48000,
+    bitDepth: 24,
+    channels: 2,
+    codec: 'pcm_s24le',
+    durationSec: targetDurSec,
+    count: stems.length,
+    totalBytes,
+    sizeBytes: totalBytes,
+    usedFfmpeg: usedFfmpegCount > 0,
+    stems,
+    note: `已导出 4 轨专业分轨 + FullMix (48kHz / 24-bit PCM WAV · ${stems.length} 个文件 · ${Math.round(totalBytes / 1024)}KB)`,
+  };
+}
+
+// ============================================================================
+// Sprint D — On-Set Camera Dispatch Pack (HTML + 2D Blocking SVG) & Blender Script (Beta)
+// ============================================================================
+
+function parseFocalLengthMm(shot) {
+  const raw = `${shot?.lens || ''} ${shot?.prompt || ''} ${shot?.framing || ''}`;
+  const m = raw.match(/(\d{2,3})\s*mm/i);
+  if (m) {
+    const val = parseInt(m[1], 10);
+    if (val >= 12 && val <= 200) return val;
+  }
+  const fr = String(shot?.framing || '').toLowerCase();
+  if (/(特写|close|ecu|mcu)/.test(fr)) return 85;
+  if (/(全景|远景|wide|establishing|ews)/.test(fr)) return 24;
+  if (/(中近|medium close)/.test(fr)) return 50;
+  return 35;
+}
+
+function escapeHtmlSafe(raw) {
+  return String(raw ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
+
+function renderShotBlockingSvg(shot, focalMm) {
+  const w = 240;
+  const h = 156;
+  const previz = shot?.previz || {};
+  const camX = clampNumber(previz.cameraX ?? 50, 12, 88, 50) * (w / 100);
+  const camY = clampNumber(previz.cameraY ?? 84, 24, 92, 84) * (h / 100);
+  const targetX = clampNumber(previz.targetX ?? 50, 15, 85, 50) * (w / 100);
+  const targetY = clampNumber(previz.targetY ?? 36, 15, 75, 36) * (h / 100);
+
+  // Horizontal FOV from 36mm full-frame sensor
+  const fovRad = 2 * Math.atan(36 / (2 * Math.max(14, focalMm)));
+  const aimAngle = Math.atan2(targetY - camY, targetX - camX);
+  const rayLen = 96;
+  const leftX = (camX + Math.cos(aimAngle - fovRad / 2) * rayLen).toFixed(1);
+  const leftY = (camY + Math.sin(aimAngle - fovRad / 2) * rayLen).toFixed(1);
+  const rightX = (camX + Math.cos(aimAngle + fovRad / 2) * rayLen).toFixed(1);
+  const rightY = (camY + Math.sin(aimAngle + fovRad / 2) * rayLen).toFixed(1);
+
+  const isGreenScreen = Boolean(
+    shot?.greenScreen ||
+      shot?.productionMode === 'live_actor_ai_bg' ||
+      shot?.productionMode === 'live_vfx_ext' ||
+      /绿幕|蓝幕|chromakey|green\s*screen/i.test(`${shot?.notes || ''} ${shot?.prompt || ''}`)
+  );
+
+  const actors = Array.isArray(previz.actors) && previz.actors.length > 0
+    ? previz.actors
+    : [
+        {
+          label: shot?.speaker || 'A',
+          x: 50,
+          y: 38,
+          color: '#38bdf8',
+        },
+      ];
+
+  const actorSvg = actors
+    .slice(0, 6)
+    .map((a, idx) => {
+      const ax = clampNumber(a.x, 10, 90, 35 + idx * 18) * (w / 100);
+      const ay = clampNumber(a.y, 12, 82, 38) * (h / 100);
+      const color = /^#[0-9a-f]{3,8}$/i.test(String(a.color || '')) ? a.color : '#38bdf8';
+      const label = escapeHtmlSafe(String(a.label || `A${idx + 1}`).slice(0, 6));
+      return `<g><circle cx="${ax.toFixed(1)}" cy="${ay.toFixed(1)}" r="8" fill="${color}" fill-opacity="0.28" stroke="${color}" stroke-width="1.6"/><text x="${ax.toFixed(1)}" y="${(ay + 3.2).toFixed(1)}" text-anchor="middle" fill="#f8fafc" font-size="8" font-family="ui-monospace,monospace">${label}</text></g>`;
+    })
+    .join('');
+
+  return `<svg viewBox="0 0 ${w} ${h}" width="${w}" height="${h}" xmlns="http://www.w3.org/2000/svg" style="display:block;border-radius:8px;background:#0b1120;border:1px solid #1e293b">
+    <defs>
+      <pattern id="g_${sanitizeFileToken(shot?.code || 's', 's')}" width="24" height="24" patternUnits="userSpaceOnUse">
+        <path d="M 24 0 L 0 0 0 24" fill="none" stroke="#1e293b" stroke-width="0.7"/>
+      </pattern>
+    </defs>
+    <rect width="${w}" height="${h}" fill="url(#g_${sanitizeFileToken(shot?.code || 's', 's')})"/>
+    ${isGreenScreen ? `<rect x="14" y="8" width="${w - 28}" height="5" rx="2" fill="#10b981"/><text x="${w / 2}" y="22" text-anchor="middle" fill="#34d399" font-size="8" font-family="ui-monospace,monospace">GREEN / BLUE SCREEN CYC</text>` : ''}
+    <polygon points="${camX.toFixed(1)},${camY.toFixed(1)} ${leftX},${leftY} ${rightX},${rightY}" fill="rgba(56,189,248,0.14)" stroke="rgba(56,189,248,0.5)" stroke-width="1" stroke-dasharray="3 2"/>
+    <line x1="${camX.toFixed(1)}" y1="${camY.toFixed(1)}" x2="${targetX.toFixed(1)}" y2="${targetY.toFixed(1)}" stroke="#38bdf8" stroke-width="1" stroke-opacity="0.55"/>
+    ${actorSvg}
+    <g transform="translate(${camX.toFixed(1)},${camY.toFixed(1)})">
+      <rect x="-10" y="-6" width="20" height="12" rx="3" fill="#f59e0b" stroke="#fef3c7" stroke-width="1"/>
+      <text x="0" y="3" text-anchor="middle" fill="#0b1120" font-size="7.5" font-weight="700" font-family="ui-monospace,monospace">${focalMm}</text>
+    </g>
+    <text x="8" y="${h - 7}" fill="#94a3b8" font-size="8" font-family="ui-monospace,monospace">CAM ${focalMm}mm · FOV ${Math.round((fovRad * 180) / Math.PI)}°</text>
+  </svg>`;
+}
+
+/**
+ * Export standalone printable HTML 《现场机位调度包》 (On-Set Camera Dispatch Pack)
+ * with 2D overhead blocking SVG diagrams, optical specs, green-screen & lighting notes.
+ */
+export function exportCameraDispatchPack({ project, episode, workspaceDir }) {
+  const exportsDir = path.join(workspaceDir, 'exports');
+  fs.mkdirSync(exportsDir, { recursive: true });
+
+  const epCode = sanitizeFileToken(episode?.code || 'EP01', 'EP01');
+  const fileName = `${epCode}_camera_dispatch.html`;
+  const outPath = path.join(exportsDir, fileName);
+  const shots = Array.isArray(episode?.shots) ? episode.shots : [];
+
+  const routeLabelMap = {
+    pure_live: '纯实拍',
+    live_vfx_ext: '实拍 + AI 扩景',
+    live_actor_ai_bg: '绿幕实拍 + AI 换背景',
+    ai_direct_vfx: '纯 AI 视效镜头',
+    ai_previz_only: 'AI 预演参考',
+  };
+
+  let tcCursor = 0;
+  const cardsHtml = shots
+    .map((shot, idx) => {
+      const focalMm = parseFocalLengthMm(shot);
+      const dur = Math.max(0.5, Number(shot?.durationSec || 3));
+      const startTc = `${String(Math.floor(tcCursor / 60)).padStart(2, '0')}:${String(Math.floor(tcCursor % 60)).padStart(2, '0')}`;
+      tcCursor += dur;
+      const routeLabel = routeLabelMap[shot?.productionMode] || shot?.productionMode || '标准镜头';
+      const svg = renderShotBlockingSvg(shot, focalMm);
+      const isGs = Boolean(
+        shot?.greenScreen ||
+          shot?.productionMode === 'live_actor_ai_bg' ||
+          shot?.productionMode === 'live_vfx_ext'
+      );
+      return `<article class="shot-card">
+        <div class="shot-svg">${svg}</div>
+        <div class="shot-body">
+          <div class="shot-head">
+            <span class="code">${escapeHtmlSafe(shot?.code || `S${String(idx + 1).padStart(2, '0')}`)}</span>
+            <strong>${escapeHtmlSafe(shot?.title || `Shot ${idx + 1}`)}</strong>
+            <span class="badge">${escapeHtmlSafe(routeLabel)}</span>
+            ${isGs ? '<span class="badge gs">绿幕/VFX</span>' : ''}
+            <span class="meta-right">TC ${startTc} · ${dur}s</span>
+          </div>
+          <div class="specs">
+            <span>焦段: <b>${focalMm}mm</b></span>
+            <span>景别: <b>${escapeHtmlSafe(shot?.framing || '中景')}</b></span>
+            <span>运镜: <b>${escapeHtmlSafe(shot?.cameraMove || '固定')}</b></span>
+            <span>比例: <b>${escapeHtmlSafe(project?.aspectRatio || '16:9')}</b></span>
+          </div>
+          ${shot?.prompt ? `<p class="desc">${escapeHtmlSafe(shot.prompt)}</p>` : ''}
+          ${shot?.dialogue ? `<p class="dlg">台词 (${escapeHtmlSafe(shot?.speaker || '角色')}): 「${escapeHtmlSafe(shot.dialogue)}」</p>` : ''}
+          ${shot?.vfxNotes || shot?.notes ? `<p class="note">现场备注 / 灯光参考: ${escapeHtmlSafe(shot.vfxNotes || shot.notes)}</p>` : ''}
+        </div>
+      </article>`;
+    })
+    .join('\n');
+
+  const html = `<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>现场机位调度包 — ${escapeHtmlSafe(project?.title || 'OpenStudio')} (${escapeHtmlSafe(episode?.code || epCode)})</title>
+<style>
+  :root { color-scheme: dark; }
+  * { box-sizing: border-box; }
+  body { margin: 0; padding: 28px; background: #090d16; color: #e2e8f0; font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Segoe UI", sans-serif; }
+  header { display: flex; justify-content: space-between; align-items: flex-end; gap: 16px; border-bottom: 1px solid #1e293b; padding-bottom: 16px; margin-bottom: 20px; flex-wrap: wrap; }
+  h1 { margin: 0; font-size: 22px; letter-spacing: -0.02em; }
+  .sub { font-size: 12.5px; color: #94a3b8; margin-top: 6px; font-family: ui-monospace, monospace; }
+  .print-btn { background: #2563eb; color: #fff; border: 0; border-radius: 8px; padding: 8px 14px; font-size: 12.5px; font-weight: 600; cursor: pointer; }
+  .grid { display: flex; flex-direction: column; gap: 14px; }
+  .shot-card { display: grid; grid-template-columns: 248px 1fr; gap: 16px; padding: 14px; border-radius: 12px; background: #0f172a; border: 1px solid #1e293b; break-inside: avoid; }
+  .shot-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 8px; }
+  .code { font-family: ui-monospace, monospace; font-weight: 700; font-size: 12px; padding: 2px 8px; border-radius: 6px; background: rgba(56,189,248,0.16); color: #38bdf8; }
+  .badge { font-size: 11px; padding: 2px 7px; border-radius: 99px; background: #1e293b; color: #cbd5e1; }
+  .badge.gs { background: rgba(16,185,129,0.18); color: #34d399; }
+  .meta-right { margin-left: auto; font-family: ui-monospace, monospace; font-size: 11.5px; color: #94a3b8; }
+  .specs { display: flex; gap: 14px; flex-wrap: wrap; font-size: 12px; color: #94a3b8; padding: 6px 10px; border-radius: 8px; background: #0b1120; margin-bottom: 8px; }
+  .specs b { color: #f8fafc; }
+  .desc { margin: 0 0 6px; font-size: 12.5px; line-height: 1.55; color: #cbd5e1; }
+  .dlg { margin: 0 0 6px; font-size: 12px; color: #7dd3fc; }
+  .note { margin: 0; font-size: 11.5px; color: #fbbf24; }
+  @media print {
+    :root { color-scheme: light; }
+    body { background: #fff; color: #0f172a; padding: 10px; }
+    .print-btn { display: none; }
+    .shot-card { background: #f8fafc; border-color: #cbd5e1; }
+    .specs { background: #e2e8f0; color: #334155; }
+    .specs b { color: #0f172a; }
+    .desc { color: #1e293b; }
+  }
+</style>
+</head>
+<body>
+<header>
+  <div>
+    <h1>现场机位调度包 · ${escapeHtmlSafe(project?.title || 'OpenStudio')}</h1>
+    <div class="sub">${escapeHtmlSafe(episode?.code || epCode)} · ${escapeHtmlSafe(episode?.title || '')} · 共 ${shots.length} 镜 · 总时长 ${tcCursor.toFixed(1)}s · 画幅 ${escapeHtmlSafe(project?.aspectRatio || '16:9')}${project?.showLutName ? ` · Show LUT: ${escapeHtmlSafe(project.showLutName)}` : ''}</div>
+  </div>
+  <button class="print-btn" onclick="window.print()">打印 / 另存 PDF</button>
+</header>
+<main class="grid">
+  ${cardsHtml || '<p style="color:#94a3b8">当前分集尚无分镜记录，请先在分镜台创建镜头后再导出机位调度包。</p>'}
+</main>
+</body>
+</html>`;
+
+  fs.writeFileSync(outPath, html, 'utf8');
+  const stat = fs.statSync(outPath);
+  return {
+    ok: true,
+    format: 'camera_dispatch',
+    fileName,
+    filePath: outPath,
+    path: outPath,
+    downloadUrl: `/exports/${fileName}`,
+    shotCount: shots.length,
+    sizeBytes: stat.size,
+    note: `已导出《现场机位调度包》HTML (${shots.length} 个机位 2D 俯视站位图 · 可直接打印 PDF)`,
+  };
+}
+
+/**
+ * Export a Blender 4.x Python camera layout & timeline-marker script (labeled Beta).
+ */
+export function exportBlenderCameraScript({ project, episode, workspaceDir }) {
+  const exportsDir = path.join(workspaceDir, 'exports');
+  fs.mkdirSync(exportsDir, { recursive: true });
+
+  const epCode = sanitizeFileToken(episode?.code || 'EP01', 'EP01');
+  const fileName = `${epCode}_blender_cameras_beta.py`;
+  const outPath = path.join(exportsDir, fileName);
+  const shots = Array.isArray(episode?.shots) ? episode.shots : [];
+  const { width, height } = resolveTargetResolution(project?.aspectRatio);
+
+  let frameCursor = 1;
+  const shotSpecs = shots.map((shot, idx) => {
+    const focalMm = parseFocalLengthMm(shot);
+    const durSec = Math.max(0.5, Number(shot?.durationSec || 3));
+    const frameCount = Math.max(1, Math.round(durSec * FPS));
+    const startFrame = frameCursor;
+    const endFrame = frameCursor + frameCount - 1;
+    frameCursor += frameCount;
+
+    const previz = shot?.previz || {};
+    // Map 0..100 2D blocking coordinates to metric stage meters (Z-up, 10m x 10m soundstage)
+    const camX = Number((((Number(previz.cameraX ?? 50) - 50) / 10) || 0).toFixed(3));
+    const camY = Number(((-(Number(previz.cameraY ?? 84) - 50) / 10) || -3.4).toFixed(3));
+    const camZ = 1.65; // eye-level tripod height (meters)
+    const tgtX = Number((((Number(previz.targetX ?? 50) - 50) / 10) || 0).toFixed(3));
+    const tgtY = Number(((-(Number(previz.targetY ?? 36) - 50) / 10) || 1.4).toFixed(3));
+    const tgtZ = 1.55;
+
+    return {
+      code: sanitizeFileToken(shot?.code || `S${String(idx + 1).padStart(2, '0')}`, `S${idx + 1}`),
+      title: String(shot?.title || `Shot ${idx + 1}`).replace(/["\\\r\n]/g, ' '),
+      focalMm,
+      startFrame,
+      endFrame,
+      camLoc: [camX, camY, camZ],
+      targetLoc: [tgtX, tgtY, tgtZ],
+    };
+  });
+
+  const pyLines = [
+    '# -*- coding: utf-8 -*-',
+    '"""',
+    `OpenStudio -> Blender 4.x Camera Layout Script [BETA]`,
+    `Project : ${String(project?.title || 'OpenStudio').replace(/"""/g, '')}`,
+    `Episode : ${String(episode?.code || epCode)} (${shots.length} shots @ ${FPS}fps)`,
+    'Note    : [BETA] Uses 36mm full-frame sensor width & Z-up metric stage (10m x 10m).',
+    '          Please verify sensor crop factor & world scale with your 3D layout supervisor.',
+    'Usage   : Blender -> Scripting -> Open this .py file -> Run Script',
+    '"""',
+    'import bpy',
+    'from mathutils import Vector',
+    '',
+    `COLLECTION_NAME = "OpenStudio_${epCode}_Cameras"`,
+    `FPS = ${FPS}`,
+    `RES_X = ${width}`,
+    `RES_Y = ${height}`,
+    '',
+    'SHOTS = [',
+    ...shotSpecs.map(
+      (s) =>
+        `    {"code": ${JSON.stringify(s.code)}, "title": ${JSON.stringify(s.title)}, "lens_mm": ${s.focalMm}, "start": ${s.startFrame}, "end": ${s.endFrame}, "cam": (${s.camLoc.join(', ')}), "target": (${s.targetLoc.join(', ')})},`
+    ),
+    ']',
+    '',
+    'def build_openstudio_cameras():',
+    '    scene = bpy.context.scene',
+    '    scene.render.fps = FPS',
+    '    scene.render.resolution_x = RES_X',
+    '    scene.render.resolution_y = RES_Y',
+    '    if COLLECTION_NAME in bpy.data.collections:',
+    '        col = bpy.data.collections[COLLECTION_NAME]',
+    '    else:',
+    '        col = bpy.data.collections.new(COLLECTION_NAME)',
+    '        scene.collection.children.link(col)',
+    '',
+    '    last_end = 1',
+    '    for spec in SHOTS:',
+    '        cam_name = f"CAM_{spec[\'code\']}"',
+    '        cam_data = bpy.data.cameras.new(cam_name)',
+    '        cam_data.lens = float(spec["lens_mm"])',
+    '        cam_data.sensor_width = 36.0',
+    '        cam_obj = bpy.data.objects.new(cam_name, cam_data)',
+    '        col.objects.link(cam_obj)',
+    '        cam_obj.location = Vector(spec["cam"])',
+    '        direction = Vector(spec["target"]) - cam_obj.location',
+    '        if direction.length > 1e-4:',
+    '            cam_obj.rotation_euler = direction.to_track_quat("-Z", "Y").to_euler()',
+    '        marker = scene.timeline_markers.new(name=f"{spec[\'code\']}_{spec[\'lens_mm\']}mm", frame=spec["start"])',
+    '        marker.camera = cam_obj',
+    '        last_end = max(last_end, int(spec["end"]))',
+    '',
+    '    scene.frame_start = 1',
+    '    scene.frame_end = max(1, last_end)',
+    '    print(f"[OpenStudio Beta] Created {len(SHOTS)} cameras in {COLLECTION_NAME} (frames 1..{scene.frame_end})")',
+    '',
+    'if __name__ == "__main__":',
+    '    build_openstudio_cameras()',
+    '',
+  ];
+
+  fs.writeFileSync(outPath, pyLines.join('\n'), 'utf8');
+  const stat = fs.statSync(outPath);
+  return {
+    ok: true,
+    format: 'blender_script',
+    fileName,
+    filePath: outPath,
+    path: outPath,
+    downloadUrl: `/exports/${fileName}`,
+    shotCount: shots.length,
+    sizeBytes: stat.size,
+    beta: true,
+    note: `已导出 Blender 4.x 机位脚本 [Beta] (${shots.length} 机位 + 24fps 时间线标记 · 建议 3D 组复核画幅系数)`,
   };
 }

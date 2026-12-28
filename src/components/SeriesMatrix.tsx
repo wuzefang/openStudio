@@ -5,7 +5,9 @@ import {
   ChevronDown,
   Clapperboard,
   DollarSign,
+  Download,
   Filter,
+  GitBranch,
   Layers,
   MapPin,
   Network,
@@ -15,8 +17,40 @@ import {
   Sparkles,
   X,
 } from 'lucide-react';
-import type { Episode, ProjectMeta, StripboardRow } from '../types';
+import { api } from '../api';
+import type {
+  Episode,
+  ProjectMeta,
+  SceneProductionRoute,
+  SceneRouteRow,
+  StripboardRow,
+} from '../types';
 import { AppleSelect } from './AppleSelect';
+
+const ROUTE_META: Record<
+  SceneProductionRoute,
+  { label: string; color: string; bg: string }
+> = {
+  pure_ai: { label: '纯 AI 制作', color: '#8e8cf7', bg: 'rgba(142, 140, 247, 0.14)' },
+  white_stage_hybrid: { label: '白棚混制', color: '#38bdf8', bg: 'rgba(56, 189, 248, 0.14)' },
+  green_screen_hybrid: { label: '绿幕混制', color: '#34d399', bg: 'rgba(52, 211, 153, 0.14)' },
+  set_extension: { label: '实景扩景', color: '#f59e0b', bg: 'rgba(245, 158, 11, 0.14)' },
+  live_plate: { label: '纯实拍', color: '#f472b6', bg: 'rgba(244, 114, 182, 0.14)' },
+};
+
+const EIGHT_COLOR_SPEC: Array<{
+  key: keyof SceneRouteRow['elements8'];
+  label: string;
+  color: string;
+}> = [
+  { key: 'cast', label: '角色', color: '#f87171' },
+  { key: 'wardrobe', label: '服装', color: '#c084fc' },
+  { key: 'props', label: '道具', color: '#fb923c' },
+  { key: 'setDressing', label: '置景', color: '#4ade80' },
+  { key: 'vfx', label: '特效', color: '#38bdf8' },
+  { key: 'sound', label: '声音', color: '#facc15' },
+  { key: 'stunts', label: '动作', color: '#f472b6' },
+];
 
 const TIER_META: Record<string, { label: string; cls: string }> = {
   hook_free: { label: '卡前精雕 (免费引流)', cls: 'own-locked' },
@@ -62,6 +96,13 @@ export const SeriesMatrixView: React.FC<Props> = ({
   onAskAgent,
 }) => {
   const [tab, setTab] = useState<'matrix' | 'stripboard'>('matrix');
+  const [stripSubView, setStripSubView] = useState<'routing' | 'locations'>('routing');
+  const [routeFilter, setRouteFilter] = useState<'all' | SceneProductionRoute>('all');
+  const [sceneRoutes, setSceneRoutes] = useState<SceneRouteRow[]>([]);
+  const [routeCounts, setRouteCounts] = useState<Record<string, number>>({});
+  const [callSheetMd, setCallSheetMd] = useState<string>('');
+  const [routingSceneId, setRoutingSceneId] = useState<string | null>(null);
+  const [routeToast, setRouteToast] = useState<string | null>(null);
   const [search, setSearch] = useState('');
   const [tierFilter, setTierFilter] = useState('all');
   const [arcFilter, setArcFilter] = useState('all');
@@ -71,9 +112,23 @@ export const SeriesMatrixView: React.FC<Props> = ({
   const [batchPickerOpen, setBatchPickerOpen] = useState(false);
   const batchPickerRef = useRef<HTMLDivElement>(null);
 
+  const loadRoutingBoard = React.useCallback(async () => {
+    try {
+      const res = await api.getRoutingBoard();
+      if (res.ok) {
+        setSceneRoutes(res.routes || []);
+        setRouteCounts(res.summary?.counts || {});
+        setCallSheetMd(res.callSheetMd || '');
+      }
+    } catch {
+      // fallback silently if server is offline
+    }
+  }, []);
+
   useEffect(() => {
     void onRefreshStripboard();
-  }, [episodes.length, onRefreshStripboard]);
+    void loadRoutingBoard();
+  }, [episodes.length, onRefreshStripboard, loadRoutingBoard]);
 
   useEffect(() => {
     if (!batchPickerOpen) return;
@@ -165,11 +220,47 @@ export const SeriesMatrixView: React.FC<Props> = ({
     if (refreshingStripboard) return;
     setRefreshingStripboard(true);
     try {
-      await onRefreshStripboard();
+      await Promise.all([onRefreshStripboard(), loadRoutingBoard()]);
     } finally {
       setRefreshingStripboard(false);
     }
   };
+
+  const handleChangeSceneRoute = async (sceneId: string, nextMode: SceneProductionRoute) => {
+    setRoutingSceneId(sceneId);
+    try {
+      const res = await api.routeScene(sceneId, {
+        productionMode: nextMode,
+        propagateToShots: true,
+      });
+      if (res.ok) {
+        await loadRoutingBoard();
+        const label = ROUTE_META[nextMode]?.label || nextMode;
+        setRouteToast(
+          `已路由为「${label}」（同步更新 ${res.updatedShotCount} 个未锁定镜头${res.skippedLockedCount ? `，保留 ${res.skippedLockedCount} 个定稿锁定镜` : ''}）`
+        );
+      }
+    } finally {
+      setRoutingSceneId(null);
+    }
+  };
+
+  const handleExportCallSheet = () => {
+    if (!callSheetMd) return;
+    const blob = new Blob([callSheetMd], { type: 'text/markdown;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `${project.title || 'OpenStudio'}_日通告与顺场分流单.md`;
+    a.click();
+    URL.revokeObjectURL(url);
+    setRouteToast('已导出《日通告与顺场分流单.md》');
+  };
+
+  const filteredRoutes = useMemo(() => {
+    if (routeFilter === 'all') return sceneRoutes;
+    return sceneRoutes.filter((r) => r.productionMode === routeFilter);
+  }, [sceneRoutes, routeFilter]);
 
   const resetFilters = () => {
     setSearch('');
@@ -616,7 +707,7 @@ export const SeriesMatrixView: React.FC<Props> = ({
             </div>
           </>
         ) : (
-          /* Stripboard View: Cross-Episode Scene Aggregation */
+          /* Stripboard Routing Hub: 8-Color Scene Production Routing + Cross-Episode Location Aggregation */
           <div className="surface-card" style={{ padding: 0, overflow: 'hidden' }}>
             <div
               style={{
@@ -629,26 +720,335 @@ export const SeriesMatrixView: React.FC<Props> = ({
                 flexWrap: 'wrap',
               }}
             >
-              <div>
-                <div style={{ fontWeight: 700, fontSize: 14.5 }}>
-                  全剧顺场表 · Stripboard（按同场景 + 同光效跨集聚合）
+              <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+                <div style={{ fontWeight: 650, fontSize: 14.5, display: 'inline-flex', alignItems: 'center', gap: 7 }}>
+                  <GitBranch size={15} color="var(--accent)" />
+                  顺场表路由中枢
                 </div>
-                <div style={{ fontSize: 12, color: 'var(--ink-secondary)', marginTop: 2 }}>
-                  自动聚合各集剧本拆解出的相同场景，方便统一建好 3D 白模与光影参考图，跨集复用防穿帮
+                <div className="segmented">
+                  <button
+                    type="button"
+                    className={`seg-btn ${stripSubView === 'routing' ? 'active' : ''}`}
+                    onClick={() => setStripSubView('routing')}
+                  >
+                    场次分流 &amp; 8色拆解 ({sceneRoutes.length})
+                  </button>
+                  <button
+                    type="button"
+                    className={`seg-btn ${stripSubView === 'locations' ? 'active' : ''}`}
+                    onClick={() => setStripSubView('locations')}
+                  >
+                    同景跨集聚合 ({stripboard.length})
+                  </button>
                 </div>
               </div>
-              <button
-                type="button"
-                className="btn btn-sm"
-                disabled={refreshingStripboard}
-                onClick={() => void handleRefreshStrip()}
-              >
-                <RefreshCw size={12} />
-                {refreshingStripboard ? '刷新中…' : '刷新顺场表'}
-              </button>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                {sceneRoutes.length > 0 && (
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    onClick={handleExportCallSheet}
+                    title="导出日通告与顺场分流单 (.md)"
+                  >
+                    <Download size={12} />
+                    导出日通告
+                  </button>
+                )}
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  disabled={refreshingStripboard}
+                  onClick={() => void handleRefreshStrip()}
+                >
+                  <RefreshCw size={12} />
+                  {refreshingStripboard ? '刷新中…' : '刷新'}
+                </button>
+              </div>
             </div>
 
-            {stripboard.length === 0 ? (
+            {routeToast && (
+              <div
+                style={{
+                  padding: '8px 16px',
+                  fontSize: 12,
+                  background: 'var(--accent-soft)',
+                  color: 'var(--ink-primary)',
+                  borderBottom: '1px solid var(--border-hairline)',
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  gap: 8,
+                }}
+              >
+                <span>{routeToast}</span>
+                <button
+                  type="button"
+                  className="btn btn-ghost btn-icon"
+                  style={{ width: 20, height: 20 }}
+                  onClick={() => setRouteToast(null)}
+                >
+                  <X size={12} />
+                </button>
+              </div>
+            )}
+
+            {stripSubView === 'routing' ? (
+              sceneRoutes.length === 0 ? (
+                <div
+                  style={{
+                    padding: '44px 24px',
+                    textAlign: 'center',
+                    display: 'flex',
+                    flexDirection: 'column',
+                    alignItems: 'center',
+                    gap: 12,
+                    color: 'var(--ink-secondary)',
+                  }}
+                >
+                  <div
+                    style={{
+                      width: 44,
+                      height: 44,
+                      borderRadius: 12,
+                      background: 'var(--accent-soft)',
+                      color: 'var(--accent)',
+                      display: 'grid',
+                      placeItems: 'center',
+                    }}
+                  >
+                    <GitBranch size={20} />
+                  </div>
+                  <div style={{ fontWeight: 600, fontSize: 14.5, color: 'var(--ink-primary)' }}>
+                    尚未拆出可分流的场次
+                  </div>
+                  <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', justifyContent: 'center' }}>
+                    {activeEpisodeId && (
+                      <button
+                        type="button"
+                        className="btn btn-sm btn-primary"
+                        onClick={() => void onEnterEpisode(activeEpisodeId, 'script')}
+                      >
+                        <BookOpen size={12} />
+                        前往剧本切分场次
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      className="btn btn-sm"
+                      disabled={refreshingStripboard}
+                      onClick={() => void handleRefreshStrip()}
+                    >
+                      <RefreshCw size={12} />
+                      重新扫描
+                    </button>
+                  </div>
+                </div>
+              ) : (
+                <>
+                  {/* 5-Route Filter & Telemetry Strip */}
+                  <div
+                    style={{
+                      padding: '10px 16px',
+                      borderBottom: '1px solid var(--border-hairline)',
+                      display: 'flex',
+                      alignItems: 'center',
+                      gap: 6,
+                      flexWrap: 'wrap',
+                      background: 'var(--bg-surface-2)',
+                    }}
+                  >
+                    <button
+                      type="button"
+                      className={`take-chip ${routeFilter === 'all' ? 'active' : ''}`}
+                      onClick={() => setRouteFilter('all')}
+                    >
+                      全部 ({sceneRoutes.length})
+                    </button>
+                    {(Object.keys(ROUTE_META) as SceneProductionRoute[]).map((modeKey) => {
+                      const meta = ROUTE_META[modeKey];
+                      const cnt = routeCounts[modeKey] || 0;
+                      const active = routeFilter === modeKey;
+                      return (
+                        <button
+                          key={modeKey}
+                          type="button"
+                          className={`take-chip ${active ? 'active' : ''}`}
+                          style={
+                            active
+                              ? undefined
+                              : { borderColor: cnt > 0 ? meta.bg : undefined }
+                          }
+                          onClick={() => setRouteFilter(modeKey)}
+                        >
+                          <span
+                            style={{
+                              display: 'inline-block',
+                              width: 6,
+                              height: 6,
+                              borderRadius: '50%',
+                              background: meta.color,
+                              marginRight: 5,
+                            }}
+                          />
+                          {meta.label} ({cnt})
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  <div style={{ overflowX: 'auto' }}>
+                    <table className="apple-table">
+                      <thead>
+                        <tr>
+                          <th style={{ width: 118 }}>集 / 场次</th>
+                          <th style={{ width: 190 }}>场景与内外日夜</th>
+                          <th>8 色制片要素拆解</th>
+                          <th style={{ width: 156 }}>制作路由分流</th>
+                          <th style={{ width: 92 }}>镜头 / 时长</th>
+                          <th style={{ width: 122 }}>直达工坊</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {filteredRoutes.map((row) => {
+                          const meta = ROUTE_META[row.productionMode] || ROUTE_META.pure_ai;
+                          return (
+                            <tr key={`${row.episodeId}-${row.sceneId}`}>
+                              <td className="mono" style={{ whiteSpace: 'nowrap' }}>
+                                <div style={{ fontWeight: 700 }}>
+                                  {row.episodeCode} · {row.sceneCode}
+                                </div>
+                                {row.scriptDirty && (
+                                  <span
+                                    style={{
+                                      display: 'inline-block',
+                                      marginTop: 3,
+                                      fontSize: 10,
+                                      padding: '1px 6px',
+                                      borderRadius: 4,
+                                      background: 'rgba(245, 158, 11, 0.16)',
+                                      color: '#f59e0b',
+                                      fontWeight: 600,
+                                    }}
+                                  >
+                                    飞页修订
+                                  </span>
+                                )}
+                              </td>
+                              <td>
+                                <div style={{ fontWeight: 600 }}>{row.location}</div>
+                                <div style={{ fontSize: 11, color: 'var(--ink-tertiary)' }}>
+                                  {[row.intExt, row.timeOfDay].filter(Boolean).join(' / ') || '—'}
+                                </div>
+                              </td>
+                              <td>
+                                <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4 }}>
+                                  {EIGHT_COLOR_SPEC.map(({ key, label, color }) => {
+                                    const items = row.elements8[key] || [];
+                                    if (items.length === 0) return null;
+                                    return (
+                                      <span
+                                        key={key}
+                                        style={{
+                                          display: 'inline-flex',
+                                          alignItems: 'center',
+                                          gap: 4,
+                                          fontSize: 11,
+                                          padding: '2px 7px',
+                                          borderRadius: 6,
+                                          background: 'var(--bg-subtle)',
+                                          border: '1px solid var(--border-hairline)',
+                                          color: 'var(--ink-secondary)',
+                                        }}
+                                        title={`${label}：${items.join('、')}`}
+                                      >
+                                        <span
+                                          style={{
+                                            width: 6,
+                                            height: 6,
+                                            borderRadius: '50%',
+                                            background: color,
+                                            flexShrink: 0,
+                                          }}
+                                        />
+                                        <strong style={{ color: 'var(--ink-primary)', fontWeight: 600 }}>
+                                          {label}
+                                        </strong>
+                                        <span>
+                                          {items.slice(0, 2).join('、')}
+                                          {items.length > 2 ? `+${items.length - 2}` : ''}
+                                        </span>
+                                      </span>
+                                    );
+                                  })}
+                                  {EIGHT_COLOR_SPEC.every(({ key }) => (row.elements8[key] || []).length === 0) && (
+                                    <span style={{ fontSize: 11.5, color: 'var(--ink-tertiary)' }}>—</span>
+                                  )}
+                                </div>
+                              </td>
+                              <td>
+                                <select
+                                  className="apple-select"
+                                  aria-label={`${row.sceneCode} 制作路由`}
+                                  disabled={routingSceneId === row.sceneId}
+                                  value={row.productionMode}
+                                  style={{
+                                    height: 28,
+                                    fontSize: 11.5,
+                                    padding: '0 8px',
+                                    borderColor: meta.bg,
+                                    color: meta.color,
+                                    fontWeight: 600,
+                                  }}
+                                  onChange={(e) =>
+                                    void handleChangeSceneRoute(
+                                      row.sceneId,
+                                      e.target.value as SceneProductionRoute
+                                    )
+                                  }
+                                >
+                                  {(Object.keys(ROUTE_META) as SceneProductionRoute[]).map((m) => (
+                                    <option key={m} value={m}>
+                                      {ROUTE_META[m].label}
+                                    </option>
+                                  ))}
+                                </select>
+                              </td>
+                              <td className="mono" style={{ fontSize: 11.5, whiteSpace: 'nowrap' }}>
+                                <div>{row.shotCount} 镜</div>
+                                <div style={{ fontSize: 10.5, color: 'var(--ink-tertiary)' }}>
+                                  {row.totalDurationSec}s
+                                  {row.lockedShotCount > 0 ? ` · 锁${row.lockedShotCount}` : ''}
+                                </div>
+                              </td>
+                              <td>
+                                <div style={{ display: 'flex', gap: 4 }}>
+                                  <button
+                                    type="button"
+                                    className="btn btn-sm"
+                                    style={{ height: 26, padding: '0 8px', fontSize: 11 }}
+                                    onClick={() => void onEnterEpisode(row.episodeId, 'studio')}
+                                  >
+                                    分镜
+                                  </button>
+                                  <button
+                                    type="button"
+                                    className="btn btn-sm btn-ghost"
+                                    style={{ height: 26, padding: '0 8px', fontSize: 11 }}
+                                    onClick={() => void onEnterEpisode(row.episodeId, 'canvas')}
+                                  >
+                                    画布
+                                  </button>
+                                </div>
+                              </td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
+                </>
+              )
+            ) : stripboard.length === 0 ? (
               <div
                 style={{
                   padding: '44px 24px',

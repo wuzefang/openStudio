@@ -28,6 +28,8 @@ interface LanSession {
   localUrl: string;
   expiresAt: string;
   noteCount: number;
+  watermarkEnabled?: boolean;
+  watermarkLabel?: string;
 }
 
 interface LanReviewPanelProps {
@@ -61,6 +63,8 @@ export const LanReviewPanel: React.FC<LanReviewPanelProps> = ({
   const [lanIps, setLanIps] = useState<Array<{ interface: string; address: string }>>([]);
   const [busy, setBusy] = useState(false);
   const [copied, setCopied] = useState(false);
+  const [watermarkEnabled, setWatermarkEnabled] = useState(true);
+  const [watermarkLabel, setWatermarkLabel] = useState('');
 
   // Built-in desktop frame-accurate reviewer state
   const [activeShotId, setActiveShotId] = useState<string>(shots[0]?.id || '');
@@ -161,12 +165,16 @@ export const LanReviewPanel: React.FC<LanReviewPanelProps> = ({
   const handleStartLan = async () => {
     setBusy(true);
     try {
-      const res = await api.startLanReviewSession({ episodeId });
+      const res = await api.startLanReviewSession({
+        episodeId,
+        watermarkEnabled,
+        watermarkLabel: watermarkLabel.trim(),
+      });
       if (res?.ok) {
         setSessions(res.sessions || (res.session ? [res.session] : []));
         onToast?.(
           t(
-            `局域网审片已开启 · PIN: ${res.session.pin}`,
+            `局域网审片已开启 · PIN: ${res.session.pin}${res.session.watermarkEnabled !== false ? ' · 动态取证水印 ON' : ''}`,
             `LAN Review active · PIN: ${res.session.pin}`
           )
         );
@@ -326,6 +334,22 @@ export const LanReviewPanel: React.FC<LanReviewPanelProps> = ({
               >
                 PIN: {activeSession.pin}
               </span>
+              {activeSession.watermarkEnabled !== false && (
+                <span
+                  className="mono"
+                  data-testid="lan-watermark-active-pill"
+                  style={{
+                    fontSize: 11,
+                    padding: '3px 8px',
+                    borderRadius: 99,
+                    background: 'rgba(56,189,248,0.14)',
+                    color: '#38bdf8',
+                    fontWeight: 600,
+                  }}
+                >
+                  {t('动态取证水印 ON', 'FORENSIC WM ON')}
+                </span>
+              )}
               <span className="mono" style={{ fontSize: 11.5, color: 'var(--ink-secondary)' }}>
                 {activeSession.lanUrl}
               </span>
@@ -361,15 +385,37 @@ export const LanReviewPanel: React.FC<LanReviewPanelProps> = ({
               </button>
             </>
           ) : (
-            <button
-              type="button"
-              className="btn btn-primary btn-sm"
-              disabled={busy}
-              onClick={() => void handleStartLan()}
-            >
-              {busy ? <Loader2 size={12} className="spin" /> : <Radio size={12} />}
-              {t('开启内网审片链接 (生成 PIN)', 'Start LAN Review Link (PIN)')}
-            </button>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+              <label style={{ display: 'inline-flex', alignItems: 'center', gap: 5, fontSize: 12, color: 'var(--ink-secondary)', cursor: 'pointer' }}>
+                <input
+                  type="checkbox"
+                  data-testid="lan-watermark-toggle"
+                  checked={watermarkEnabled}
+                  onChange={(e) => setWatermarkEnabled(e.target.checked)}
+                />
+                {t('动态取证水印', 'Forensic Watermark')}
+              </label>
+              {watermarkEnabled && (
+                <input
+                  type="text"
+                  className="input"
+                  value={watermarkLabel}
+                  onChange={(e) => setWatermarkLabel(e.target.value)}
+                  placeholder={t('审片水印标识（可选）', 'Watermark tag (optional)')}
+                  style={{ width: 150, height: 27, fontSize: 11.5, padding: '0 8px' }}
+                />
+              )}
+              <button
+                type="button"
+                className="btn btn-primary btn-sm"
+                data-testid="lan-start-btn"
+                disabled={busy}
+                onClick={() => void handleStartLan()}
+              >
+                {busy ? <Loader2 size={12} className="spin" /> : <Radio size={12} />}
+                {t('开启内网审片链接 (生成 PIN)', 'Start LAN Review Link (PIN)')}
+              </button>
+            </div>
           )}
         </div>
 

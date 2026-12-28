@@ -39,6 +39,10 @@ import {
   exportImageBundle,
   exportAudioBundle,
   exportJianyingDraftBundle,
+  parseCubeLut,
+  exportAudioStemsWav,
+  exportCameraDispatchPack,
+  exportBlenderCameraScript,
 } from './ffmpegExporter.mjs';
 import { executeCommand } from './commandService.mjs';
 import { handleMcpHttpRequest } from './mcpProtocol.mjs';
@@ -47,9 +51,13 @@ import { buildMcpManifest, buildOpenApiSpec } from './openapi.mjs';
 import {
   MODEL_CAPABILITIES,
   analyzeAdaptationReference,
+  buildCallSheetMarkdown,
+  buildSceneRoutingBoard,
   buildStripboard,
   generateBatchEpisodes,
   hydrateEpisodeIfEmpty,
+  mapSceneRouteToShotConfig,
+  SCENE_PRODUCTION_ROUTES,
 } from './series.mjs';
 import {
   ensureProjectDirs,
@@ -65,7 +73,12 @@ import {
 import { createLocalSqliteFsStorage } from './storage/studioDb.mjs';
 import { createMediaPoolService } from './mediaPool.mjs';
 import { MODEL_CAPABILITIES_2026, resolveSmartModelRoute } from './smartRouter.mjs';
-import { estimateShotCost, summarizeEpisodeBudget, markDependentShotsDirty } from './costTracker.mjs';
+import {
+  checkShotCircuitBreaker,
+  estimateShotCost,
+  summarizeEpisodeBudget,
+  markDependentShotsDirty,
+} from './costTracker.mjs';
 import {
   resolveCharacterVoiceBinding,
   synthesizeCharacterDialogue,
@@ -96,6 +109,8 @@ import {
   computeHandleTrimWindow,
   trimPlateWithHandles,
   buildAiProvenanceReport,
+  diffNleTimelineAgainstEpisode,
+  applyNleTimelineDiff,
 } from './hybridPipeline.mjs';
 import {
   STUDIO_DIRECTORY_TIERS,
@@ -112,6 +127,7 @@ import {
   addConceptCard,
   updateConceptCard,
   deleteConceptCard,
+  promoteConceptCardToAsset,
   recordAssetLookdevVersion,
   approveAssetLookdevVersion,
   buildGroupedStripboard,
@@ -792,6 +808,9 @@ function finalizeExportResult(res, fmt, ep, workspaceDir) {
         lookbook: '概念美术 Lookbook 提案包 (HTML/MD)',
         stripboard_grouped: '顺场分组通告单 (CSV/MD)',
         nle_markers: 'Resolve / PR 时间线批注 Markers (CSV/EDL)',
+        audio_stems: '4 轨专业声音 Stems (48kHz/24-bit WAV)',
+        camera_dispatch: '现场机位调度包 (HTML/PDF)',
+        blender_script: 'Blender 3D 机位脚本 (Beta)',
         bible_pack: '制片圣经总包',
       };
       const rec = recordProjectExport(workspaceDir, {
@@ -822,17 +841,29 @@ async function performExportDeliverable({
   project = state.project,
   workspaceDir = activeWorkspaceDir,
   burnSubtitles = false,
+  useShowLut = true,
+  watermarkText = '',
 }) {
   const ep = episode || getActiveEpisode();
   const fmt = String(format || 'jianying').toLowerCase();
 
   if (fmt === 'ffmpeg' || fmt === 'mp4') {
+    const resolvedLut =
+      useShowLut !== false && project?.showLutPath && fs.existsSync(project.showLutPath)
+        ? project.showLutPath
+        : '';
     const mp4 = await exportRealFfmpegMp4({
       episode: ep,
       workspaceDir,
       project,
       burnSubtitles: Boolean(burnSubtitles),
+      lutPath: resolvedLut,
+      watermarkText: String(watermarkText || '').trim(),
     });
+    const extraTags = [];
+    if (mp4.hasRealAudioMix) extraTags.push(`${mp4.audioTrackCount} 轨混音`);
+    if (mp4.appliedLut) extraTags.push(`LUT: ${mp4.lutName}`);
+    if (mp4.appliedWatermark) extraTags.push('取证水印');
     return finalizeExportResult(
       {
         ok: mp4.ok,
@@ -849,9 +880,12 @@ async function performExportDeliverable({
         audioTrackCount: mp4.audioTrackCount || 0,
         hasRealAudioMix: Boolean(mp4.hasRealAudioMix),
         burnedSubtitles: Boolean(mp4.burnedSubtitles),
+        appliedLut: Boolean(mp4.appliedLut),
+        lutName: mp4.lutName || null,
+        appliedWatermark: Boolean(mp4.appliedWatermark),
         resolution: mp4.resolution,
         note: mp4.ok
-          ? `FFmpeg 实拍成片已合成 (${mp4.segmentCount} 段 · ${mp4.durationSec}s · ${Math.round((mp4.sizeBytes || 0) / 1024)}KB${mp4.hasRealAudioMix ? ` · ${mp4.audioTrackCount} 轨混音` : ''})`
+          ? `FFmpeg 实拍成片已合成 (${mp4.segmentCount} 段 · ${mp4.durationSec}s · ${Math.round((mp4.sizeBytes || 0) / 1024)}KB${extraTags.length ? ` · ${extraTags.join(' · ')}` : ''})`
           : mp4.error,
         error: mp4.ok ? undefined : mp4.error,
       },
@@ -935,6 +969,18 @@ async function performExportDeliverable({
   }
   if (fmt === 'nle_markers') {
     return finalizeExportResult(exportNleMarkers(ep, workspaceDir), 'nle_markers', ep, workspaceDir);
+  }
+  if (fmt === 'audio_stems') {
+    const stemsRes = await exportAudioStemsWav({ episode: ep, workspaceDir });
+    return finalizeExportResult(stemsRes, 'audio_stems', ep, workspaceDir);
+  }
+  if (fmt === 'camera_dispatch') {
+    const dispatchRes = exportCameraDispatchPack({ project, episode: ep, workspaceDir });
+    return finalizeExportResult(dispatchRes, 'camera_dispatch', ep, workspaceDir);
+  }
+  if (fmt === 'blender_script') {
+    const blenderRes = exportBlenderCameraScript({ project, episode: ep, workspaceDir });
+    return finalizeExportResult(blenderRes, 'blender_script', ep, workspaceDir);
   }
   if (fmt === 'bible_pack') {
     return finalizeExportResult(exportBiblePack(ep, workspaceDir), 'bible_pack', ep, workspaceDir);
@@ -3847,7 +3893,13 @@ const server = http.createServer(async (req, res) => {
       const ext = path.extname(fullPath).toLowerCase();
       const mimeMap = {
         '.mp4': 'video/mp4',
+        '.html': 'text/html; charset=utf-8',
         '.srt': 'text/plain; charset=utf-8',
+        '.py': 'text/plain; charset=utf-8',
+        '.csv': 'text/csv; charset=utf-8',
+        '.edl': 'text/plain; charset=utf-8',
+        '.cube': 'text/plain; charset=utf-8',
+        '.otio': 'application/json; charset=utf-8',
         '.fcpxml': 'application/xml; charset=utf-8',
         '.md': 'text/markdown; charset=utf-8',
         '.json': 'application/json; charset=utf-8',
@@ -4079,6 +4131,102 @@ const server = http.createServer(async (req, res) => {
 
     if (req.method === 'GET' && pathname === '/api/series/stripboard') {
       sendJson(res, 200, buildStripboard(state.episodes));
+      return;
+    }
+
+    if (req.method === 'GET' && pathname === '/api/series/routing-board') {
+      const routing = buildSceneRoutingBoard(state.episodes, state.assets || []);
+      const stripboard = buildStripboard(state.episodes);
+      const callSheetMd = buildCallSheetMarkdown(state.project, routing);
+      sendJson(res, 200, {
+        ok: true,
+        stripboard,
+        routes: routing.routes,
+        summary: routing.summary,
+        routeOptions: SCENE_PRODUCTION_ROUTES,
+        callSheetMd,
+      });
+      return;
+    }
+
+    const sceneRouteMatch = pathname.match(/^\/api\/scenes\/([^/]+)\/route$/);
+    if (sceneRouteMatch && req.method === 'POST') {
+      const sceneId = decodeURIComponent(sceneRouteMatch[1]);
+      const body = await readJsonBody(req);
+      const nextMode = String(body?.productionMode || '').trim();
+      const validRoute = SCENE_PRODUCTION_ROUTES.find((r) => r.id === nextMode);
+      if (!validRoute) {
+        sendJson(res, 400, { ok: false, error: `未知的制片路由模式: ${nextMode}` });
+        return;
+      }
+
+      let foundEp = null;
+      let foundScene = null;
+      for (const ep of state.episodes || []) {
+        const sc = (ep.scenes || []).find((s) => s.id === sceneId);
+        if (sc) {
+          foundEp = ep;
+          foundScene = sc;
+          break;
+        }
+        const bd = (ep.breakdown || []).find((b) => b.id === sceneId);
+        if (bd) {
+          foundEp = ep;
+          foundScene = bd;
+          break;
+        }
+      }
+      if (!foundScene || !foundEp) {
+        sendJson(res, 404, { ok: false, error: 'Scene not found' });
+        return;
+      }
+
+      pushUndo();
+      foundScene.productionMode = validRoute.id;
+      if (body?.elements8 && typeof body.elements8 === 'object') {
+        foundScene.elements8 = { ...(foundScene.elements8 || {}), ...body.elements8 };
+      }
+      // Keep parallel scenes / breakdown entries in sync when both exist
+      const twinScene =
+        (foundEp.scenes || []).find((s) => s !== foundScene && (s.id === foundScene.id || s.sceneCode === foundScene.sceneCode)) ||
+        (foundEp.breakdown || []).find((b) => b !== foundScene && (b.id === foundScene.id || b.sceneCode === foundScene.sceneCode));
+      if (twinScene) {
+        twinScene.productionMode = validRoute.id;
+        if (foundScene.elements8) twinScene.elements8 = foundScene.elements8;
+      }
+
+      let updatedShotCount = 0;
+      let skippedLockedCount = 0;
+      const mapped = mapSceneRouteToShotConfig(validRoute.id);
+      if (body?.propagateToShots !== false) {
+        for (const shot of foundEp.shots || []) {
+          const belongs =
+            shot.sceneId === foundScene.id ||
+            (foundScene.sceneCode && shot.scene && shot.scene.includes(foundScene.sceneCode));
+          if (!belongs) continue;
+          if (shot.ownership === 'locked') {
+            skippedLockedCount += 1;
+            continue;
+          }
+          shot.productionMode = mapped.shotMode;
+          if (mapped.vfxOp) shot.vfxOp = mapped.vfxOp;
+          shot.updatedAt = new Date().toISOString();
+          updatedShotCount += 1;
+        }
+      }
+
+      flushWorkspace();
+      broadcastState('scene_routed');
+      const routing = buildSceneRoutingBoard(state.episodes, state.assets || []);
+      sendJson(res, 200, {
+        ok: true,
+        sceneId: foundScene.id,
+        productionMode: validRoute.id,
+        updatedShotCount,
+        skippedLockedCount,
+        routing,
+        state,
+      });
       return;
     }
 
@@ -6009,7 +6157,7 @@ const server = http.createServer(async (req, res) => {
         model: body.model || state.providers.defaultVideoModel,
         castIds: body.castIds || [],
         ownership: 'user_edited',
-        previewUrl: '/media/shot_06.svg',
+        previewUrl: body.previewUrl || '',
         mediaType: 'image',
         updatedAt: new Date().toISOString(),
         notes: body.notes || '',
@@ -6766,6 +6914,21 @@ const server = http.createServer(async (req, res) => {
         sendJson(res, 409, { ok: false, error: '该镜头已锁定（locked），请先解锁再执行 AI 混制 V2V' });
         return;
       }
+      if (!body?.overrideCircuitBreaker) {
+        const breaker = checkShotCircuitBreaker(shot, ep, {
+          maxRerollsPerShot: state.providers?.maxRerollsPerShot ?? 5,
+          maxCostPerShotUsd: state.providers?.maxCostPerShotUsd ?? 3.0,
+        });
+        if (breaker.tripped) {
+          sendJson(res, 429, {
+            ok: false,
+            circuitBreakerTripped: true,
+            breaker,
+            error: breaker.reason,
+          });
+          return;
+        }
+      }
 
       const vfxOp = body?.vfxOp || shot.vfxOp || 'set_extension';
       const keepPrompt = typeof body?.keepPrompt === 'string' ? body.keepPrompt : shot.vfxKeepPrompt || '';
@@ -6889,6 +7052,86 @@ const server = http.createServer(async (req, res) => {
       flushWorkspace();
       broadcastState('hybrid_v2v_done');
       sendJson(res, 200, { ok: true, shot, take, compiledPrompt, handleTrimInfo, state });
+      return;
+    }
+
+    // Live-Action + AI Hybrid Workflow: Bidirectional NLE Roundtrip Diff (Dry Run Preview)
+    if (req.method === 'POST' && pathname === '/api/timeline/diff-nle') {
+      const body = await readJsonBody(req);
+      const ep = (body?.episodeId && state.episodes.find((e) => e.id === body.episodeId)) || getActiveEpisode();
+      if (!ep) {
+        sendJson(res, 404, { ok: false, error: 'Episode not found' });
+        return;
+      }
+      try {
+        const nasCfg = loadNasConfig(WORKSPACES_BASE);
+        const parsed = parseNleTimelineToShots(body?.content || '', body?.fileName || 'timeline.otio', {
+          pathMappings: nasCfg.pathMappings || [],
+        });
+        if (!parsed.shots || parsed.shots.length === 0) {
+          sendJson(res, 400, { ok: false, error: '未在时间线文件中解析出有效镜头片段（Clip）' });
+          return;
+        }
+        const diff = diffNleTimelineAgainstEpisode(ep.shots || [], parsed.shots);
+        sendJson(res, 200, {
+          ok: true,
+          format: parsed.format,
+          timelineName: parsed.timelineName,
+          nasRemappedCount: parsed.nasRemappedCount || 0,
+          diff,
+        });
+      } catch (err) {
+        sendJson(res, 400, { ok: false, error: err?.message || '无法解析 NLE 时间线文件' });
+      }
+      return;
+    }
+
+    // Live-Action + AI Hybrid Workflow: Apply Confirmed NLE Roundtrip Diff (Auto-Cancel Cut Shots)
+    if (req.method === 'POST' && pathname === '/api/timeline/apply-nle-diff') {
+      const body = await readJsonBody(req);
+      const ep = (body?.episodeId && state.episodes.find((e) => e.id === body.episodeId)) || getActiveEpisode();
+      if (!ep) {
+        sendJson(res, 404, { ok: false, error: 'Episode not found' });
+        return;
+      }
+      try {
+        const nasCfg = loadNasConfig(WORKSPACES_BASE);
+        const parsed = parseNleTimelineToShots(body?.content || '', body?.fileName || 'timeline.otio', {
+          pathMappings: nasCfg.pathMappings || [],
+        });
+        if (!parsed.shots || parsed.shots.length === 0) {
+          sendJson(res, 400, { ok: false, error: '未在时间线文件中解析出有效镜头片段（Clip）' });
+          return;
+        }
+        pushUndo();
+        const applied = applyNleTimelineDiff(ep, parsed, {
+          removeCutShots: Boolean(body?.removeCutShots),
+        });
+        let cancelledJobCount = 0;
+        const cutSet = new Set(applied.cancelledShotIds || []);
+        if (cutSet.size > 0 && Array.isArray(state.jobs)) {
+          for (const j of state.jobs) {
+            if (j && j.shotId && cutSet.has(j.shotId) && ['queued', 'running', 'waiting_external'].includes(j.status)) {
+              j.status = 'cancelled';
+              j.detail = 'NLE 剪辑回批已删镜，自动取消排队算力';
+              cancelledJobCount += 1;
+            }
+          }
+        }
+        flushWorkspace();
+        broadcastState('nle_diff_applied');
+        sendJson(res, 200, {
+          ok: true,
+          format: parsed.format,
+          timelineName: parsed.timelineName,
+          diff: applied.diff,
+          cancelledShotIds: applied.cancelledShotIds,
+          cancelledJobCount,
+          state,
+        });
+      } catch (err) {
+        sendJson(res, 400, { ok: false, error: err?.message || '应用 NLE 回批差异失败' });
+      }
       return;
     }
 
@@ -7139,6 +7382,234 @@ const server = http.createServer(async (req, res) => {
       return;
     }
 
+    const conceptPromoteMatch = pathname.match(/^\/api\/concept-board\/cards\/([^/]+)\/promote$/);
+    if (req.method === 'POST' && conceptPromoteMatch) {
+      const body = await readJsonBody(req);
+      try {
+        pushUndo();
+        const promoted = promoteConceptCardToAsset(state, decodeURIComponent(conceptPromoteMatch[1]), {
+          kindOverride: body?.kindOverride,
+        });
+        flushWorkspace();
+        broadcastState('concept_card_promoted');
+        sendJson(res, 200, {
+          ok: true,
+          created: promoted.created,
+          asset: promoted.asset,
+          card: promoted.card,
+          board: ensureConceptBoard(state),
+          state,
+        });
+      } catch (err) {
+        sendJson(res, 404, { ok: false, error: err?.message || 'Concept card not found' });
+      }
+      return;
+    }
+
+    // Sprint C: Single-Shot 5-Layer Compositing Stack Update
+    const shotCompLayersMatch = pathname.match(/^\/api\/shots\/([^/]+)\/comp-layers$/);
+    if (req.method === 'POST' && shotCompLayersMatch) {
+      const shotId = decodeURIComponent(shotCompLayersMatch[1]);
+      const body = await readJsonBody(req);
+      const ep = (body?.episodeId && state.episodes.find((e) => e.id === body.episodeId)) || getActiveEpisode();
+      const shot = (ep?.shots || []).find((s) => s.id === shotId);
+      if (!shot) {
+        sendJson(res, 404, { ok: false, error: 'Shot not found' });
+        return;
+      }
+      const saveLayerDataUrl = (rawVal, prefix) => {
+        const s = String(rawVal || '').trim();
+        if (!s.startsWith('data:image/')) return s;
+        const m = s.match(/^data:image\/([a-zA-Z0-9.+-]+);base64,(.+)$/);
+        if (!m) return s;
+        const ext = m[1].includes('jpeg') ? 'jpg' : m[1].includes('webp') ? 'webp' : 'png';
+        const mediaDir = path.join(activeWorkspaceDir, 'media');
+        fs.mkdirSync(mediaDir, { recursive: true });
+        const fname = `${prefix}_${shot.id}_${Date.now().toString(36)}.${ext}`;
+        fs.writeFileSync(path.join(mediaDir, fname), Buffer.from(m[2], 'base64'));
+        return `/media/${fname}`;
+      };
+
+      pushUndo();
+      const prevLayers = shot.compLayers || {};
+      const nextLayers = {
+        plateUrl:
+          body.plateUrl !== undefined
+            ? saveLayerDataUrl(body.plateUrl, 'plate')
+            : prevLayers.plateUrl || shot.sourcePlateUrl || shot.previewUrl || '',
+        cleanPlateUrl:
+          body.cleanPlateUrl !== undefined
+            ? saveLayerDataUrl(body.cleanPlateUrl, 'cleanplate')
+            : prevLayers.cleanPlateUrl || shot.plateMeta?.cleanPlateUrl || '',
+        maskDataUrl:
+          body.maskDataUrl !== undefined
+            ? saveLayerDataUrl(body.maskDataUrl, 'mask')
+            : prevLayers.maskDataUrl || '',
+        aiCompUrl:
+          body.aiCompUrl !== undefined
+            ? saveLayerDataUrl(body.aiCompUrl, 'aicomp')
+            : prevLayers.aiCompUrl || '',
+        finalCompUrl:
+          body.finalCompUrl !== undefined
+            ? saveLayerDataUrl(body.finalCompUrl, 'finalcomp')
+            : prevLayers.finalCompUrl || '',
+        activeOperation: body.activeOperation || prevLayers.activeOperation || 'inpaint',
+        inpaintPrompt: body.inpaintPrompt !== undefined ? String(body.inpaintPrompt) : prevLayers.inpaintPrompt || '',
+        updatedAt: new Date().toISOString(),
+      };
+      shot.compLayers = nextLayers;
+      if (nextLayers.plateUrl) shot.sourcePlateUrl = nextLayers.plateUrl;
+      if (nextLayers.cleanPlateUrl) {
+        shot.plateMeta = { ...(shot.plateMeta || {}), cleanPlateUrl: nextLayers.cleanPlateUrl };
+      }
+      if (body.promoteToShotPreview && (nextLayers.finalCompUrl || nextLayers.aiCompUrl)) {
+        shot.previewUrl = nextLayers.finalCompUrl || nextLayers.aiCompUrl;
+      }
+      shot.updatedAt = nextLayers.updatedAt;
+      flushWorkspace();
+      broadcastState('shot_comp_layers_updated');
+      sendJson(res, 200, { ok: true, shot, compLayers: nextLayers, state });
+      return;
+    }
+
+    // Sprint C: Single-Shot Local Non-Destructive Inpaint / Cleanup / Relight Execution
+    const shotInpaintMatch = pathname.match(/^\/api\/shots\/([^/]+)\/inpaint$/);
+    if (req.method === 'POST' && shotInpaintMatch) {
+      const shotId = decodeURIComponent(shotInpaintMatch[1]);
+      const body = await readJsonBody(req);
+      const ep = (body?.episodeId && state.episodes.find((e) => e.id === body.episodeId)) || getActiveEpisode();
+      const shot = (ep?.shots || []).find((s) => s.id === shotId);
+      if (!shot) {
+        sendJson(res, 404, { ok: false, error: 'Shot not found' });
+        return;
+      }
+      if (shot.ownership === 'locked') {
+        sendJson(res, 409, { ok: false, error: '该镜头已定稿锁定（locked），请先解锁再执行局部精修' });
+        return;
+      }
+      if (!body?.overrideCircuitBreaker) {
+        const breaker = checkShotCircuitBreaker(shot, ep, {
+          maxRerollsPerShot: state.providers?.maxRerollsPerShot ?? 5,
+          maxCostPerShotUsd: state.providers?.maxCostPerShotUsd ?? 3.0,
+        });
+        if (breaker.tripped) {
+          sendJson(res, 429, {
+            ok: false,
+            circuitBreakerTripped: true,
+            breaker,
+            error: breaker.reason,
+          });
+          return;
+        }
+      }
+
+      const op = ['inpaint', 'cleanup', 'relight', 'replace_bg', 'set_extension'].includes(body?.operation)
+        ? body.operation
+        : 'inpaint';
+      const opDirectives = {
+        inpaint: 'Local non-destructive inpaint inside masked region only; preserve unmasked pixels identically:',
+        cleanup: 'Cleanly remove wires, rigs, crew gear, or artifacts inside masked region and restore natural background:',
+        relight: 'Relight masked subject/region to match cinematic lighting direction and color temperature while preserving likeness:',
+        replace_bg: 'Replace background environment cleanly around masked subject with seamless edge matting and matching light wrap:',
+        set_extension: 'Extend physical set and architecture seamlessly beyond frame edge while matching lens perspective and grain:',
+      };
+
+      const mediaDir = path.join(activeWorkspaceDir, 'media');
+      fs.mkdirSync(mediaDir, { recursive: true });
+      let savedMaskUrl = shot.compLayers?.maskDataUrl || '';
+      if (typeof body?.maskDataUrl === 'string' && body.maskDataUrl.startsWith('data:image/')) {
+        const m = body.maskDataUrl.match(/^data:image\/([a-zA-Z0-9.+-]+);base64,(.+)$/);
+        if (m) {
+          const fname = `mask_${shot.id}_${Date.now().toString(36)}.png`;
+          fs.writeFileSync(path.join(mediaDir, fname), Buffer.from(m[2], 'base64'));
+          savedMaskUrl = `/media/${fname}`;
+        }
+      }
+
+      const baseUrl = String(body?.baseImageUrl || shot.compLayers?.plateUrl || shot.sourcePlateUrl || shot.previewUrl || '').trim();
+      const fullPrompt = `${opDirectives[op]} ${String(body?.prompt || shot.visualPrompt || shot.title || '').trim()}`.trim();
+      const useSandbox = Boolean(body?.sandboxMode || state.project?.sandboxMode);
+
+      const execRes = await executeMediaNode({
+        node: {
+          id: `inpaint_${shot.id}_${Date.now().toString(36)}`,
+          type: 'image',
+          title: `${shot.code} · 局部精修 (${op})`,
+          refId: shot.id,
+          data: {
+            prompt: fullPrompt,
+            aspectRatio: state.project?.aspectRatio || '16:9',
+            previewUrl: baseUrl,
+            maskUrl: savedMaskUrl,
+          },
+        },
+        episode: ep,
+        project: { ...state.project, sandboxMode: useSandbox },
+        assets: state.assets || [],
+        workspaceDir: activeWorkspaceDir,
+        workspacesBase: WORKSPACES_BASE,
+        sandboxMode: useSandbox,
+      });
+
+      if (!execRes.ok) {
+        sendJson(res, execRes.needsProviderConfig ? 200 : 500, {
+          ok: false,
+          needsProviderConfig: Boolean(execRes.needsProviderConfig),
+          error: execRes.error || '局部精修执行失败',
+        });
+        return;
+      }
+
+      pushUndo();
+      const now = new Date().toISOString();
+      const outUrl = execRes.previewUrl || execRes.fileUrl || '';
+      shot.compLayers = {
+        ...(shot.compLayers || {}),
+        plateUrl: shot.compLayers?.plateUrl || shot.sourcePlateUrl || shot.previewUrl || baseUrl,
+        cleanPlateUrl: shot.compLayers?.cleanPlateUrl || shot.plateMeta?.cleanPlateUrl || '',
+        maskDataUrl: savedMaskUrl,
+        aiCompUrl: outUrl,
+        finalCompUrl: outUrl,
+        activeOperation: op,
+        inpaintPrompt: String(body?.prompt || ''),
+        updatedAt: now,
+      };
+      if (outUrl) {
+        shot.previewUrl = outUrl;
+        shot.mediaType = 'image';
+      }
+      if (shot.directorDeck && Array.isArray(shot.directorDeck.takes)) {
+        const nextVer = shot.directorDeck.takes.length + 1;
+        const newTake = {
+          id: `take_inp_${Date.now().toString(36)}`,
+          version: nextVer,
+          label: `v${nextVer} · 精修`,
+          previewUrl: outUrl,
+          mediaType: 'image',
+          model: execRes.model || (useSandbox ? 'Sandbox ($0)' : 'Inpaint'),
+          kind: 'image',
+          createdAt: now,
+          selected: true,
+        };
+        for (const t of shot.directorDeck.takes) t.selected = false;
+        shot.directorDeck.takes.push(newTake);
+        shot.directorDeck.activeTakeId = newTake.id;
+      }
+      shot.rerollCount = Number(shot.rerollCount || 0) + 1;
+      shot.updatedAt = now;
+      flushWorkspace();
+      broadcastState('shot_inpaint_done');
+      sendJson(res, 200, {
+        ok: true,
+        shot,
+        compLayers: shot.compLayers,
+        previewUrl: outUrl,
+        sandboxUsed: Boolean(execRes.sandbox),
+        state,
+      });
+      return;
+    }
+
     // Phase 3: Asset Multi-Version Lookdev Snapshot (v1/v2/v3) & Approval Lock
     const assetLookdevVerMatch = pathname.match(/^\/api\/assets\/([^/]+)\/lookdev-version$/);
     if (req.method === 'POST' && assetLookdevVerMatch) {
@@ -7214,6 +7685,8 @@ const server = http.createServer(async (req, res) => {
         port: PORT,
         customPin: body?.pin || '',
         ttlMinutes: Number(body?.ttlMinutes || 480),
+        watermarkEnabled: body?.watermarkEnabled !== false,
+        watermarkLabel: String(body?.watermarkLabel || '').trim(),
       });
       sendJson(res, 200, { ok: true, session, sessions: listActiveLanReviewSessions() });
       return;
@@ -8081,9 +8554,28 @@ const server = http.createServer(async (req, res) => {
       return;
     }
 
-    // Jobs
+    // Jobs (with Per-Shot Reroll Circuit Breaker guard unless explicitly overridden)
     if (req.method === 'POST' && pathname === '/api/jobs') {
       const body = await readJsonBody(req);
+      if (body?.shotId && !body?.overrideCircuitBreaker && ['image', 'video', 'render', 'v2v'].includes(String(body?.kind || ''))) {
+        const ep = getActiveEpisode();
+        const shot = (ep?.shots || []).find((s) => s.id === body.shotId);
+        if (shot) {
+          const breaker = checkShotCircuitBreaker(shot, ep, {
+            maxRerollsPerShot: state.providers?.maxRerollsPerShot ?? 5,
+            maxCostPerShotUsd: state.providers?.maxCostPerShotUsd ?? 3.0,
+          });
+          if (breaker.tripped) {
+            sendJson(res, 429, {
+              ok: false,
+              circuitBreakerTripped: true,
+              breaker,
+              error: breaker.reason,
+            });
+            return;
+          }
+        }
+      }
       const job = enqueueJob(body);
       sendJson(res, 200, { job, state });
       return;
@@ -8433,8 +8925,55 @@ const server = http.createServer(async (req, res) => {
       return;
     }
 
+    // Sprint D: Upload or clear project `.cube` 3D Show LUT
+    if (req.method === 'POST' && pathname === '/api/project/lut') {
+      const body = await readJsonBody(req);
+      if (body?.clear) {
+        state.project.showLutName = '';
+        state.project.showLutPath = '';
+        state.project.showLutTitle = '';
+        state.project.showLutSize = 0;
+        bumpRevision();
+        flushWorkspace();
+        broadcastState('project_lut_cleared', { actor: 'human', revision: state.revision });
+        sendJson(res, 200, { ok: true, cleared: true, state });
+        return;
+      }
+      const rawContent = String(body?.content || '');
+      const parsed = parseCubeLut(rawContent);
+      if (!parsed.ok) {
+        sendJson(res, 400, { ok: false, error: parsed.error || '无效的 .cube 3D LUT 文件' });
+        return;
+      }
+      const rawName = path.basename(String(body?.fileName || 'show_lut.cube')).replace(/[^a-zA-Z0-9._-]/g, '_');
+      const safeFileName = /\.cube$/i.test(rawName) ? rawName : `${rawName}.cube`;
+      const lutDir = path.join(activeWorkspaceDir, 'media', 'luts');
+      fs.mkdirSync(lutDir, { recursive: true });
+      const lutDiskPath = path.join(lutDir, safeFileName);
+      fs.writeFileSync(lutDiskPath, rawContent, 'utf8');
+
+      state.project.showLutName = safeFileName;
+      state.project.showLutPath = lutDiskPath;
+      state.project.showLutTitle = parsed.title || safeFileName;
+      state.project.showLutSize = parsed.size;
+      bumpRevision();
+      flushWorkspace();
+      broadcastState('project_lut_updated', { actor: 'human', revision: state.revision });
+      sendJson(res, 200, {
+        ok: true,
+        lut: {
+          fileName: safeFileName,
+          title: parsed.title,
+          size: parsed.size,
+          path: lutDiskPath,
+        },
+        state,
+      });
+      return;
+    }
+
     if (req.method === 'POST' && pathname === '/api/export') {
-      const { format, burnSubtitles } = await readJsonBody(req);
+      const { format, burnSubtitles, useShowLut, watermarkText } = await readJsonBody(req);
       const ep = getActiveEpisode();
       const fmt = String(format || 'jianying').toLowerCase();
       const result = await performExportDeliverable({
@@ -8443,6 +8982,8 @@ const server = http.createServer(async (req, res) => {
         project: state.project,
         workspaceDir: activeWorkspaceDir,
         burnSubtitles: Boolean(burnSubtitles),
+        useShowLut: useShowLut !== false,
+        watermarkText: String(watermarkText || '').trim(),
       });
 
       if (result.ok !== false && (result.path || result.downloadUrl)) {

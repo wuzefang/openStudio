@@ -37,6 +37,8 @@ export function createLanReviewSession({
   port = 4789,
   customPin = '',
   ttlMinutes = 480,
+  watermarkEnabled = true,
+  watermarkLabel = '',
 } = {}) {
   const token = crypto.randomBytes(12).toString('hex');
   const pin = /^\d{4,8}$/.test(String(customPin || '').trim())
@@ -60,6 +62,8 @@ export function createLanReviewSession({
     lanUrl: `http://${primaryIp}:${Number(port) || 4789}/lan-review/${token}`,
     localUrl: `http://127.0.0.1:${Number(port) || 4789}/lan-review/${token}`,
     lanIps,
+    watermarkEnabled: watermarkEnabled !== false,
+    watermarkLabel: String(watermarkLabel || '').trim(),
     createdAt: new Date(now).toISOString(),
     expiresAt,
     noteCount: 0,
@@ -257,7 +261,10 @@ export function renderLanReviewHtml(session) {
   .stage { padding: 14px; display: flex; flex-direction: column; gap: 10px; }
   .viewer { position: relative; width: 100%; aspect-ratio: 16 / 9; background: #020617; border-radius: 12px; overflow: hidden; border: 1px solid #1e293b; }
   .viewer video, .viewer img { width: 100%; height: 100%; object-fit: contain; display: block; }
-  .viewer canvas { position: absolute; inset: 0; width: 100%; height: 100%; touch-action: none; cursor: crosshair; }
+  .viewer canvas { position: absolute; inset: 0; width: 100%; height: 100%; touch-action: none; cursor: crosshair; z-index: 3; }
+  .wm-layer { position: absolute; inset: 0; pointer-events: none; z-index: 2; overflow: hidden; user-select: none; }
+  .wm-diag { position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%) rotate(-18deg); font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: clamp(13px, 2vw, 22px); font-weight: 700; letter-spacing: 0.08em; color: rgba(248, 250, 252, 0.22); text-shadow: 0 1px 4px rgba(0, 0, 0, 0.6); white-space: nowrap; }
+  .wm-corner { position: absolute; right: 12px; top: 10px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11px; padding: 3px 8px; border-radius: 6px; background: rgba(2, 6, 23, 0.52); color: rgba(241, 245, 249, 0.72); border: 1px solid rgba(148, 163, 184, 0.22); }
   .controls { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
   .tc { font-family: monospace; font-size: 13px; padding: 4px 10px; border-radius: 7px; background: #0f172a; color: #38bdf8; border: 1px solid #1e293b; }
   .notes { border-left: 1px solid #1e293b; padding: 12px; display: flex; flex-direction: column; gap: 10px; }
@@ -283,6 +290,10 @@ export function renderLanReviewHtml(session) {
     <div class="viewer" id="viewer">
       <video id="vid" playsinline muted style="display:none"></video>
       <img id="img" style="display:none" />
+      <div class="wm-layer" id="wmLayer" style="display:${session.watermarkEnabled !== false ? 'block' : 'none'}">
+        <div class="wm-diag" id="wmDiag"></div>
+        <div class="wm-corner" id="wmCorner"></div>
+      </div>
       <canvas id="drawCanvas"></canvas>
     </div>
     <div class="controls">
@@ -304,6 +315,10 @@ export function renderLanReviewHtml(session) {
 </div>
 <script>
 const TOKEN = ${JSON.stringify(session.token)};
+const WM_ENABLED = ${session.watermarkEnabled !== false ? 'true' : 'false'};
+const WM_PROJECT = ${JSON.stringify(session.projectTitle || 'OpenStudio')};
+const WM_EP = ${JSON.stringify(session.episodeCode || 'EP01')};
+const WM_LABEL = ${JSON.stringify(session.watermarkLabel || '')};
 let pinProof = '';
 let shots = [];
 let activeIdx = 0;
@@ -311,6 +326,21 @@ let showRawPlate = false;
 let brushColor = '#ef4444';
 let hasStroke = false;
 const FPS = 24;
+
+function updateForensicWatermark(tcOverride) {
+  if (!WM_ENABLED) return;
+  const shot = shots[activeIdx];
+  const authorVal = (document.getElementById('authorInput')?.value || '').trim() || 'Crew Reviewer';
+  const who = WM_LABEL ? (WM_LABEL + ' / ' + authorVal) : authorVal;
+  const code = shot?.code || WM_EP;
+  const tc = tcOverride || document.getElementById('tcLabel')?.textContent || '00:00:00:00';
+  const nowStr = new Date().toISOString().slice(0, 16).replace('T', ' ');
+  const stamp = WM_PROJECT + ' · ' + who + ' · ' + code + ' · ' + tc + ' · ' + nowStr + ' · #' + TOKEN.slice(0, 6).toUpperCase();
+  const diagEl = document.getElementById('wmDiag');
+  const cornerEl = document.getElementById('wmCorner');
+  if (diagEl) diagEl.textContent = stamp;
+  if (cornerEl) cornerEl.textContent = 'FORENSIC · ' + who + ' · ' + code + ' · ' + tc;
+}
 
 function toSmpte(sec) {
   const total = Math.max(0, Math.round((sec || 0) * FPS));
@@ -358,6 +388,7 @@ function renderShot() {
   }
   ctx.clearRect(0, 0, canvas.width, canvas.height); hasStroke = false;
   document.getElementById('tcLabel').textContent = '00:00:00:00';
+  updateForensicWatermark('00:00:00:00');
   const feed = document.getElementById('noteFeed');
   feed.innerHTML = (shot.dailiesNotes || []).map((n) =>
     '<div class="note-card"><div style="font-family:monospace;color:#38bdf8;font-size:11px">' + toSmpte(n.timecodeSec || 0) + ' · ' + (n.author || 'Crew') + '</div><div style="margin-top:4px">' + (n.comment || '').replace(/</g, '&lt;') + '</div></div>'
@@ -365,8 +396,11 @@ function renderShot() {
 }
 
 document.getElementById('vid').addEventListener('timeupdate', (e) => {
-  document.getElementById('tcLabel').textContent = toSmpte(e.target.currentTime || 0);
+  const tc = toSmpte(e.target.currentTime || 0);
+  document.getElementById('tcLabel').textContent = tc;
+  updateForensicWatermark(tc);
 });
+document.getElementById('authorInput').addEventListener('input', () => updateForensicWatermark());
 document.getElementById('btnPlay').onclick = () => {
   const v = document.getElementById('vid');
   if (v.style.display !== 'none') { if (v.paused) v.play(); else v.pause(); }

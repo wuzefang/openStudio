@@ -271,6 +271,40 @@ export const api = {
       body: JSON.stringify(patch),
     }),
   getStripboard: () => request<StripboardRow[]>('/api/series/stripboard'),
+  getRoutingBoard: () =>
+    request<{
+      ok: boolean;
+      stripboard: StripboardRow[];
+      routes: import('./types').SceneRouteRow[];
+      summary: {
+        totalScenes: number;
+        counts: Record<string, number>;
+        aiOrHybridPct: number;
+        dirtySceneCount: number;
+      };
+      routeOptions: Array<{ id: string; label: string; shotMode: string; vfxOp?: string }>;
+      callSheetMd: string;
+    }>('/api/series/routing-board'),
+  routeScene: (
+    sceneId: string,
+    payload: {
+      productionMode: import('./types').SceneProductionRoute;
+      elements8?: Partial<import('./types').Scene8ColorElements>;
+      propagateToShots?: boolean;
+    }
+  ) =>
+    request<{
+      ok: boolean;
+      sceneId: string;
+      productionMode: string;
+      updatedShotCount: number;
+      skippedLockedCount: number;
+      state: WorkspaceState;
+      error?: string;
+    }>(`/api/scenes/${encodeURIComponent(sceneId)}/route`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
 
   // Adaptation Lab (拉片拆解 -> 编译画布 & 真·本地 FFmpeg 扒片)
   analyzeAdaptation: (sourceInput: string, sourceType = 'text') =>
@@ -812,6 +846,57 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ fileName, dataBase64, mediaType }),
     }),
+  updateShotCompLayers: (
+    shotId: string,
+    payload: {
+      episodeId?: string;
+      plateUrl?: string;
+      cleanPlateUrl?: string;
+      maskDataUrl?: string;
+      aiCompUrl?: string;
+      finalCompUrl?: string;
+      activeOperation?: string;
+      inpaintPrompt?: string;
+      promoteToShotPreview?: boolean;
+    }
+  ) =>
+    request<{
+      ok: boolean;
+      shot?: Shot;
+      compLayers?: import('./types').ShotCompLayers;
+      state?: WorkspaceState;
+      error?: string;
+    }>(`/api/shots/${encodeURIComponent(shotId)}/comp-layers`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  runShotInpaint: (
+    shotId: string,
+    payload: {
+      episodeId?: string;
+      operation: 'inpaint' | 'cleanup' | 'relight' | 'replace_bg' | 'set_extension';
+      prompt: string;
+      maskDataUrl?: string;
+      baseImageUrl?: string;
+      sandboxMode?: boolean;
+      overrideCircuitBreaker?: boolean;
+    }
+  ) =>
+    request<{
+      ok: boolean;
+      needsProviderConfig?: boolean;
+      circuitBreakerTripped?: boolean;
+      breaker?: any;
+      shot?: Shot;
+      compLayers?: import('./types').ShotCompLayers;
+      previewUrl?: string;
+      sandboxUsed?: boolean;
+      error?: string;
+      state?: WorkspaceState;
+    }>(`/api/shots/${encodeURIComponent(shotId)}/inpaint`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
 
   createAsset: (asset: Partial<AssetCard>) =>
     request<WorkspaceState>('/api/assets', { method: 'POST', body: JSON.stringify(asset) }),
@@ -1226,11 +1311,25 @@ export const api = {
       };
       state: WorkspaceState;
     }>('/api/export', { method: 'POST', body: JSON.stringify({ format }) }),
+  uploadShowLut: (payload: { fileName?: string; content?: string; clear?: boolean }) =>
+    request<{
+      ok: boolean;
+      cleared?: boolean;
+      lut?: { fileName: string; title: string; size: number; path: string };
+      error?: string;
+      state: WorkspaceState;
+    }>('/api/project/lut', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
   exportDeliverable: (
     format:
       | 'ffmpeg'
       | 'images'
       | 'audio'
+      | 'audio_stems'
+      | 'camera_dispatch'
+      | 'blender_script'
       | 'jianying'
       | 'fcpxml'
       | 'otio'
@@ -1240,7 +1339,8 @@ export const api = {
       | 'lookbook'
       | 'stripboard_grouped'
       | 'nle_markers'
-      | 'bible_pack'
+      | 'bible_pack',
+    options?: { burnSubtitles?: boolean; useShowLut?: boolean; watermarkText?: string }
   ) =>
     request<{
       result: {
@@ -1256,11 +1356,14 @@ export const api = {
         shotCount?: number;
         v2CompCount?: number;
         count?: number;
+        appliedLut?: boolean;
+        lutName?: string | null;
+        appliedWatermark?: boolean;
         note?: string;
         error?: string;
       };
       state: WorkspaceState;
-    }>('/api/export', { method: 'POST', body: JSON.stringify({ format }) }),
+    }>('/api/export', { method: 'POST', body: JSON.stringify({ format, ...(options || {}) }) }),
   getExportHistory: () =>
     request<{ ok: boolean; exports: ExportRecord[]; exportsDir: string }>('/api/exports/history'),
   deleteExportRecord: (id: string) =>
@@ -1572,6 +1675,37 @@ export const api = {
       error?: string;
       state?: WorkspaceState;
     }>('/api/timeline/import-nle', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  diffNleTimeline: (payload: { episodeId?: string; fileName: string; content: string }) =>
+    request<{
+      ok: boolean;
+      format?: 'otio' | 'fcpxml';
+      timelineName?: string;
+      nasRemappedCount?: number;
+      diff?: import('./types').NleRoundtripDiff;
+      error?: string;
+    }>('/api/timeline/diff-nle', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  applyNleDiff: (payload: {
+    episodeId?: string;
+    fileName: string;
+    content: string;
+    removeCutShots?: boolean;
+  }) =>
+    request<{
+      ok: boolean;
+      format?: 'otio' | 'fcpxml';
+      timelineName?: string;
+      diff?: import('./types').NleRoundtripDiff;
+      cancelledShotIds?: string[];
+      cancelledJobCount?: number;
+      error?: string;
+      state?: WorkspaceState;
+    }>('/api/timeline/apply-nle-diff', {
       method: 'POST',
       body: JSON.stringify(payload),
     }),
@@ -1952,6 +2086,20 @@ export const api = {
       { method: 'DELETE' }
     ),
 
+  promoteConceptCard: (cardId: string, kindOverride?: string) =>
+    request<{
+      ok: boolean;
+      created?: boolean;
+      asset?: AssetCard;
+      card?: any;
+      board?: any;
+      state?: WorkspaceState;
+      error?: string;
+    }>(`/api/concept-board/cards/${encodeURIComponent(cardId)}/promote`, {
+      method: 'POST',
+      body: JSON.stringify({ kindOverride }),
+    }),
+
   recordAssetLookdevVersion: (
     assetId: string,
     payload: { imageUrl?: string; prompt?: string; note?: string; approveAndLock?: boolean }
@@ -2022,7 +2170,13 @@ export const api = {
       }>;
     }>('/api/lan-review/session'),
 
-  startLanReviewSession: (payload?: { episodeId?: string; pin?: string; ttlMinutes?: number }) =>
+  startLanReviewSession: (payload?: {
+    episodeId?: string;
+    pin?: string;
+    ttlMinutes?: number;
+    watermarkEnabled?: boolean;
+    watermarkLabel?: string;
+  }) =>
     request<{ ok: boolean; session: any; sessions: any[] }>('/api/lan-review/session/start', {
       method: 'POST',
       body: JSON.stringify(payload || {}),

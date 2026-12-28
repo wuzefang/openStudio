@@ -406,6 +406,7 @@ function spawnAndCollectCliOutput({
   outputMode,
   effectiveTimeout,
   signal,
+  onEvent,
 }) {
   return new Promise((resolve) => {
     if (signal?.aborted) {
@@ -423,7 +424,6 @@ function spawnAndCollectCliOutput({
 
     let settled = false;
     let timedOut = false;
-    let aborted = false;
     let stderr = '';
     let plainStdout = '';
     const claudeChunks = [];
@@ -432,11 +432,21 @@ function spawnAndCollectCliOutput({
     let agyStreamed = '';
     let agyResultText = '';
     let agyPlainFallback = '';
+    let reasoningText = '';
+    let thinkingTokens = 0;
     let protocolError = '';
+
+    const emitEvent = (payload) => {
+      if (settled || !onEvent) return;
+      try {
+        onEvent(payload);
+      } catch {
+        // ignore observer errors
+      }
+    };
 
     const onAbort = () => {
       if (settled) return;
-      aborted = true;
       killProcessTree(child);
       finish({
         ok: false,
@@ -478,6 +488,7 @@ function spawnAndCollectCliOutput({
       child.stdout.setEncoding('utf8');
       child.stdout.on('data', (chunk) => {
         plainStdout += chunk;
+        emitEvent({ type: 'text_delta', delta: chunk });
       });
     } else {
       const rl = readline.createInterface({ input: child.stdout, crlfDelay: Infinity });
@@ -485,7 +496,13 @@ function spawnAndCollectCliOutput({
         const trimmed = line.trim();
         if (!trimmed) return;
         if (!trimmed.startsWith('{')) {
-          if (outputMode === 'agy_jsonl') agyPlainFallback += `${trimmed}\n`;
+          if (outputMode === 'agy_jsonl') {
+            if (/^error:/i.test(trimmed)) {
+              protocolError = trimmed;
+            } else {
+              agyPlainFallback += `${trimmed}\n`;
+            }
+          }
           return;
         }
         let ev;
@@ -496,10 +513,26 @@ function spawnAndCollectCliOutput({
         }
 
         if (outputMode === 'claude_jsonl') {
-          if (ev.type === 'assistant' && Array.isArray(ev.message?.content)) {
+          if (ev.type === 'content_block_delta' && ev.delta) {
+            if (ev.delta.type === 'thinking_delta' && typeof ev.delta.thinking === 'string') {
+              reasoningText += ev.delta.thinking;
+              emitEvent({ type: 'reasoning_delta', delta: ev.delta.thinking });
+            } else if (ev.delta.type === 'text_delta' && typeof ev.delta.text === 'string') {
+              claudeChunks.push(ev.delta.text);
+              emitEvent({ type: 'text_delta', delta: ev.delta.text });
+            }
+          } else if (ev.type === 'assistant' && Array.isArray(ev.message?.content)) {
             for (const block of ev.message.content) {
-              if (block?.type === 'text' && typeof block.text === 'string' && block.text.trim()) {
+              if (block?.type === 'thinking' && typeof block.thinking === 'string' && block.thinking.trim()) {
+                if (!reasoningText.includes(block.thinking)) {
+                  reasoningText += (reasoningText ? '\n' : '') + block.thinking;
+                  emitEvent({ type: 'reasoning_delta', delta: block.thinking });
+                }
+              } else if (block?.type === 'tool_use' && block.name) {
+                emitEvent({ type: 'tool_start', tool: block.name, summary: `调用 ${block.name}` });
+              } else if (block?.type === 'text' && typeof block.text === 'string' && block.text.trim()) {
                 claudeChunks.push(block.text);
+                emitEvent({ type: 'text_delta', delta: block.text });
               }
             }
           } else if (ev.type === 'result') {
@@ -513,18 +546,81 @@ function spawnAndCollectCliOutput({
           if (ev.type === 'turn.failed' || ev.type === 'error') {
             const errMsg = ev.error?.message || (typeof ev.error === 'string' ? ev.error : '') || ev.message || '';
             if (errMsg) protocolError = String(errMsg);
+          } else if (ev.type === 'item.started' && ev.item) {
+            const item = ev.item;
+            if (item.type === 'command_execution' || item.type === 'mcp_tool_call') {
+              emitEvent({
+                type: 'tool_start',
+                tool: item.tool || item.name || item.type,
+                summary: item.command ? `执行 ${String(item.command).slice(0, 60)}` : `调用 ${item.tool || item.name || '工具'}`,
+              });
+            }
           } else if (ev.type === 'item.completed' && ev.item) {
             const item = ev.item;
-            if (
+            if (item.type === 'reasoning') {
+              const rText = typeof item.text === 'string' ? item.text : Array.isArray(item.summary) ? item.summary.join('\n') : '';
+              if (rText.trim()) {
+                reasoningText += (reasoningText ? '\n' : '') + rText.trim();
+                emitEvent({ type: 'reasoning_delta', delta: `${rText.trim()}\n` });
+              }
+            } else if (item.type === 'command_execution' || item.type === 'mcp_tool_call') {
+              emitEvent({
+                type: 'tool_done',
+                tool: item.tool || item.name || item.type,
+                summary: `${item.tool || item.name || '工具'} 执行完成`,
+                status: item.status === 'failed' ? 'error' : 'ok',
+              });
+            } else if (
               (item.type === 'agent_message' || item.type === 'agentMessage') &&
               typeof item.text === 'string' &&
               item.text.trim()
             ) {
               codexMessages.push(item.text.trim());
+              emitEvent({ type: 'text_delta', delta: item.text });
             }
           }
         } else if (outputMode === 'agy_jsonl') {
-          if (ev.event === 'result' && ev.result) {
+          if (ev.event === 'init') {
+            emitEvent({ type: 'init', conversationId: ev.conversation_id });
+          } else if (ev.event === 'step_update' && ev.step_update) {
+            const su = ev.step_update;
+            const thinkDelta =
+              typeof su.thinking_delta === 'string'
+                ? su.thinking_delta
+                : typeof su.thought_delta === 'string'
+                  ? su.thought_delta
+                  : su.step_type === 'thinking' && typeof su.text_delta === 'string'
+                    ? su.text_delta
+                    : '';
+            if (thinkDelta) {
+              reasoningText += thinkDelta;
+              emitEvent({ type: 'reasoning_delta', delta: thinkDelta });
+            }
+            if (su.step_type === 'tool_call' || su.tool_name) {
+              const tName = su.tool_name || su.step_type || 'tool';
+              if (su.state === 'DONE' || su.state === 'ERROR') {
+                emitEvent({
+                  type: 'tool_done',
+                  tool: tName,
+                  summary: `${tName} 完成`,
+                  durationMs: typeof su.duration_seconds === 'number' ? Math.round(su.duration_seconds * 1000) : undefined,
+                  status: su.state === 'ERROR' ? 'error' : 'ok',
+                });
+              } else {
+                emitEvent({ type: 'tool_start', tool: tName, summary: `正在执行 ${tName}…` });
+              }
+            }
+            if (su.step_type === 'agent_response' && typeof su.text_delta === 'string' && su.text_delta) {
+              agyStreamed += su.text_delta;
+              emitEvent({ type: 'text_delta', delta: su.text_delta });
+            }
+            if (su.usage && typeof su.usage.thinking_tokens === 'number' && su.usage.thinking_tokens > 0) {
+              thinkingTokens = su.usage.thinking_tokens;
+            }
+          } else if (ev.event === 'result' && ev.result) {
+            if (ev.result.usage && typeof ev.result.usage.thinking_tokens === 'number') {
+              thinkingTokens = Math.max(thinkingTokens, ev.result.usage.thinking_tokens);
+            }
             if (ev.result.status === 'ERROR') {
               protocolError = typeof ev.result.error === 'string' && ev.result.error
                 ? ev.result.error
@@ -534,6 +630,7 @@ function spawnAndCollectCliOutput({
             }
           } else if (ev.type === 'message' && ev.role === 'assistant' && typeof ev.content === 'string') {
             agyStreamed += ev.content;
+            emitEvent({ type: 'text_delta', delta: ev.content });
           }
         }
       });
@@ -572,7 +669,12 @@ function spawnAndCollectCliOutput({
         return;
       }
 
-      finish({ ok: true, text: extracted });
+      finish({
+        ok: true,
+        text: extracted,
+        reasoning: reasoningText.trim(),
+        thinkingTokens,
+      });
     });
 
     if (child.stdin) {
@@ -648,10 +750,11 @@ export async function runLocalCliAgentText({
         'exec',
         '--json',
         '--skip-git-repo-check',
+        '--ephemeral',
         '--cd',
         sandboxDir,
-        '-s',
-        'read-only',
+        '-c',
+        'sandbox_mode="read-only"',
         '-c',
         'approval_policy="never"',
         ...validImagePaths.flatMap((p) => ['--image', p]),
@@ -660,8 +763,18 @@ export async function runLocalCliAgentText({
       stdinPayload = fullPrompt;
       outputMode = 'codex_jsonl';
     } else if (canonicalId === 'agy') {
-      args = ['--input-format', 'stream-json', '--output-format', 'stream-json', '--mode', 'plan'];
-      stdinPayload = `${JSON.stringify({ event: 'user', message: { content: fullPrompt } })}\n`;
+      args = [
+        '--output-format',
+        'stream-json',
+        '--mode',
+        'plan',
+        '--dangerously-skip-permissions',
+        '--effort',
+        'low',
+        `-p=${fullPrompt}`,
+      ];
+      stdio = ['ignore', 'pipe', 'pipe'];
+      stdinPayload = null;
       outputMode = 'agy_jsonl';
     } else if (canonicalId === 'hermes') {
       args = ['--toolsets', 'todo', '-z', fullPrompt];
@@ -727,9 +840,11 @@ export async function runLocalCliCoworkTurn({
   mcpUrl = DEFAULT_MCP_URL,
   authToken = '',
   readOnly = false,
+  directActionMode = false,
   localImagePaths = [],
   timeoutMs = DEFAULT_TIMEOUT_MS,
   signal,
+  onEvent,
 } = {}) {
   const startedAt = Date.now();
   let canonicalId = parseLocalCliAgentId(agentId);
@@ -761,13 +876,15 @@ export async function runLocalCliCoworkTurn({
   const cleanPrompt = String(prompt || '').trim();
   const cleanInstructions = String(instructions || '').trim();
   const cleanMcpUrl = String(mcpUrl || '').trim();
-  const coworkHeader = [
-    COWORK_MODE_INSTRUCTIONS,
-    `Active workspaceDir: ${effectiveCwd}`,
-    cleanMcpUrl ? `Auteur MCP endpoint: ${cleanMcpUrl}` : '',
-  ]
-    .filter(Boolean)
-    .join('\n');
+  const coworkHeader = directActionMode
+    ? 'You are executing a single-turn OpenStudio Director Assistant request. Do NOT call any local filesystem, shell, browser, or external MCP tools — all project context is already included below. Reply directly according to the instructions.'
+    : [
+        COWORK_MODE_INSTRUCTIONS,
+        `Active workspaceDir: ${effectiveCwd}`,
+        cleanMcpUrl ? `Auteur MCP endpoint: ${cleanMcpUrl}` : '',
+      ]
+        .filter(Boolean)
+        .join('\n');
   const effectiveInstructions = cleanInstructions
     ? `${coworkHeader}\n\n${cleanInstructions}`
     : coworkHeader;
@@ -836,27 +953,34 @@ export async function runLocalCliCoworkTurn({
         'exec',
         '--json',
         '--skip-git-repo-check',
+        '--ephemeral',
         '--cd',
         effectiveCwd,
-        ...(readOnly ? ['-s', 'read-only', '-c', 'approval_policy="never"'] : ['--full-auto']),
-        ...(cleanMcpUrl ? ['-c', `mcp_servers.auteur.url=${JSON.stringify(cleanMcpUrl)}`] : []),
-        ...(cleanMcpUrl && authToken
-          ? ['-c', `mcp_servers.auteur.http_headers.Authorization=${JSON.stringify(`Bearer ${authToken}`)}`]
-          : []),
+        '-c',
+        'sandbox_mode="read-only"',
+        '-c',
+        'approval_policy="never"',
         ...validImagePaths.flatMap((p) => ['--image', p]),
         '-',
       ];
       stdinPayload = fullPrompt;
       outputMode = 'codex_jsonl';
     } else if (canonicalId === 'agy') {
+      // Note: do NOT pass `--disable-slash-commands`, as `agy` requires slash-command expansion
+      // for `--mode plan` to take effect; combine with `--dangerously-skip-permissions` so it
+      // never blocks on interactive permission prompts.
       args = [
-        '--input-format',
-        'stream-json',
         '--output-format',
         'stream-json',
-        ...(readOnly ? ['--mode', 'plan'] : []),
+        '--mode',
+        'plan',
+        '--dangerously-skip-permissions',
+        '--effort',
+        'low',
+        `-p=${fullPrompt}`,
       ];
-      stdinPayload = `${JSON.stringify({ event: 'user', message: { content: fullPrompt } })}\n`;
+      stdio = ['ignore', 'pipe', 'pipe'];
+      stdinPayload = null;
       outputMode = 'agy_jsonl';
     } else if (canonicalId === 'hermes') {
       args = ['-z', fullPrompt];
@@ -881,6 +1005,7 @@ export async function runLocalCliCoworkTurn({
       outputMode,
       effectiveTimeout,
       signal,
+      onEvent,
     });
 
     if (execResult.aborted) {
@@ -896,6 +1021,8 @@ export async function runLocalCliCoworkTurn({
       return {
         ok: true,
         text: execResult.text,
+        reasoning: execResult.reasoning || '',
+        thinkingTokens: execResult.thinkingTokens || 0,
         usedModel: `${agent.name} (Cowork Agent)`,
         model: `local-agent:${agent.id}`,
         providerName: '本地 Cowork Agent',

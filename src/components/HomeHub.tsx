@@ -2,19 +2,20 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
   ArrowRight,
+  Check,
   ChevronDown,
   ChevronUp,
   Clapperboard,
   FileUp,
   FolderOpen,
   GitBranch,
-  Layers,
   LayoutGrid,
   Link2,
   List,
   Network,
   Search,
   Sparkles,
+  Terminal,
   Trash2,
   Unlink,
   X,
@@ -24,7 +25,15 @@ import type {
   HubCatalog,
   ProjectSummary,
   ProjectTemplate,
+  WorkbenchConfig,
+  WorkbenchModuleId,
 } from '../types';
+import {
+  WORKBENCH_MODULES,
+  WORKBENCH_PRESETS,
+  loadUserDefaultWorkbench,
+  normalizeWorkbenchConfig,
+} from '../data/workbenchPresets';
 import { AppleSelect } from './AppleSelect';
 import { useI18n } from '../i18n';
 
@@ -159,10 +168,45 @@ function isLinkedProject(p: ProjectSummary): boolean {
   return Boolean((p as ProjectSummary & { isLinked?: boolean }).isLinked);
 }
 
+function isBlankPlaceholderCover(p: ProjectSummary): boolean {
+  const url = String(p.coverUrl || '');
+  if (!url) return true;
+  if (p.shotCount === 0 && (url.endsWith('.svg') || url.includes('blank') || url.includes('cover'))) {
+    return true;
+  }
+  return false;
+}
+
+function getViewfinderDimensions(aspect?: string): { width: number; height: number } {
+  switch (aspect) {
+    case '9:16':
+      return { width: 48, height: 82 };
+    case '3:4':
+      return { width: 58, height: 76 };
+    case '1:1':
+      return { width: 68, height: 68 };
+    case '2.39:1':
+      return { width: 122, height: 52 };
+    default:
+      return { width: 112, height: 64 };
+  }
+}
+
+interface StudioStatusSummary {
+  aiEngineLabel: string;
+  aiEngineReady: boolean;
+  mediaModelCount: number;
+  totalModelCount: number;
+  storageLabel: string;
+}
+
 interface Props {
   catalog: HubCatalog | null;
   activeConnector: string;
   mcpToolCount?: number;
+  studioStatus?: StudioStatusSummary;
+  onOpenSettingsTab?: (tab: 'models' | 'ecosystem' | 'skills' | 'storage') => void;
+  onOpenMcpModal?: () => void;
   onSelectConnector: (c: AgentConnector) => Promise<void>;
   onOpenProject: (projectId: string) => Promise<void>;
   onDeleteProject: (projectId: string) => Promise<void>;
@@ -174,6 +218,7 @@ interface Props {
     aspectRatio?: string;
     formatType?: string;
     workspaceLens?: string;
+    workbenchConfig?: WorkbenchConfig;
     logline?: string;
     importedText?: string;
     importedMediaFile?: File;
@@ -195,15 +240,19 @@ interface Props {
 
 export const HomeHub: React.FC<Props> = ({
   catalog,
+  mcpToolCount = 57,
+  studioStatus,
+  onOpenSettingsTab,
+  onOpenMcpModal,
   onOpenProject,
   onDeleteProject,
   onCreateProject,
   onLinkExternalFolder,
   onCreateFromNle,
+  onGoConnectHub,
 }) => {
   const { t } = useI18n();
   const [idea, setIdea] = useState('');
-  const [category, setCategory] = useState('全部');
   const [wizardOpen, setWizardOpen] = useState(false);
   const [wizMode, setWizMode] = useState<'blank' | 'template'>('blank');
   const [wizTitle, setWizTitle] = useState('');
@@ -212,6 +261,9 @@ export const HomeHub: React.FC<Props> = ({
   const [wizAspect, setWizAspect] = useState('9:16');
   const [wizTargetEpisodes, setWizTargetEpisodes] = useState<number>(12);
   const [wizLogline, setWizLogline] = useState('');
+  const [wizWorkbench, setWizWorkbench] = useState<WorkbenchConfig>(() =>
+    loadUserDefaultWorkbench()
+  );
   const [creating, setCreating] = useState(false);
   const [linkModalOpen, setLinkModalOpen] = useState(false);
   const [linkFolderPath, setLinkFolderPath] = useState('');
@@ -267,31 +319,58 @@ export const HomeHub: React.FC<Props> = ({
 
   const visibleGridProjects = showAllProjects ? filteredProjects : filteredProjects.slice(0, 8);
   const templates = catalog?.templates || [];
-  const categories = useMemo(() => {
-    const fromTemplates = Array.from(new Set(templates.map((t) => t.category).filter(Boolean)));
-    if (fromTemplates.length === 0) {
-      return ['全部', '商业片', '短剧', '精品剧', '漫剧', '影视剧'];
-    }
-    return ['全部', ...fromTemplates];
+  const curatedSamples = useMemo(() => {
+    const preferredIds = ['tpl_suspense_short', 'tpl_hybrid_live_en', 'tpl_commercial_tvc'];
+    const picked = preferredIds
+      .map((id) => templates.find((tpl) => tpl.id === id))
+      .filter((tpl): tpl is ProjectTemplate => Boolean(tpl));
+    return picked.length > 0 ? picked : templates.slice(0, 3);
   }, [templates]);
 
-  const visibleTemplates =
-    category === '全部' ? templates : templates.filter((t) => t.category === category);
+  const toggleWizModule = (modId: WorkbenchModuleId) => {
+    setWizWorkbench((prev) => {
+      const exists = prev.enabledModules.includes(modId);
+      if (exists) {
+        if (prev.enabledModules.length <= 1) return prev;
+        const nextMods = prev.enabledModules.filter((m) => m !== modId);
+        return normalizeWorkbenchConfig({
+          ...prev,
+          presetId: 'custom',
+          enabledModules: nextMods,
+          defaultModule: nextMods.includes(prev.defaultModule) ? prev.defaultModule : nextMods[0],
+        });
+      }
+      return normalizeWorkbenchConfig({
+        ...prev,
+        presetId: 'custom',
+        enabledModules: [...prev.enabledModules, modId],
+      });
+    });
+  };
 
-  const activeLensSpec =
-    WORKSPACE_LENSES.find((l) => l.id === wizFormat) || WORKSPACE_LENSES[0];
-
-  const handleSelectLens = (lens: LensOption) => {
-    setWizFormat(lens.id);
-    setWizAspect(lens.defaultAspect);
-    setWizTargetEpisodes(lens.episodic ? Math.max(1, lens.defaultEpisodes) : 1);
+  const applyWizPreset = (presetId: string) => {
+    const preset = WORKBENCH_PRESETS.find((p) => p.id === presetId);
+    if (!preset) return;
+    setWizWorkbench(normalizeWorkbenchConfig(preset.config));
+    const isCanvasOnly =
+      preset.config.enabledModules.length <= 3 &&
+      preset.config.defaultModule === 'canvas' &&
+      !preset.config.showEpisodeList;
+    setWizFormat(isCanvasOnly ? 'free_canvas' : 'short_drama');
+    if (isCanvasOnly) {
+      setWizAspect('16:9');
+      setWizTargetEpisodes(1);
+    }
   };
 
   const openEpisodicWizard = () => {
+    const initialWb = loadUserDefaultWorkbench();
     setWizMode('blank');
-    setWizFormat('short_drama');
-    setWizAspect('9:16');
-    setWizTargetEpisodes(12);
+    setWizWorkbench(initialWb);
+    const isCanvasDefault = !initialWb.showEpisodeList && initialWb.defaultModule === 'canvas';
+    setWizFormat(isCanvasDefault ? 'free_canvas' : 'short_drama');
+    setWizAspect(isCanvasDefault ? '16:9' : '9:16');
+    setWizTargetEpisodes(initialWb.showEpisodeList ? 12 : 1);
     setWizTitle('');
     setWizLogline('');
     setWizardOpen(true);
@@ -301,11 +380,22 @@ export const HomeHub: React.FC<Props> = ({
     if (creating) return;
     setCreating(true);
     try {
+      const pureCanvasPreset =
+        WORKBENCH_PRESETS.find((p) => p.id === 'pure_canvas')?.config ||
+        normalizeWorkbenchConfig({
+          presetId: 'pure_canvas',
+          enabledModules: ['canvas', 'media', 'exports'],
+          defaultModule: 'canvas',
+          showEpisodeList: false,
+          showSceneAnchors: false,
+          compactSidebar: true,
+        });
       await onCreateProject({
         title: '未命名自由画布',
         blank: true,
         formatType: 'free_canvas',
         workspaceLens: 'free_canvas',
+        workbenchConfig: pureCanvasPreset,
         aspectRatio: '16:9',
         targetEpisodes: 1,
       });
@@ -433,12 +523,16 @@ export const HomeHub: React.FC<Props> = ({
     setCreating(true);
     try {
       if (wizMode === 'blank') {
-        const isEp = activeLensSpec.episodic;
+        const finalWb = normalizeWorkbenchConfig(wizWorkbench);
+        const isEp = finalWb.showEpisodeList;
+        const effectiveLens: WorkspaceLensId =
+          !isEp && finalWb.defaultModule === 'canvas' ? 'free_canvas' : 'short_drama';
         await onCreateProject({
-          title: wizTitle.trim() || `新建${activeLensSpec.shortLabel}工程`,
+          title: wizTitle.trim() || '新建空白项目',
           blank: true,
-          formatType: wizFormat,
-          workspaceLens: wizFormat,
+          formatType: effectiveLens,
+          workspaceLens: effectiveLens,
+          workbenchConfig: finalWb,
           aspectRatio: wizAspect,
           targetEpisodes: isEp ? wizTargetEpisodes : 1,
           logline: wizLogline.trim() || undefined,
@@ -495,196 +589,176 @@ export const HomeHub: React.FC<Props> = ({
     }
   };
 
-  const wizardAspectOptions = useMemo(() => {
-    if (wizMode !== 'blank') return ALL_ASPECT_OPTIONS;
-    const allowed = new Set(activeLensSpec.aspects);
-    return ALL_ASPECT_OPTIONS.filter((opt) => allowed.has(opt.value));
-  }, [wizMode, activeLensSpec]);
+  const wizardAspectOptions = ALL_ASPECT_OPTIONS;
 
   return (
-    <div className="stage-scroll" style={{ padding: 0 }}>
+    <div className="stage-scroll os-home-stage" style={{ padding: 0 }}>
       <div className="home-hub">
-        {/* Top Brand Hero & 2 Primary Start Cards */}
-        <section>
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'baseline', gap: 12, flexWrap: 'wrap', marginBottom: 14 }}>
-            <div>
-              <h1 style={{ margin: 0, fontSize: 24, fontWeight: 700, letterSpacing: '-0.03em' }}>
-                OpenStudio
-              </h1>
-              <p style={{ margin: '4px 0 0', fontSize: 13, color: 'var(--ink-secondary)' }}>
-                支持无限画布的短剧 · 影视剧 · 影片级本地创作工作室
-              </p>
-            </div>
-          </div>
-
+        {/* Flagship Studio Hero: Spotlight Command + 4 Crisp Entry Tiles + Live Telemetry */}
+        <section className="os-hero-stack">
+          {/* Spotlight Command Input */}
           <div
-            className="home-quick-grid"
-            style={{
-              gridTemplateColumns: 'repeat(auto-fit, minmax(260px, 1fr))',
-              gap: 12,
+            className="os-command-bar"
+            onDragOver={(e) => {
+              e.preventDefault();
+              setImportDragOver(true);
             }}
+            onDragLeave={() => setImportDragOver(false)}
+            onDrop={(e) => {
+              e.preventDefault();
+              setImportDragOver(false);
+              const dropped = e.dataTransfer.files?.[0];
+              if (dropped) void importLocalFile(dropped);
+            }}
+            style={
+              importDragOver
+                ? { borderColor: 'var(--accent)', boxShadow: '0 0 0 3px var(--accent-soft)' }
+                : undefined
+            }
           >
+            <Sparkles size={15} color="var(--ink-tertiary)" style={{ flexShrink: 0 }} />
+            <input
+              type="text"
+              className="os-command-input"
+              placeholder={t(
+                '输入创意直接建项，或拖入剧本与素材…',
+                'Describe an idea to start a project, or drop a script / media file…'
+              )}
+              value={idea}
+              onChange={(e) => setIdea(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') {
+                  e.preventDefault();
+                  void handleIdeaLaunch();
+                }
+              }}
+            />
             <button
               type="button"
-              className={`home-action-card ${importDragOver ? 'home-import-dragover' : ''}`}
-              disabled={creating}
-              style={{
-                height: 76,
-                padding: '0 18px',
-                borderRadius: 16,
-                gap: 14,
-                background: 'var(--bg-surface)',
-                backdropFilter: 'blur(16px)',
-                WebkitBackdropFilter: 'blur(16px)',
-                ...(importDragOver
-                  ? {
-                      borderColor: 'var(--accent)',
-                      boxShadow: '0 0 0 3px var(--accent-soft), var(--shadow-card)',
-                    }
-                  : {}),
-              }}
-              onClick={openEpisodicWizard}
-              onDragOver={(e) => {
-                e.preventDefault();
-                setImportDragOver(true);
-              }}
-              onDragLeave={() => setImportDragOver(false)}
-              onDrop={(e) => {
-                e.preventDefault();
-                setImportDragOver(false);
-                const dropped = e.dataTransfer.files?.[0];
-                if (dropped) void importLocalFile(dropped);
-              }}
+              className="btn btn-sm btn-primary"
+              disabled={!idea.trim() || creating}
+              onClick={() => void handleIdeaLaunch()}
             >
-              <div
-                className="home-action-icon"
-                style={{
-                  width: 40,
-                  height: 40,
-                  borderRadius: 11,
-                }}
-              >
-                <Clapperboard size={19} />
+              {creating ? t('创建中…', 'Creating…') : t('创建', 'Create')}
+              <ArrowRight size={13} />
+            </button>
+          </div>
+
+          {/* 4 Crisp Studio Entry Tiles — Clean Icon + Concise Label Only */}
+          <div className="os-entry-grid">
+            <button
+              type="button"
+              className="os-entry-tile is-primary"
+              disabled={creating}
+              onClick={openEpisodicWizard}
+            >
+              <div className="os-entry-icon">
+                <Clapperboard size={16} />
               </div>
               <div style={{ minWidth: 0, flex: 1 }}>
-                <div style={{ fontWeight: 650, fontSize: 15, lineHeight: 1.3, letterSpacing: '-0.015em' }}>
-                  {t('新建剧集 / 影片', 'New Film / Series')}
-                </div>
-                <div
-                  style={{
-                    fontSize: 12,
-                    color: 'var(--ink-secondary)',
-                    marginTop: 3,
-                    overflow: 'hidden',
-                    textOverflow: 'ellipsis',
-                    whiteSpace: 'nowrap',
-                  }}
-                >
-                  {t('剧本 → 资产 → 分镜(含画布) → 成片', 'Script → Assets → Storyboard & Canvas → Export')}
-                </div>
+                <div className="os-entry-label">{t('新建项目', 'New Project')}</div>
+                <div className="os-entry-meta">{t('剧集 · 影片', 'Series · Film')}</div>
               </div>
-              <ArrowRight size={15} color="var(--ink-tertiary)" style={{ flexShrink: 0 }} />
             </button>
 
             <button
               type="button"
-              className="home-action-card"
+              className="os-entry-tile"
               disabled={creating}
-              style={{
-                height: 76,
-                padding: '0 18px',
-                borderRadius: 16,
-                gap: 14,
-                background: 'var(--bg-surface)',
-                backdropFilter: 'blur(16px)',
-                WebkitBackdropFilter: 'blur(16px)',
-              }}
               onClick={() => void handleQuickFreeCanvas()}
             >
-              <div
-                className="home-action-icon"
-                style={{
-                  width: 40,
-                  height: 40,
-                  borderRadius: 11,
-                  background: 'var(--status-import-bg)',
-                  color: 'var(--status-import)',
-                }}
-              >
-                <Network size={19} />
+              <div className="os-entry-icon">
+                <Network size={16} />
               </div>
               <div style={{ minWidth: 0, flex: 1 }}>
-                <div style={{ fontWeight: 650, fontSize: 15, lineHeight: 1.3, letterSpacing: '-0.015em' }}>
-                  {t('新建自由画布', 'New Infinite Canvas')}
-                </div>
-                <div
-                  style={{
-                    fontSize: 12,
-                    color: 'var(--ink-secondary)',
-                    marginTop: 3,
-                    overflow: 'hidden',
-                    textOverflow: 'ellipsis',
-                    whiteSpace: 'nowrap',
-                  }}
-                >
-                  {t('纯净无限画布：概念探索、生图与多模态节点实验', 'Distraction-free node graph for image, video & audio workflows')}
-                </div>
+                <div className="os-entry-label">{t('无限画布', 'Infinite Canvas')}</div>
+                <div className="os-entry-meta">{t('自由节点', 'Node Graph')}</div>
               </div>
-              <ArrowRight size={15} color="var(--ink-tertiary)" style={{ flexShrink: 0 }} />
             </button>
 
             {onCreateFromNle && (
               <button
                 type="button"
-                className="home-action-card"
+                className="os-entry-tile"
                 disabled={creating || nleImporting}
-                style={{
-                  height: 76,
-                  padding: '0 18px',
-                  borderRadius: 16,
-                  gap: 14,
-                  background: 'var(--bg-surface)',
-                  backdropFilter: 'blur(16px)',
-                  WebkitBackdropFilter: 'blur(16px)',
-                }}
                 onClick={() => {
                   setNleError(null);
                   setNleModalOpen(true);
                 }}
               >
-                <div
-                  className="home-action-icon"
-                  style={{
-                    width: 40,
-                    height: 40,
-                    borderRadius: 11,
-                    background: 'rgba(16, 185, 129, 0.14)',
-                    color: '#10b981',
-                  }}
-                >
-                  <GitBranch size={19} />
+                <div className="os-entry-icon">
+                  <GitBranch size={16} />
                 </div>
                 <div style={{ minWidth: 0, flex: 1 }}>
-                  <div style={{ fontWeight: 650, fontSize: 15, lineHeight: 1.3, letterSpacing: '-0.015em' }}>
-                    {t('实拍粗剪直入 (NLE)', 'Import NLE Rough Cut')}
-                  </div>
-                  <div
-                    style={{
-                      fontSize: 12,
-                      color: 'var(--ink-secondary)',
-                      marginTop: 3,
-                      overflow: 'hidden',
-                      textOverflow: 'ellipsis',
-                      whiteSpace: 'nowrap',
-                    }}
-                  >
-                    {t('直导 DaVinci / PR .otio / .fcpxml + NAS，跳过剧本干混制', 'Drop .otio / .fcpxml + NAS root — skip script straight to AI-VFX')}
-                  </div>
+                  <div className="os-entry-label">{t('实拍混制', 'Hybrid VFX')}</div>
+                  <div className="os-entry-meta">{t('VFX · 粗剪', 'Plates · NLE')}</div>
                 </div>
-                <ArrowRight size={15} color="var(--ink-tertiary)" style={{ flexShrink: 0 }} />
               </button>
             )}
+
+            <button
+              type="button"
+              className="os-entry-tile"
+              disabled={creating}
+              onClick={() => fileInputRef.current?.click()}
+            >
+              <div className="os-entry-icon">
+                <FileUp size={16} />
+              </div>
+              <div style={{ minWidth: 0, flex: 1 }}>
+                <div className="os-entry-label">{t('导入文件', 'Import File')}</div>
+                <div className="os-entry-meta">{t('剧本 · 音视频', 'Script · Media')}</div>
+              </div>
+            </button>
           </div>
+
+          {/* Live Workstation Telemetry Strip — Real Local Engine & Model Readiness */}
+          {studioStatus && (
+            <div className="os-status-strip">
+              <div className="os-status-group">
+                <button
+                  type="button"
+                  className="os-status-item"
+                  onClick={() => (onOpenSettingsTab ? onOpenSettingsTab('ecosystem') : onGoConnectHub())}
+                  title={t('配置本机 AI 助手或模型接口', 'Configure AI engine')}
+                >
+                  <span className={`os-status-dot${studioStatus.aiEngineReady ? ' is-ready' : ''}`} />
+                  <span>{studioStatus.aiEngineLabel}</span>
+                </button>
+                <button
+                  type="button"
+                  className="os-status-item"
+                  onClick={() => (onOpenSettingsTab ? onOpenSettingsTab('models') : onGoConnectHub())}
+                  title={t('配置生图、生视频与 ComfyUI 模型', 'Configure image/video models & ComfyUI')}
+                >
+                  <span className={`os-status-dot${studioStatus.mediaModelCount > 0 ? ' is-accent' : ''}`} />
+                  <span>
+                    {studioStatus.mediaModelCount > 0
+                      ? t(`已接入 ${studioStatus.mediaModelCount} 个自定义模型`, `${studioStatus.mediaModelCount} custom models`)
+                      : t('模型网关 · 支持 BYOK / ComfyUI', 'Models · BYOK / ComfyUI')}
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  className="os-status-item mono"
+                  onClick={() => (onOpenMcpModal ? onOpenMcpModal() : onGoConnectHub())}
+                  title={t('查看 MCP 协议接入配置', 'Open MCP connection settings')}
+                >
+                  <Terminal size={12} color="var(--ink-tertiary)" />
+                  <span>MCP · {mcpToolCount}</span>
+                </button>
+              </div>
+              <button
+                type="button"
+                className="os-status-item"
+                onClick={() => (onOpenSettingsTab ? onOpenSettingsTab('storage') : onGoConnectHub())}
+                title={t('查看本地存储路径与缓存管理', 'Local workspace & storage')}
+              >
+                <FolderOpen size={12} color="var(--ink-tertiary)" />
+                <span>{studioStatus.storageLabel}</span>
+              </button>
+            </div>
+          )}
 
           <input
             ref={fileInputRef}
@@ -711,191 +785,144 @@ export const HomeHub: React.FC<Props> = ({
           />
         </section>
 
-        {/* Central One-Line Launch Composer */}
+        {/* Projects Library (Progressive Disclosure: Calm when empty, full tools when populated) */}
         <section>
-          <div className="home-byoa-box">
-            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-              <span className="own-pill own-agent_draft">
-                <Sparkles size={11} />
-                {t('一句话开片', 'Quick Launch')}
-              </span>
-            </div>
-
-            <textarea
-              className="home-byoa-input"
-              placeholder={t(
-                '输入你的故事想法或影片创意，回车直接新建项目，例如：一部悬疑竖屏短剧，凌晨三点接到失事渡轮的来电…',
-                'Describe your film idea or paste a logline, then press Enter to spin up a local workspace…'
-              )}
-              value={idea}
-              onChange={(e) => setIdea(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter' && !e.shiftKey) {
-                  e.preventDefault();
-                  void handleIdeaLaunch();
-                }
-              }}
-            />
-
-            <div className="home-byoa-foot" style={{ justifyContent: 'flex-end' }}>
-              <button
-                type="button"
-                className="btn btn-primary"
-                disabled={!idea.trim() || creating}
-                onClick={() => void handleIdeaLaunch()}
-              >
-                {creating ? t('正在创建…', 'Creating…') : t('立即创建', 'Create Project')}
-                <ArrowRight size={14} />
-              </button>
-            </div>
-          </div>
-
-          <div style={{ display: 'flex', justifyContent: 'center', gap: 7, flexWrap: 'wrap', marginTop: 10 }}>
-            {(t('zh', 'en') === 'en'
-              ? [
-                  'Neo-noir thriller short: 3 AM distress call from a sunken ferry',
-                  '16:9 cinema trailer: last visitor at a rain-soaked mountain inn',
-                  '15s macro commercial: titanium smart ring light sweep',
-                  'Free canvas experiment: cyberpunk ramen stall lighting study',
-                ]
-              : [
-                  '竖屏悬疑短剧：凌晨三点接到失事渡轮的来电',
-                  '16:9 精品影视：雨夜古城客栈的最后一位访客',
-                  '15 秒产品短片：极简智能戒指微距光影转场',
-                  '自由画布概念：新中式冷萃茶罐与赛博霓虹视觉实验',
-                ]
-            ).map((sample) => (
-              <button
-                key={sample}
-                type="button"
-                className="chip"
-                onClick={() => setIdea(sample)}
-              >
-                {sample}
-              </button>
-            ))}
-          </div>
-        </section>
-
-        {/* Dedicated My Projects Library (scales cleanly to 100+ projects) */}
-        <section>
-          <div className="home-projects-toolbar">
-            <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-              <FolderOpen size={16} color="var(--accent)" />
-              <span style={{ fontWeight: 700, fontSize: 16 }}>
-                {t('我的项目', 'Local Workspaces')} ({projects.length})
-              </span>
-              {filteredProjects.length !== projects.length && (
-                <span className="mono" style={{ fontSize: 11.5, color: 'var(--ink-tertiary)' }}>
-                  {t(`筛选 ${filteredProjects.length} 项`, `${filteredProjects.length} shown`)}
-                </span>
-              )}
+          <div className="os-section-head">
+            <div className="os-section-title">
+              <span>{t('项目', 'Projects')}</span>
+              <span className="os-section-count mono">{projects.length}</span>
             </div>
 
             <div className="home-projects-controls">
-              <button
-                type="button"
-                className="btn btn-ghost btn-sm"
-                disabled={creating}
-                onClick={() => fileInputRef.current?.click()}
-                title={t('导入剧本 (.docx / .txt) 或图片、视频、音频素材', 'Import script (.docx/.txt/.md) or media files')}
-              >
-                <FileUp size={13} />
-                {t('导入剧本/素材', 'Import')}
-              </button>
-              <button
-                type="button"
-                className="btn btn-ghost btn-sm"
-                onClick={() => {
-                  setLinkError(null);
-                  setLinkModalOpen(true);
-                }}
-                title={t('原地链接本机任意文件夹，不搬运原文件', 'Link any local folder in place as a workspace')}
-              >
-                <Link2 size={13} />
-                {t('挂载目录', 'Link Folder')}
-              </button>
-
-              <div className="home-search-wrap">
-                <Search size={13} color="var(--ink-tertiary)" />
-                <input
-                  type="text"
-                  className="home-search-input"
-                  placeholder="搜索项目名 / 类型 / 题材…"
-                  value={projSearch}
-                  onChange={(e) => setProjSearch(e.target.value)}
-                />
-                {projSearch && (
-                  <button
-                    type="button"
-                    className="btn btn-ghost btn-icon"
-                    style={{ width: 20, height: 20, padding: 0 }}
-                    title="清空搜索"
-                    onClick={() => setProjSearch('')}
-                  >
-                    <X size={12} />
-                  </button>
-                )}
-              </div>
-
-              <div className="segmented">
-                {ASPECT_FILTERS.map((f) => (
-                  <button
-                    key={f.id}
-                    type="button"
-                    className={`seg-btn ${projAspectFilter === f.id ? 'active' : ''}`}
-                    onClick={() => setProjAspectFilter(f.id)}
-                  >
-                    {f.label}
-                  </button>
-                ))}
-              </div>
-
-              <div className="segmented">
+              {onLinkExternalFolder && (
                 <button
                   type="button"
-                  className={`seg-btn ${projViewMode === 'grid' ? 'active' : ''}`}
-                  title="网格视图"
-                  onClick={() => setProjViewMode('grid')}
+                  className="btn btn-sm btn-ghost"
+                  disabled={creating}
+                  onClick={() => {
+                    setLinkError(null);
+                    setLinkModalOpen(true);
+                  }}
                 >
-                  <LayoutGrid size={12} style={{ marginRight: 4, verticalAlign: -2 }} />
-                  网格
+                  <FolderOpen size={13} />
+                  {t('挂载目录', 'Link Folder')}
                 </button>
-                <button
-                  type="button"
-                  className={`seg-btn ${projViewMode === 'list' ? 'active' : ''}`}
-                  title="列表视图"
-                  onClick={() => setProjViewMode('list')}
-                >
-                  <List size={12} style={{ marginRight: 4, verticalAlign: -2 }} />
-                  列表
-                </button>
-              </div>
+              )}
+              {projects.length > 0 && (
+                <>
+                  <div className="home-search-wrap">
+                    <Search size={13} color="var(--ink-tertiary)" />
+                    <input
+                      type="text"
+                      className="home-search-input"
+                      placeholder={t('搜索项目…', 'Search…')}
+                      value={projSearch}
+                      onChange={(e) => setProjSearch(e.target.value)}
+                    />
+                    {projSearch && (
+                      <button
+                        type="button"
+                        className="btn btn-ghost btn-icon"
+                        style={{ width: 20, height: 20, padding: 0 }}
+                        title="清空搜索"
+                        onClick={() => setProjSearch('')}
+                      >
+                        <X size={12} />
+                      </button>
+                    )}
+                  </div>
+
+                  <div className="segmented">
+                    {ASPECT_FILTERS.map((f) => (
+                      <button
+                        key={f.id}
+                        type="button"
+                        className={`seg-btn ${projAspectFilter === f.id ? 'active' : ''}`}
+                        onClick={() => setProjAspectFilter(f.id)}
+                      >
+                        {f.label}
+                      </button>
+                    ))}
+                  </div>
+
+                  <div className="segmented">
+                    <button
+                      type="button"
+                      className={`seg-btn ${projViewMode === 'grid' ? 'active' : ''}`}
+                      title="网格视图"
+                      onClick={() => setProjViewMode('grid')}
+                    >
+                      <LayoutGrid size={12} />
+                    </button>
+                    <button
+                      type="button"
+                      className={`seg-btn ${projViewMode === 'list' ? 'active' : ''}`}
+                      title="列表视图"
+                      onClick={() => setProjViewMode('list')}
+                    >
+                      <List size={12} />
+                    </button>
+                  </div>
+                </>
+              )}
             </div>
           </div>
 
-          {filteredProjects.length === 0 ? (
-            <div className="surface-card" style={{ padding: '28px 16px', textAlign: 'center', color: 'var(--ink-secondary)', fontSize: 13 }}>
-              没有匹配的项目，请调整搜索筛选条件，或点击上方「新建剧集 / 影片」与「新建自由画布」。
+          {projects.length === 0 ? (
+            <div className="os-empty-stage">
+              <div style={{ fontSize: 13.5, fontWeight: 500, color: 'var(--ink-secondary)' }}>
+                {t('暂无本地项目', 'No projects yet')}
+              </div>
+              <button
+                type="button"
+                className="btn btn-sm btn-primary"
+                disabled={creating}
+                onClick={openEpisodicWizard}
+              >
+                {t('新建项目', 'New Project')}
+              </button>
+            </div>
+          ) : filteredProjects.length === 0 ? (
+            <div className="os-empty-stage">
+              <div style={{ fontSize: 13, color: 'var(--ink-secondary)' }}>
+                {t('没有匹配的项目', 'No matching projects')}
+              </div>
             </div>
           ) : projViewMode === 'grid' ? (
             <>
               <div className="home-projects-grid">
                 {visibleGridProjects.map((p: ProjectSummary) => {
                   const linked = isLinkedProject(p);
+                  const blankArt = isBlankPlaceholderCover(p);
+                  const vf = getViewfinderDimensions(p.aspectRatio);
+                  const stageLensClass =
+                    p.formatType === 'free_canvas'
+                      ? 'lens-canvas'
+                      : p.formatType === 'cinema_film' || p.formatType === 'cinema_series'
+                        ? 'lens-hybrid'
+                        : '';
                   return (
                     <div
                       key={p.id}
                       className="home-project-card"
                       onClick={() => void onOpenProject(p.id)}
                     >
-                      <img src={p.coverUrl} alt={p.title} />
-                      <div className="home-project-scrim">
-                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6 }}>
-                          <div style={{ display: 'flex', alignItems: 'center', gap: 5, flexWrap: 'wrap', minWidth: 0 }}>
-                            <span className="shot-code-chip mono">
-                              {p.aspectRatio} · {LENS_LABEL_MAP[p.formatType] || p.tier}
-                            </span>
+                      <div className="os-proj-preview">
+                        {blankArt ? (
+                          <div className={`os-proj-stage-art ${stageLensClass}`}>
+                            <div
+                              className="os-viewfinder-frame mono"
+                              style={{ width: vf.width, height: vf.height }}
+                            >
+                              {p.aspectRatio}
+                            </div>
+                          </div>
+                        ) : (
+                          <img src={p.coverUrl} alt={p.title} />
+                        )}
+                        <div className="os-proj-overlay-top">
+                          <div style={{ display: 'flex', alignItems: 'center', gap: 5, minWidth: 0 }}>
+                            <span className="shot-code-chip mono">{p.aspectRatio}</span>
                             {linked && (
                               <span
                                 className="shot-code-chip"
@@ -914,28 +941,50 @@ export const HomeHub: React.FC<Props> = ({
                               </span>
                             )}
                           </div>
-                          {projects.length > 1 && (
-                            <button
-                              type="button"
-                              className="shot-lock-btn"
-                              title={linked ? '取消链接（不删除磁盘原文件）' : '删除项目'}
-                              aria-label={linked ? '取消链接（不删除磁盘原文件）' : '删除项目'}
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                void onDeleteProject(p.id);
-                              }}
-                            >
-                              {linked ? <Unlink size={11} /> : <Trash2 size={11} />}
-                            </button>
-                          )}
+                          <button
+                            type="button"
+                            className="shot-lock-btn os-proj-delete-btn"
+                            title={linked ? '取消链接（不删除磁盘原文件）' : '删除项目'}
+                            aria-label={linked ? '取消链接（不删除磁盘原文件）' : '删除项目'}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              void onDeleteProject(p.id);
+                            }}
+                          >
+                            {linked ? <Unlink size={11} /> : <Trash2 size={11} />}
+                          </button>
                         </div>
-                        <div>
-                          <div style={{ fontWeight: 700, fontSize: 15, letterSpacing: '-0.015em' }}>
+                      </div>
+                      <div className="os-proj-footer">
+                        <div className="os-proj-title-row">
+                          <span className="os-proj-title" title={p.title}>
                             {p.title}
-                          </div>
-                          <div className="mono" style={{ fontSize: 11, opacity: 0.78, marginTop: 2 }}>
+                          </span>
+                          <span
+                            style={{
+                              fontSize: 10.5,
+                              color: 'var(--ink-tertiary)',
+                              padding: '1px 6px',
+                              borderRadius: 5,
+                              background: 'var(--bg-subtle)',
+                              flexShrink: 0,
+                            }}
+                          >
+                            {LENS_LABEL_MAP[p.formatType] || p.tier}
+                          </span>
+                        </div>
+                        <div className="os-proj-meta-row mono">
+                          <span
+                            style={{
+                              overflow: 'hidden',
+                              textOverflow: 'ellipsis',
+                              whiteSpace: 'nowrap',
+                              minWidth: 0,
+                            }}
+                          >
                             {formatProjectStats(p)}
-                          </div>
+                          </span>
+                          <span style={{ flexShrink: 0 }}>{formatProjectDate(p.updatedAt)}</span>
                         </div>
                       </div>
                     </div>
@@ -1019,20 +1068,18 @@ export const HomeHub: React.FC<Props> = ({
                       >
                         打开
                       </button>
-                      {projects.length > 1 && (
-                        <button
-                          type="button"
-                          className="btn btn-sm btn-ghost"
-                          title={linked ? '取消链接（不删除磁盘原文件）' : '删除项目'}
-                          aria-label={linked ? '取消链接（不删除磁盘原文件）' : '删除项目'}
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            void onDeleteProject(p.id);
-                          }}
-                        >
-                          {linked ? <Unlink size={12} /> : <Trash2 size={12} />}
-                        </button>
-                      )}
+                      <button
+                        type="button"
+                        className="btn btn-sm btn-ghost"
+                        title={linked ? '取消链接（不删除磁盘原文件）' : '删除项目'}
+                        aria-label={linked ? '取消链接（不删除磁盘原文件）' : '删除项目'}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          void onDeleteProject(p.id);
+                        }}
+                      >
+                        {linked ? <Unlink size={12} /> : <Trash2 size={12} />}
+                      </button>
                     </div>
                   </div>
                 );
@@ -1041,77 +1088,127 @@ export const HomeHub: React.FC<Props> = ({
           )}
         </section>
 
-        {/* Opt-In Industry Templates Library */}
-        <section>
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 10, marginBottom: 14 }}>
-            <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-              <Layers size={16} color="var(--accent)" />
-              <span style={{ fontWeight: 700, fontSize: 16 }}>
-                {t('灵感示例模板', 'Starter Templates')}
+        {/* Balanced 3-Card Curated Workflow Starter Shelf (1 Clean Row — Zero Clutter, Zero Empty Void) */}
+        {curatedSamples.length > 0 && (
+          <section>
+            <div className="os-section-head">
+              <div className="os-section-title">
+                <span>{t('示范工程', 'Sample Workflows')}</span>
+              </div>
+              <span style={{ fontSize: 11.5, color: 'var(--ink-tertiary)' }}>
+                {t('点击可直接体验完整制作链路', 'Explore complete production pipelines')}
               </span>
             </div>
-            <div className="segmented">
-              {categories.map((cat) => (
-                <button
-                  key={cat}
-                  type="button"
-                  className={`seg-btn ${category === cat ? 'active' : ''}`}
-                  onClick={() => setCategory(cat)}
-                >
-                  {cat}
-                </button>
-              ))}
-            </div>
-          </div>
 
-          <div className="template-grid">
-            {visibleTemplates.map((tpl: ProjectTemplate) => (
-              <div key={tpl.id} className="template-card">
-                <div
-                  className="template-swatch"
-                  style={{
-                    background: `linear-gradient(135deg, ${tpl.palette[0]} 0%, ${tpl.palette[1]} 65%, ${tpl.palette[2]} 140%)`,
-                  }}
-                >
-                  <span className="shot-code-chip mono">{tpl.category}</span>
-                  <span className="shot-code-chip mono">{tpl.badge}</span>
-                </div>
-                <div style={{ padding: 14, display: 'flex', flexDirection: 'column', gap: 7, flex: 1 }}>
-                  <div style={{ fontWeight: 700, fontSize: 14.5 }}>{tpl.name}</div>
-                  <div style={{ fontSize: 12, color: 'var(--ink-secondary)', flex: 1 }}>
-                    {tpl.tagline}
-                  </div>
-                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', paddingTop: 6 }}>
-                    <div className="swatch-row">
-                      {tpl.palette.map((c) => (
-                        <span key={c} className="swatch-dot" style={{ width: 15, height: 15, borderRadius: 5, background: c }} />
-                      ))}
-                    </div>
-                    <button
-                      type="button"
-                      className="btn btn-sm btn-primary"
-                      disabled={creating}
-                      onClick={() =>
-                        void onCreateProject({
-                          title: `${tpl.name}`,
+            <div className="os-starter-grid">
+              {curatedSamples.map((tpl) => {
+                const isHybrid = tpl.id === 'tpl_hybrid_live_en';
+                const isDrama = tpl.id === 'tpl_suspense_short';
+                const visualBg = isHybrid
+                  ? 'linear-gradient(135deg, #0b1b1c 0%, #123631 100%)'
+                  : isDrama
+                    ? 'linear-gradient(135deg, #0c1424 0%, #1a2d4c 100%)'
+                    : 'linear-gradient(135deg, #12131c 0%, #24263b 100%)';
+                const titleText = isHybrid ? t('实拍 + AI 混制片场', tpl.name) : tpl.name;
+                const descText = isDrama
+                  ? t('剧本拆场 · 角色锁定 · 分镜台全流程', tpl.tagline)
+                  : isHybrid
+                    ? t('实拍底片 · AI V2V 重绘 · 双轨 OTIO', tpl.tagline)
+                    : t('无限画布节点流 · 15s 商业快剪', tpl.tagline);
+                const roleLabel = isDrama
+                  ? t('短剧工作流', 'Series Pipeline')
+                  : isHybrid
+                    ? t('实拍混制', 'Hybrid VFX')
+                    : t('无限画布', 'Canvas DAG');
+
+                return (
+                  <button
+                    key={tpl.id}
+                    type="button"
+                    className="os-starter-card"
+                    disabled={creating}
+                    onClick={async () => {
+                      setCreating(true);
+                      try {
+                        await onCreateProject({
+                          title: titleText,
                           blank: false,
                           templateId: tpl.id,
                           aspectRatio: tpl.aspectRatio,
                           formatType: tpl.formatType,
                           workspaceLens: tpl.formatType,
                           logline: tpl.defaultLogline,
-                        })
+                        });
+                      } finally {
+                        setCreating(false);
                       }
-                    >
-                      <FolderOpen size={12} />
-                      使用此模板
-                    </button>
-                  </div>
-                </div>
-              </div>
-            ))}
-          </div>
-        </section>
+                    }}
+                  >
+                    <div className="os-starter-visual" style={{ background: visualBg }}>
+                      <span
+                        style={{
+                          fontSize: 11,
+                          fontWeight: 500,
+                          color: 'rgba(255, 255, 255, 0.85)',
+                          background: 'rgba(0, 0, 0, 0.28)',
+                          padding: '2px 8px',
+                          borderRadius: 6,
+                          backdropFilter: 'blur(8px)',
+                        }}
+                      >
+                        {roleLabel}
+                      </span>
+                      <span
+                        className="mono"
+                        style={{
+                          fontSize: 11,
+                          color: 'rgba(255, 255, 255, 0.82)',
+                        }}
+                      >
+                        {tpl.aspectRatio}
+                      </span>
+                    </div>
+                    <div className="os-starter-body">
+                      <div
+                        style={{
+                          display: 'flex',
+                          alignItems: 'center',
+                          justifyContent: 'space-between',
+                          gap: 8,
+                        }}
+                      >
+                        <span
+                          style={{
+                            fontWeight: 600,
+                            fontSize: 13.5,
+                            color: 'var(--ink-primary)',
+                            overflow: 'hidden',
+                            textOverflow: 'ellipsis',
+                            whiteSpace: 'nowrap',
+                          }}
+                        >
+                          {titleText}
+                        </span>
+                        <ArrowRight size={13} color="var(--ink-tertiary)" style={{ flexShrink: 0 }} />
+                      </div>
+                      <div
+                        style={{
+                          fontSize: 12,
+                          color: 'var(--ink-secondary)',
+                          overflow: 'hidden',
+                          textOverflow: 'ellipsis',
+                          whiteSpace: 'nowrap',
+                        }}
+                      >
+                        {descText}
+                      </div>
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+          </section>
+        )}
       </div>
 
       {/* Link External Local Folder Modal (Backdrop + Esc + X Close) */}
@@ -1365,19 +1462,31 @@ export const HomeHub: React.FC<Props> = ({
         <div className="modal-backdrop" onClick={() => setWizardOpen(false)}>
           <form
             className="wizard-modal"
-            style={{ width: 650, maxHeight: '90vh', overflowY: 'auto' }}
+            style={{
+              width: 650,
+              maxHeight: '88vh',
+              padding: 0,
+              gap: 0,
+              overflow: 'hidden',
+              display: 'flex',
+              flexDirection: 'column',
+            }}
             onClick={(e) => e.stopPropagation()}
             onSubmit={handleWizardSubmit}
           >
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+            <div
+              style={{
+                padding: '16px 22px 12px',
+                borderBottom: '1px solid var(--border-hairline)',
+                display: 'flex',
+                justifyContent: 'space-between',
+                alignItems: 'center',
+                flexShrink: 0,
+              }}
+            >
               <div>
-                <div style={{ fontWeight: 700, fontSize: 17 }}>
-                  {wizMode === 'blank' ? '新建剧集 / 影片' : '从示例模板起步'}
-                </div>
-                <div style={{ fontSize: 12, color: 'var(--ink-secondary)' }}>
-                  {wizMode === 'blank'
-                    ? '选择创作类型与画幅，进入清爽空白工作台，也可直接导入现有剧本'
-                    : '基于示例模板快速起步，保留参考结构便于上手'}
+                <div style={{ fontWeight: 650, fontSize: 16, letterSpacing: '-0.02em' }}>
+                  {wizMode === 'blank' ? '新建项目' : '从模板创建'}
                 </div>
               </div>
               <button
@@ -1388,6 +1497,18 @@ export const HomeHub: React.FC<Props> = ({
                 <X size={16} />
               </button>
             </div>
+
+            <div
+              style={{
+                padding: '14px 22px',
+                overflowY: 'auto',
+                flex: 1,
+                minHeight: 0,
+                display: 'flex',
+                flexDirection: 'column',
+                gap: 13,
+              }}
+            >
 
             <div
               onDragOver={(e) => {
@@ -1417,9 +1538,9 @@ export const HomeHub: React.FC<Props> = ({
               }}
             >
               <div style={{ display: 'flex', alignItems: 'center', gap: 9, minWidth: 0 }}>
-                <FileUp size={15} color="var(--accent)" style={{ flexShrink: 0 }} />
-                <div style={{ fontSize: 12, color: 'var(--ink-secondary)', lineHeight: 1.4 }}>
-                  已有现成剧本？直接拖入 <span className="mono">.docx / .txt</span> 到此处，或点击右侧选择文件
+                <FileUp size={15} color="var(--ink-secondary)" style={{ flexShrink: 0 }} />
+                <div style={{ fontSize: 12, color: 'var(--ink-secondary)' }}>
+                  拖入 <span className="mono">.docx / .txt</span> 剧本直接导入
                 </div>
               </div>
               <button
@@ -1429,26 +1550,25 @@ export const HomeHub: React.FC<Props> = ({
                 disabled={creating}
                 onClick={() => scriptFileInputRef.current?.click()}
               >
-                选择剧本文件
+                选择文件
               </button>
             </div>
 
             <div className="field-group">
-              <label className="field-label">起手方式</label>
               <div className="segmented" style={{ width: '100%', display: 'grid', gridTemplateColumns: '1fr 1fr' }}>
                 <button
                   type="button"
                   className={`seg-btn ${wizMode === 'blank' ? 'active' : ''}`}
                   onClick={() => setWizMode('blank')}
                 >
-                  空白项目（推荐）
+                  空白项目
                 </button>
                 <button
                   type="button"
                   className={`seg-btn ${wizMode === 'template' ? 'active' : ''}`}
                   onClick={() => setWizMode('template')}
                 >
-                  从示例模板起步
+                  示例工程
                 </button>
               </div>
             </div>
@@ -1458,7 +1578,7 @@ export const HomeHub: React.FC<Props> = ({
               <input
                 className="apple-input"
                 autoFocus
-                placeholder="例如：凌晨三点的渡轮来电 / 15s 品牌短片 / 长安雪夜案"
+                placeholder="未命名项目"
                 value={wizTitle}
                 onChange={(e) => setWizTitle(e.target.value)}
               />
@@ -1467,71 +1587,137 @@ export const HomeHub: React.FC<Props> = ({
             {wizMode === 'blank' ? (
               <>
                 <div className="field-group">
-                  <label className="field-label">工作台形态</label>
-                  <div
-                    className="lens-picker-grid"
-                    style={{
-                      display: 'grid',
-                      gridTemplateColumns: 'repeat(2, minmax(0, 1fr))',
-                      gap: 8,
-                    }}
-                  >
-                    {WORKSPACE_LENSES.map((lens) => {
-                      const active = normalizeUiLens(wizFormat) === lens.id;
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 4 }}>
+                    <label className="field-label" style={{ margin: 0 }}>
+                      工作台模块
+                    </label>
+                    <span className="mono" style={{ fontSize: 11, color: 'var(--ink-tertiary)' }}>
+                      {wizWorkbench.enabledModules.length} / {WORKBENCH_MODULES.length}
+                    </span>
+                  </div>
+                  <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', marginBottom: 8 }}>
+                    {WORKBENCH_PRESETS.map((preset) => {
+                      const active = wizWorkbench.presetId === preset.id;
                       return (
                         <button
-                          key={lens.id}
+                          key={preset.id}
                           type="button"
-                          className={`lens-card ${active ? 'active' : ''}`}
-                          onClick={() => handleSelectLens(lens)}
-                          style={{
-                            display: 'flex',
-                            alignItems: 'flex-start',
-                            gap: 10,
-                            padding: '10px 12px',
-                            borderRadius: 12,
-                            textAlign: 'left',
-                            cursor: 'pointer',
-                            background: active ? 'var(--accent-soft)' : 'var(--bg-surface)',
-                            border: active
-                              ? '1px solid var(--accent)'
-                              : '1px solid var(--border-hairline)',
-                            color: 'var(--ink-primary)',
-                            transition: 'all 140ms ease',
-                          }}
+                          data-testid={`wiz-preset-${preset.id}`}
+                          className={`take-chip ${active ? 'active' : ''}`}
+                          onClick={() => applyWizPreset(preset.id)}
+                          title={preset.tagline}
                         >
-                          <div
-                            style={{
-                              width: 28,
-                              height: 28,
-                              borderRadius: 8,
-                              flexShrink: 0,
-                              display: 'grid',
-                              placeItems: 'center',
-                              background: active ? 'var(--accent)' : 'var(--bg-subtle)',
-                              color: active ? '#fff' : 'var(--accent)',
-                            }}
-                          >
-                            {lens.icon}
-                          </div>
-                          <div style={{ minWidth: 0 }}>
-                            <div style={{ fontWeight: 600, fontSize: 12.5, lineHeight: 1.3 }}>
-                              {lens.label}
-                            </div>
-                            <div
-                              style={{
-                                fontSize: 11,
-                                color: 'var(--ink-secondary)',
-                                marginTop: 2,
-                                lineHeight: 1.35,
-                              }}
-                            >
-                              {lens.desc}
-                            </div>
-                          </div>
+                          {preset.name}
                         </button>
                       );
                     })}
+                  </div>
+                  <div
+                    style={{
+                      display: 'flex',
+                      flexWrap: 'wrap',
+                      gap: 7,
+                      padding: '10px 12px',
+                      borderRadius: 12,
+                      background: 'var(--bg-subtle)',
+                      border: '1px solid var(--border-hairline)',
+                    }}
+                  >
+                    {WORKBENCH_MODULES.map((mod) => {
+                      const enabled = wizWorkbench.enabledModules.includes(mod.id);
+                      const isOnlyOne = enabled && wizWorkbench.enabledModules.length === 1;
+                      return (
+                        <button
+                          key={mod.id}
+                          type="button"
+                          data-testid={`wiz-mod-${mod.id}`}
+                          disabled={isOnlyOne}
+                          onClick={() => toggleWizModule(mod.id)}
+                          title={mod.desc}
+                          style={{
+                            display: 'inline-flex',
+                            alignItems: 'center',
+                            gap: 5,
+                            padding: '5px 10px',
+                            borderRadius: 999,
+                            fontSize: 12,
+                            fontWeight: enabled ? 600 : 500,
+                            cursor: isOnlyOne ? 'not-allowed' : 'pointer',
+                            background: enabled ? 'var(--accent-soft)' : 'var(--bg-surface)',
+                            border: enabled
+                              ? '1px solid var(--accent)'
+                              : '1px solid var(--border-hairline)',
+                            color: enabled ? 'var(--accent)' : 'var(--ink-secondary)',
+                            transition: 'all 120ms ease',
+                          }}
+                        >
+                          {enabled && <Check size={12} />}
+                          <span>{mod.label}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                  <div
+                    style={{
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'space-between',
+                      gap: 12,
+                      flexWrap: 'wrap',
+                      marginTop: 8,
+                    }}
+                  >
+                    <label
+                      style={{
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        gap: 6,
+                        fontSize: 12,
+                        color: 'var(--ink-secondary)',
+                        cursor: 'pointer',
+                      }}
+                    >
+                      <input
+                        type="checkbox"
+                        checked={wizWorkbench.showEpisodeList}
+                        onChange={(e) =>
+                          setWizWorkbench((prev) =>
+                            normalizeWorkbenchConfig({
+                              ...prev,
+                              presetId: 'custom',
+                              showEpisodeList: e.target.checked,
+                            })
+                          )
+                        }
+                      />
+                      <span>显示剧集目录（EP01 / 多集管理）</span>
+                    </label>
+                    <div style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 12, color: 'var(--ink-secondary)', whiteSpace: 'nowrap', flexShrink: 0 }}>
+                      <span style={{ whiteSpace: 'nowrap' }}>默认首屏：</span>
+                      <select
+                        className="apple-select"
+                        style={{ height: 28, fontSize: 12, padding: '0 8px', borderRadius: 8, width: 'auto', minWidth: 112 }}
+                        value={wizWorkbench.defaultModule}
+                        onChange={(e) =>
+                          setWizWorkbench((prev) =>
+                            normalizeWorkbenchConfig({
+                              ...prev,
+                              presetId: 'custom',
+                              defaultModule: e.target.value as WorkbenchModuleId,
+                            })
+                          )
+                        }
+                      >
+                        {wizWorkbench.enabledModules.map((modId) => {
+                          const meta = WORKBENCH_MODULES.find((m) => m.id === modId);
+                          return (
+                            <option key={modId} value={modId}>
+                              {meta?.label || modId}
+                            </option>
+                          );
+                        })}
+                      </select>
+                    </div>
                   </div>
                 </div>
 
@@ -1550,7 +1736,7 @@ export const HomeHub: React.FC<Props> = ({
                   </AppleSelect>
                 </div>
 
-                {activeLensSpec.episodic && (
+                {wizWorkbench.showEpisodeList && (
                   <div className="field-group">
                     <label className="field-label">
                       计划集数（初始创建 EP01，随时增减）
@@ -1573,22 +1759,22 @@ export const HomeHub: React.FC<Props> = ({
             ) : (
               <div className="grid-2">
                 <div className="field-group">
-                  <label className="field-label">选择示例行业模板</label>
+                  <label className="field-label">选择示例</label>
                   <AppleSelect
                     className="apple-select"
                     value={wizTemplateId}
                     onChange={(nextId) => {
                       setWizTemplateId(nextId);
-                      const found = templates.find((t) => t.id === nextId);
+                      const found = curatedSamples.find((t) => t.id === nextId);
                       if (found) {
                         setWizAspect(found.aspectRatio);
                         setWizFormat(normalizeUiLens(found.formatType));
                       }
                     }}
                   >
-                    {templates.map((t) => (
+                    {curatedSamples.map((t) => (
                       <option key={t.id} value={t.id}>
-                        {t.category} · {t.name} ({t.tier})
+                        {t.name} ({t.aspectRatio})
                       </option>
                     ))}
                   </AppleSelect>
@@ -1622,7 +1808,19 @@ export const HomeHub: React.FC<Props> = ({
               />
             </div>
 
-            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
+            </div>
+
+            <div
+              style={{
+                display: 'flex',
+                justifyContent: 'flex-end',
+                gap: 8,
+                padding: '12px 22px',
+                borderTop: '1px solid var(--border-hairline)',
+                background: 'var(--bg-surface)',
+                flexShrink: 0,
+              }}
+            >
               <button type="button" className="btn" onClick={() => setWizardOpen(false)}>
                 取消
               </button>
@@ -1630,7 +1828,7 @@ export const HomeHub: React.FC<Props> = ({
                 {creating
                   ? '正在创建…'
                   : wizMode === 'blank'
-                    ? `创建「${activeLensSpec.shortLabel}」项目`
+                    ? '创建空白项目'
                     : '从模板创建项目'}
               </button>
             </div>
@@ -1651,27 +1849,38 @@ export const HomeHub: React.FC<Props> = ({
             onClick={(e) => e.stopPropagation()}
             onSubmit={async (e) => {
               e.preventDefault();
-              if (!nleContent.trim()) {
-                setNleError(t('请先选择 .otio 或 .fcpxml 时间线文件', 'Please choose an .otio or .fcpxml timeline file'));
-                return;
-              }
               setNleImporting(true);
               setNleError(null);
               try {
-                await onCreateFromNle({
-                  fileName: nleFileName || 'rough_cut.otio',
-                  content: nleContent,
-                  title: nleTitle.trim() || undefined,
-                  aspectRatio: nleAspect,
-                  nasRootPath: nleNasRoot.trim() || undefined,
-                });
+                if (nleContent.trim()) {
+                  await onCreateFromNle({
+                    fileName: nleFileName || 'rough_cut.otio',
+                    content: nleContent,
+                    title: nleTitle.trim() || undefined,
+                    aspectRatio: nleAspect,
+                    nasRootPath: nleNasRoot.trim() || undefined,
+                  });
+                } else {
+                  const hybridPreset = WORKBENCH_PRESETS.find((p) => p.id === 'hybrid_vfx')?.config;
+                  await onCreateProject({
+                    title: nleTitle.trim() || '新建实拍混制项目',
+                    blank: true,
+                    formatType: 'short_drama',
+                    workspaceLens: 'short_drama',
+                    workbenchConfig: hybridPreset
+                      ? { ...hybridPreset, defaultModule: 'assets' }
+                      : undefined,
+                    aspectRatio: nleAspect,
+                    targetEpisodes: 1,
+                  });
+                }
                 setNleModalOpen(false);
                 setNleFileName('');
                 setNleContent('');
                 setNleTitle('');
                 setNleNasRoot('');
               } catch (err) {
-                setNleError((err as Error).message || t('导入 NLE 粗剪失败', 'Failed to import NLE cut'));
+                setNleError((err as Error).message || t('创建实拍混制项目失败', 'Failed to create hybrid project'));
               } finally {
                 setNleImporting(false);
               }
@@ -1679,9 +1888,9 @@ export const HomeHub: React.FC<Props> = ({
           >
             <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
               <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                <GitBranch size={17} color="#10b981" />
-                <span style={{ fontWeight: 700, fontSize: 15 }}>
-                  {t('实拍粗剪直入（跳过剧本 · 直通 AI-VFX 混制）', 'Import NLE Rough Cut (Skip Script → Hybrid AI-VFX)')}
+                <GitBranch size={16} color="var(--accent)" />
+                <span style={{ fontWeight: 650, fontSize: 15 }}>
+                  {t('实拍混制项目', 'Hybrid VFX Project')}
                 </span>
               </div>
               <button
@@ -1691,6 +1900,13 @@ export const HomeHub: React.FC<Props> = ({
               >
                 <X size={14} />
               </button>
+            </div>
+
+            <div style={{ fontSize: 12, color: 'var(--ink-secondary)', lineHeight: 1.5 }}>
+              {t(
+                '可直接空白建项先做概念与资产，或附加 .otio / .fcpxml 粗剪时间线。',
+                'Start blank for concept & lookdev, or attach an .otio / .fcpxml rough cut.'
+              )}
             </div>
 
             <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
@@ -1714,14 +1930,26 @@ export const HomeHub: React.FC<Props> = ({
               />
               <button
                 type="button"
-                className="btn btn-primary btn-sm"
+                className="btn btn-sm"
                 onClick={() => nleFileInputRef.current?.click()}
               >
                 <FileUp size={13} />
                 {nleFileName
-                  ? `${t('已选', 'Selected')}: ${nleFileName}`
-                  : t('选择 .otio / .fcpxml 文件', 'Choose .otio / .fcpxml')}
+                  ? `${t('已选时间线', 'Selected')}: ${nleFileName}`
+                  : t('附加 .otio / .fcpxml 粗剪（选填）', 'Attach .otio / .fcpxml (optional)')}
               </button>
+              {nleFileName && (
+                <button
+                  type="button"
+                  className="btn btn-sm btn-ghost"
+                  onClick={() => {
+                    setNleFileName('');
+                    setNleContent('');
+                  }}
+                >
+                  清除文件
+                </button>
+              )}
               <select
                 className="apple-select"
                 style={{ height: 32, borderRadius: 8, padding: '0 10px', fontSize: 12 }}
@@ -1735,10 +1963,10 @@ export const HomeHub: React.FC<Props> = ({
             </div>
 
             <div className="field-group" style={{ margin: 0 }}>
-              <label className="field-label">{t('项目名称（选填）', 'Workspace Title (optional)')}</label>
+              <label className="field-label">{t('项目名称', 'Project Name')}</label>
               <input
                 className="apple-input"
-                placeholder={t('默认使用时间线名称', 'Defaults to timeline name')}
+                placeholder={t('未命名实拍混制项目', 'Untitled Hybrid Project')}
                 value={nleTitle}
                 onChange={(e) => setNleTitle(e.target.value)}
               />
@@ -1746,11 +1974,11 @@ export const HomeHub: React.FC<Props> = ({
 
             <div className="field-group" style={{ margin: 0 }}>
               <label className="field-label">
-                {t('绑定 NAS / 本地原片根目录（选填 · 零拷贝挂载）', 'Bind NAS / Local Raw Plates Root (optional, zero-copy)')}
+                {t('原片根目录（选填）', 'Raw Plates Root (optional)')}
               </label>
               <input
                 className="apple-input mono"
-                placeholder="/Volumes/ShowNAS/02_RAW_PLATES  or  Z:\ShowNAS\02_RAW_PLATES"
+                placeholder="/Volumes/ShowNAS/02_RAW_PLATES"
                 value={nleNasRoot}
                 onChange={(e) => setNleNasRoot(e.target.value)}
               />
@@ -1763,7 +1991,7 @@ export const HomeHub: React.FC<Props> = ({
               </div>
             )}
 
-            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
+            <div style={{ display: 'flex', justifyContent: 'flex-end', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
               <button
                 type="button"
                 className="btn"
@@ -1775,11 +2003,13 @@ export const HomeHub: React.FC<Props> = ({
               <button
                 type="submit"
                 className="btn btn-primary"
-                disabled={nleImporting || !nleContent.trim()}
+                disabled={nleImporting}
               >
                 {nleImporting
-                  ? t('正在解析时间线…', 'Parsing timeline…')
-                  : t('导入并直达混制工作台', 'Import & Open Hybrid Stage')}
+                  ? t('创建中…', 'Creating…')
+                  : nleContent.trim()
+                    ? t('创建并导入', 'Create & Import')
+                    : t('创建项目', 'Create Project')}
               </button>
             </div>
           </form>

@@ -14,6 +14,7 @@ import {
   PanelLeftOpen,
   Plus,
   Settings,
+  SlidersHorizontal,
   Sparkles,
   Sun,
   Terminal,
@@ -47,7 +48,10 @@ import {
   type PaletteCommand,
 } from './components/TheatreAndPalette';
 import { BatchQueueDrawer } from './components/BatchQueueDrawer';
+import { BrandMark } from './components/BrandMark';
 import { UpdateBanner } from './components/UpdateBanner';
+import { WorkbenchCustomizerModal } from './components/WorkbenchCustomizerModal';
+import { WORKBENCH_PRESETS, resolveProjectWorkbench } from './data/workbenchPresets';
 import type {
   AgentConnector,
   AssetCard,
@@ -64,6 +68,8 @@ import type {
   StorageStatusSummary,
   StripboardRow,
   ThemePreference,
+  WorkbenchConfig,
+  WorkbenchModuleId,
   WorkspaceState,
 } from './types';
 
@@ -105,11 +111,6 @@ const LENS_LABELS: Record<WorkspaceLensId, string> = {
   cinema_series: '精品影视',
 };
 
-const LENS_OPTIONS: Array<{ id: WorkspaceLensId; label: string; desc: string }> = [
-  { id: 'short_drama', label: '剧集 / 影片工作台', desc: '剧本 → 资产 → 分镜 → 画布 → 审片完整制片流' },
-  { id: 'free_canvas', label: '自由画布工作台', desc: '零剧组菜单，纯净无限节点画布' },
-];
-
 const SCRIPT_SECTIONS = new Set<NavSection>(['script', 'matrix', 'adapt', 'bible']);
 const REVIEW_SECTIONS = new Set<NavSection>(['review', 'timeline']);
 
@@ -124,13 +125,6 @@ function resolveProjectLens(project?: { workspaceLens?: string; formatType?: str
   if (fmt === 'short_film') return 'short_film';
   if (fmt === 'cinema_series') return 'cinema_series';
   return 'short_drama';
-}
-
-function defaultSectionForLens(lens: WorkspaceLensId): NavSection {
-  if (lens === 'short_drama' || lens === 'cinema_series' || lens === 'short_film') {
-    return 'script';
-  }
-  return 'canvas';
 }
 
 function formatActorDisplay(actor: string): string {
@@ -228,6 +222,7 @@ export default function App() {
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [settingsTab, setSettingsTab] = useState<SettingsTab>('models');
   const [mcpModalOpen, setMcpModalOpen] = useState(false);
+  const [workbenchModalOpen, setWorkbenchModalOpen] = useState(false);
   const [activeAgentPresence, setActiveAgentPresence] = useState<ActiveAgentPresence | null>(null);
   const [agentActiveNodeIds, setAgentActiveNodeIds] = useState<string[]>([]);
   const presenceTimerRef = useRef<number | null>(null);
@@ -370,7 +365,7 @@ export default function App() {
           setExportHistory(expHistRes.exports || []);
           setExportsDir(expHistRes.exportsDir || '');
         }
-        setOpenTabs([{ id: hub.activeProjectId, title: ws.project.title }]);
+        setOpenTabs(hub.activeProjectId ? [{ id: hub.activeProjectId, title: ws.project.title }] : []);
         const ep = ws.episodes.find((e) => e.id === ws.project.activeEpisodeId) || ws.episodes[0];
         if (ep?.shots[0]) setSelectedShotId(ep.shots[0].id);
       })
@@ -443,9 +438,10 @@ export default function App() {
         void refreshStorageTelemetry();
         void refreshMediaPool();
         void refreshExportHistory();
-        const nextLens = resolveProjectLens(res.state.project);
-        setSection(targetSection || defaultSectionForLens(nextLens));
-        showToast(`已打开项目《${res.state.project.title}》（${LENS_LABELS[nextLens]}）`);
+        const nextWb = resolveProjectWorkbench(res.state.project);
+        setSidebarCollapsed(Boolean(nextWb.compactSidebar));
+        setSection(targetSection || (nextWb.defaultModule as NavSection));
+        showToast(`已打开项目《${res.state.project.title}》`);
       } catch (err) {
         showToast(`打开项目失败：${(err as Error).message || '请稍后重试'}`);
       }
@@ -462,6 +458,7 @@ export default function App() {
       aspectRatio?: string;
       formatType?: string;
       workspaceLens?: string;
+      workbenchConfig?: WorkbenchConfig;
       logline?: string;
       importedText?: string;
       importedMediaFile?: File;
@@ -533,6 +530,7 @@ export default function App() {
         aspectRatio: payload.aspectRatio,
         formatType: payload.formatType || requestedLens,
         workspaceLens: requestedLens,
+        workbenchConfig: payload.workbenchConfig,
         logline: payload.logline,
         importedText: payload.importedText,
       });
@@ -548,16 +546,17 @@ export default function App() {
       setLastExportDownloadUrl(null);
       void refreshStripboard();
       void refreshStorageTelemetry();
-      const createdLens = resolveProjectLens(res.state.project);
+      const createdWb = resolveProjectWorkbench(res.state.project);
+      setSidebarCollapsed(Boolean(createdWb.compactSidebar));
       const targetView: NavSection = payload.importedText
         ? 'script'
-        : defaultSectionForLens(createdLens);
+        : (createdWb.defaultModule as NavSection);
       setSection(targetView);
       showToast(
         payload.importedText
           ? `已导入剧本至《${res.state.project.title}》`
           : payload.blank !== false && !payload.templateId
-            ? `已新建《${res.state.project.title}》（${LENS_LABELS[createdLens]}）`
+            ? `已新建自由项目《${res.state.project.title}》（可随时自定义工作台）`
             : `已按模板创建《${res.state.project.title}》`
       );
     },
@@ -640,6 +639,9 @@ export default function App() {
         prev ? { ...prev, activeProjectId: res.activeProjectId, projects: res.projects } : prev
       );
       setOpenTabs((prev) => prev.filter((t) => t.id !== projectId));
+      if (!res.projects || res.projects.length === 0) {
+        setSection('home');
+      }
       void refreshStorageTelemetry();
       showToast(isLinked ? '已取消本地目录链接，原磁盘文件保留完好' : '已删除本地项目目录');
     },
@@ -922,18 +924,20 @@ export default function App() {
 
   const handleGenerateStoryboardPipeline = useCallback(
     async (opts: { syncToCanvas?: boolean } = { syncToCanvas: true }) => {
-      showToast('正在根据剧本、场次与资产库生成分镜…');
-      const res = await api.generateStoryboardPipeline({
+      showToast('正在按场次逐场精拆并校验台词覆盖率…');
+      const res = await api.compileStoryboardEpisode({
         syncToCanvas: opts.syncToCanvas !== false,
       });
-      if (!res.ok) {
-        throw new Error(res.error || '分镜生成失败');
-      }
       if (res.state) setState(res.state);
+      if (!res.ok) {
+        throw new Error(res.error || '逐场分镜编译失败');
+      }
       void refreshStripboard();
-      const lockNote = res.skippedLockedCount ? `（保留 ${res.skippedLockedCount} 个锁定定稿镜头）` : '';
+      const cov = res.audit ? ` · 台词覆盖 ${Math.round((res.audit.dialogueCoverageRate ?? 1) * 100)}%` : '';
+      const lockNote = res.skippedLockedCount ? `（保留 ${res.skippedLockedCount} 个锁定镜头）` : '';
       showToast(
-        `已生成 ${res.createdShotsCount ?? 0} 个镜头并同步 ${res.syncedNodesCount ?? 0} 个画布节点${lockNote}`
+        res.summary ||
+          `已逐场编译 ${res.createdShotsCount ?? 0} 个镜头${cov}${lockNote}`
       );
     },
     [refreshStripboard, showToast]
@@ -966,25 +970,6 @@ export default function App() {
       showToast(`并发生成完成：成功 ${res.succeededCount ?? res.count ?? 0} 个${label}${skipNote}${failNote}`);
     },
     [openSettings, showToast]
-  );
-
-  const handleSwitchLens = useCallback(
-    async (nextLens: WorkspaceLensId) => {
-      setProjectMenuOpen(false);
-      const next = await api.updateProject({
-        workspaceLens: nextLens,
-        formatType: nextLens,
-      });
-      setState(next);
-      if (nextLens === 'free_canvas' && !['canvas', 'media', 'exports'].includes(section)) {
-        setSection('canvas');
-      }
-      void refreshCatalog();
-      showToast(
-        `已切换为「${nextLens === 'free_canvas' ? '自由画布工作台' : '剧集 / 影片工作台'}」（工程数据完整保留）`
-      );
-    },
-    [refreshCatalog, section, showToast]
   );
 
   useEffect(() => {
@@ -1185,6 +1170,9 @@ export default function App() {
         }
 
         const kind = evt.type || evt.phase || 'thinking';
+        if (kind === 'turn_start') {
+          return;
+        }
         if (kind === 'done') {
           setPendingTurnApproval(null);
           setAgentLiveSteps((prev) =>
@@ -1424,32 +1412,58 @@ export default function App() {
           }
 
           if (kind === 'error') {
-            return [
-              ...cleaned,
-              {
-                id: `err-${Date.now()}`,
-                phase: 'error',
-                tool: evt.tool,
-                summary: evt.error || evt.summary || '执行过程中遇到异常',
-                status: 'error',
-              },
-            ];
+            const errStep: AgentLiveStep = {
+              id: evt.id || `err-${Date.now()}`,
+              phase: 'error',
+              tool: evt.tool,
+              summary: evt.summary || evt.error || '执行过程中遇到异常',
+              status: 'error',
+            };
+            const existingErrIdx = evt.id ? cleaned.findIndex((s) => s.id === evt.id) : -1;
+            if (existingErrIdx >= 0) {
+              return cleaned.map((s, idx) => (idx === existingErrIdx ? errStep : s));
+            }
+            return [...cleaned, errStep];
           }
 
-          // thinking / round progress
-          const settled = cleaned.map((s) =>
-            s.phase === 'thinking' && s.status === 'running' ? { ...s, status: 'ok' as const } : s
-          );
+          // thinking / context / round progress — update in place when evt.id matches!
+          const stepId = evt.id || `think-${evt.round ?? cleaned.length}`;
+          const nextStatus: AgentLiveStep['status'] =
+            evt.status === 'ok' || evt.status === 'error' || evt.status === 'skipped_locked'
+              ? evt.status
+              : 'running';
           const roundSummary =
             evt.summary ||
             (evt.round ? `第 ${evt.round} 轮规划与工具编排中…` : '正在深度推演创作方案…');
+
+          const existingIdx = cleaned.findIndex((s) => s.id === stepId);
+          if (existingIdx >= 0) {
+            return cleaned.map((s, idx) =>
+              idx === existingIdx
+                ? {
+                    ...s,
+                    phase: evt.phase || s.phase,
+                    summary: roundSummary,
+                    status: nextStatus,
+                    durationMs: evt.durationMs ?? s.durationMs,
+                  }
+                : s
+            );
+          }
+
+          const settled = cleaned.map((s) =>
+            s.phase === 'thinking' && s.status === 'running' && nextStatus === 'running'
+              ? { ...s, status: 'ok' as const }
+              : s
+          );
           return [
             ...settled,
             {
-              id: `think-${evt.round ?? settled.length}-${Date.now()}`,
-              phase: 'thinking',
+              id: stepId,
+              phase: evt.phase || 'thinking',
               summary: roundSummary,
-              status: 'running',
+              status: nextStatus,
+              durationMs: evt.durationMs,
             },
           ];
         });
@@ -1603,9 +1617,9 @@ export default function App() {
   const enabledSkillsCount = state.skills.filter((s) => s.enabled).length;
   const activeProjId = catalog?.activeProjectId || state.project.id;
   const lens = resolveProjectLens(state.project);
-  const isEpisodicLens = lens === 'short_drama' || lens === 'cinema_series';
-  const isStoryFlowProject = isEpisodicLens || lens === 'short_film';
-  const showEpisodePicker = isEpisodicLens || state.episodes.length > 1;
+  const workbench = resolveProjectWorkbench(state.project);
+  const isEpisodicLens = workbench.showEpisodeList;
+  const showEpisodePicker = workbench.showEpisodeList || state.episodes.length > 1;
   const showRightAgent = agentOpen && section !== 'home';
   const mcpToolCount = (mcpManifest?.tools || []).length;
   const isZenActive = zenMode && section === 'canvas';
@@ -1621,7 +1635,32 @@ export default function App() {
   const activeScriptSubTab: ScriptSubTab =
     section === 'matrix' ? 'matrix' : section === 'adapt' ? 'adapt' : section === 'script' ? 'script' : lastScriptSubTab;
   const activeReviewSubTab: ReviewSubTab = isReviewStage ? (section as ReviewSubTab) : lastReviewSubTab;
-  const showWorkstationSidebar = isStoryFlowProject && section !== 'home' && !isZenActive;
+  const showWorkstationSidebar = section !== 'home' && !isZenActive;
+
+  const handleSaveWorkbench = async (nextConfig: WorkbenchConfig) => {
+    const next = await api.updateProject({ workbenchConfig: nextConfig });
+    setState(next);
+    setSidebarCollapsed(Boolean(nextConfig.compactSidebar));
+    const curMod: WorkbenchModuleId | null = isScriptStage
+      ? 'script'
+      : isAssetsStage
+        ? 'assets'
+        : section === 'studio'
+          ? 'studio'
+          : section === 'canvas'
+            ? 'canvas'
+            : isReviewStage
+              ? 'review'
+              : isMediaStage
+                ? 'media'
+                : isExportsStage
+                  ? 'exports'
+                  : null;
+    if (curMod && !nextConfig.enabledModules.includes(curMod)) {
+      setSection(nextConfig.defaultModule as NavSection);
+    }
+    showToast(`已更新工作台布局（开启 ${nextConfig.enabledModules.length} 个模块）`);
+  };
 
   const activeWorkspaceLabel = isScriptStage
     ? t('剧本与分集', 'Script & Episodes')
@@ -1760,20 +1799,20 @@ export default function App() {
       {/* Single 50px Apple Pro × DaVinci Resolve Unified Studio Topbar */}
       {!isZenActive && (
         <header className="pro-topbar">
-          {/* Left: Home Brand + Project Switcher Popover + Compact Episode Picker */}
+          {/* Left: OS Brand Monogram + Project Switcher Popover + Compact Episode Picker */}
           <div className="pro-topbar-left">
             <button
               type="button"
               className="pro-home-btn"
               onClick={() => setSection('home')}
-              title={section === 'home' ? 'OpenStudio 首页' : '返回 OpenStudio 首页'}
-              aria-label="返回 OpenStudio 首页"
+              title={section === 'home' ? 'OpenStudio' : '返回首页'}
+              aria-label="OpenStudio 首页"
             >
-              O
+              <BrandMark size={28} />
             </button>
 
             {section === 'home' ? (
-              <span style={{ fontWeight: 700, fontSize: 14, letterSpacing: '-0.025em' }}>
+              <span style={{ fontWeight: 650, fontSize: 13.5, letterSpacing: '-0.025em', color: 'var(--ink-primary)' }}>
                 OpenStudio
               </span>
             ) : (
@@ -1844,24 +1883,35 @@ export default function App() {
                       <div className="pro-popover-divider" />
 
                       <div className="pro-popover-section">
-                        <div className="pro-popover-label">工作台形态（数据无损切换）</div>
+                        <div className="pro-popover-label">工作台布局</div>
                         <div className="pro-popover-pills">
-                          {LENS_OPTIONS.map((opt) => {
-                            const isCurrentMode =
-                              (opt.id === 'short_drama' && isStoryFlowProject) ||
-                              (opt.id === 'free_canvas' && !isStoryFlowProject);
+                          {WORKBENCH_PRESETS.map((preset) => {
+                            const isCurrentMode = workbench.presetId === preset.id;
                             return (
                               <button
-                                key={opt.id}
+                                key={preset.id}
                                 type="button"
                                 className={`pro-popover-pill${isCurrentMode ? ' active' : ''}`}
-                                title={opt.desc}
-                                onClick={() => void handleSwitchLens(opt.id)}
+                                title={preset.tagline}
+                                onClick={() => {
+                                  setProjectMenuOpen(false);
+                                  void handleSaveWorkbench(preset.config);
+                                }}
                               >
-                                {opt.label}
+                                {preset.name}
                               </button>
                             );
                           })}
+                          <button
+                            type="button"
+                            className="pro-popover-pill"
+                            onClick={() => {
+                              setProjectMenuOpen(false);
+                              setWorkbenchModalOpen(true);
+                            }}
+                          >
+                            自定义模块与顺序…
+                          </button>
                         </div>
                       </div>
 
@@ -1910,16 +1960,9 @@ export default function App() {
             )}
           </div>
 
-          {/* Center: Classic Desktop Workstation Breadcrumb OR Pure Free-Canvas 3-Tab Bar */}
+          {/* Center: Serene Empty Space on Home; Crisp Context Breadcrumb inside Workspace */}
           <div className="pro-topbar-center">
-            {section === 'home' ? (
-              <span style={{ fontSize: 12.5, color: 'var(--ink-tertiary)', fontWeight: 500 }}>
-                {t(
-                  '开源本地优先「视频界 Cursor」· 51 MCP 工具 · 多模型 + 本机 ComfyUI',
-                  'Open-Source Cursor for Filmmaking · 51 MCP Tools · BYOK + Local ComfyUI'
-                )}
-              </span>
-            ) : isStoryFlowProject ? (
+            {section === 'home' ? null : (
               <div
                 style={{
                   display: 'inline-flex',
@@ -1933,44 +1976,12 @@ export default function App() {
                 <span style={{ color: 'var(--ink-primary)', fontWeight: 600 }}>
                   {activeWorkspaceLabel}
                 </span>
-                <span style={{ opacity: 0.4 }}>·</span>
+                <span style={{ opacity: 0.35 }}>·</span>
                 <span className="mono" style={{ fontSize: 11.5, color: 'var(--ink-tertiary)' }}>
-                  {activeEpisode.code} · {state.project.aspectRatio}
+                  {workbench.showEpisodeList ? `${activeEpisode.code} · ` : ''}
+                  {state.project.aspectRatio}
                 </span>
               </div>
-            ) : (
-              <nav className="pro-room-rail" role="tablist" aria-label={t('自由画布工作区', 'Free Canvas Workspace')}>
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={section === 'canvas'}
-                  className={`pro-room-btn${section === 'canvas' ? ' active' : ''}`}
-                  onClick={() => setSection('canvas')}
-                >
-                  <Network size={14} />
-                  <span>{t('画布', 'Canvas')}</span>
-                </button>
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={isMediaStage}
-                  className={`pro-room-btn${isMediaStage ? ' active' : ''}`}
-                  onClick={() => setSection('media')}
-                >
-                  <FolderOpen size={14} />
-                  <span>{t('本地素材', 'Media')}</span>
-                </button>
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={isExportsStage || isReviewStage}
-                  className={`pro-room-btn${isExportsStage || isReviewStage ? ' active' : ''}`}
-                  onClick={() => setSection('exports')}
-                >
-                  <Download size={14} />
-                  <span>{t('导出管理', 'Exports')}</span>
-                </button>
-              </nav>
             )}
           </div>
 
@@ -2009,15 +2020,12 @@ export default function App() {
               type="button"
               className={`btn btn-sm ${mcpModalOpen ? 'btn-primary' : 'btn-ghost'}`}
               onClick={() => setMcpModalOpen(true)}
-              title={t(
-                `一键接入 Claude Code / Cursor / Codex (${mcpToolCount} 个 MCP 工具)`,
-                `Connect Claude Code / Cursor / Codex (${mcpToolCount} MCP tools)`
-              )}
+              title={t(`MCP 工具配置 (${mcpToolCount})`, `MCP Tools (${mcpToolCount})`)}
               data-testid="pro-mcp-btn"
               style={{ gap: 5, fontFamily: 'var(--font-mono)', fontSize: 11.5 }}
             >
-              <Terminal size={12} color={mcpModalOpen ? undefined : 'var(--accent)'} />
-              <span>MCP · {mcpToolCount || 51}</span>
+              <Terminal size={12} color={mcpModalOpen ? undefined : 'var(--ink-secondary)'} />
+              <span>MCP</span>
             </button>
 
             <button
@@ -2080,110 +2088,142 @@ export default function App() {
             className={`ws-sidebar${sidebarCollapsed ? ' is-collapsed' : ''}`}
             aria-label={t('项目工作台导航', 'Workspace Navigation')}
           >
-            {!sidebarCollapsed && <div className="ws-nav-section-label">{t('创作工作台', 'Studio')}</div>}
-            <button
-              type="button"
-              className={`ws-nav-item${isScriptStage ? ' active' : ''}`}
-              onClick={() => setSection(lastScriptSubTab)}
-              title={t('剧本与分集', 'Script & Episodes')}
-            >
-              <span className="ws-nav-item-left">
-                <BookOpen size={15} />
-                {!sidebarCollapsed && <span>{t('剧本与分集', 'Script')}</span>}
-              </span>
-              {!sidebarCollapsed && (activeEpisode.breakdown || []).length > 0 && (
-                <span className="ws-nav-count mono">
-                  {(activeEpisode.breakdown || []).length}{t('场', 'sc')}
-                </span>
-              )}
-            </button>
-            <button
-              type="button"
-              className={`ws-nav-item${isAssetsStage ? ' active' : ''}`}
-              onClick={() => setSection('assets')}
-              title={t('资产库（项目独享 / 系统共享）', 'Asset Library (Characters, Scenes & Props)')}
-            >
-              <span className="ws-nav-item-left">
-                <Users size={15} />
-                {!sidebarCollapsed && <span>{t('资产库', 'Assets')}</span>}
-              </span>
-              {!sidebarCollapsed && (
-                <span className="ws-nav-count mono">{state.assets.length}</span>
-              )}
-            </button>
-            <button
-              type="button"
-              className={`ws-nav-item${section === 'studio' ? ' active' : ''}`}
-              onClick={() => setSection('studio')}
-              title={t('分镜台', 'Storyboard Deck')}
-            >
-              <span className="ws-nav-item-left">
-                <Film size={15} />
-                {!sidebarCollapsed && <span>{t('分镜台', 'Storyboard')}</span>}
-              </span>
-              {!sidebarCollapsed && (
-                <span className="ws-nav-count mono">{activeEpisode.shots.length}</span>
-              )}
-            </button>
-            <button
-              type="button"
-              className={`ws-nav-item${section === 'canvas' ? ' active' : ''}`}
-              onClick={() => setSection('canvas')}
-              title={t('无限画布（自由设计与多模态连线）', 'Infinite Node Canvas')}
-            >
-              <span className="ws-nav-item-left">
-                <Network size={15} />
-                {!sidebarCollapsed && <span>{t('无限画布', 'Canvas')}</span>}
-              </span>
-              {!sidebarCollapsed && (
-                <span className="ws-nav-count mono">{(activeEpisode.canvasNodes || []).length}</span>
-              )}
-            </button>
-            <button
-              type="button"
-              className={`ws-nav-item${isReviewStage ? ' active' : ''}`}
-              onClick={() => setSection(lastReviewSubTab)}
-              title={t('审片与剪辑', 'Review & Timeline')}
-            >
-              <span className="ws-nav-item-left">
-                <Clapperboard size={15} />
-                {!sidebarCollapsed && <span>{t('审片与剪辑', 'Review & Edit')}</span>}
-              </span>
-              {!sidebarCollapsed && openReviewCount > 0 && (
-                <span className="pro-room-badge mono">{openReviewCount}</span>
-              )}
-            </button>
-
-            <div className="ws-nav-divider" />
-            {!sidebarCollapsed && <div className="ws-nav-section-label">{t('素材与交付', 'Media & Export')}</div>}
-            <button
-              type="button"
-              className={`ws-nav-item${isMediaStage ? ' active' : ''}`}
-              onClick={() => setSection('media')}
-              title={t('本地素材管理（挂载文件夹与大文件导入）', 'Local Media Pool')}
-            >
-              <span className="ws-nav-item-left">
-                <FolderOpen size={15} />
-                {!sidebarCollapsed && <span>{t('本地素材', 'Media Pool')}</span>}
-              </span>
-              {!sidebarCollapsed && (
-                <span className="ws-nav-count mono">{mediaPoolItems.length}</span>
-              )}
-            </button>
-            <button
-              type="button"
-              className={`ws-nav-item${isExportsStage ? ' active' : ''}`}
-              onClick={() => setSection('exports')}
-              title={t('导出与交付管理（MP4 / CapCut / DaVinci FCPXML）', 'Exports (MP4 / CapCut / FCPXML)')}
-            >
-              <span className="ws-nav-item-left">
-                <Download size={15} />
-                {!sidebarCollapsed && <span>{t('导出管理', 'Exports')}</span>}
-              </span>
-              {!sidebarCollapsed && exportHistory.length > 0 && (
-                <span className="ws-nav-count mono">{exportHistory.length}</span>
-              )}
-            </button>
+            {!sidebarCollapsed && <div className="ws-nav-section-label">{t('工作台', 'Studio')}</div>}
+            {workbench.enabledModules.map((modId: WorkbenchModuleId) => {
+              if (modId === 'script') {
+                return (
+                  <button
+                    key="script"
+                    type="button"
+                    className={`ws-nav-item${isScriptStage ? ' active' : ''}`}
+                    onClick={() => setSection(lastScriptSubTab)}
+                    title={t('剧本与分集', 'Script & Episodes')}
+                  >
+                    <span className="ws-nav-item-left">
+                      <BookOpen size={15} />
+                      {!sidebarCollapsed && <span>{t('剧本与分集', 'Script')}</span>}
+                    </span>
+                    {!sidebarCollapsed && (activeEpisode.breakdown || []).length > 0 && (
+                      <span className="ws-nav-count mono">
+                        {(activeEpisode.breakdown || []).length}{t('场', 'sc')}
+                      </span>
+                    )}
+                  </button>
+                );
+              }
+              if (modId === 'assets') {
+                return (
+                  <button
+                    key="assets"
+                    type="button"
+                    className={`ws-nav-item${isAssetsStage ? ' active' : ''}`}
+                    onClick={() => setSection('assets')}
+                    title={t('资产库（项目独享 / 系统共享）', 'Asset Library')}
+                  >
+                    <span className="ws-nav-item-left">
+                      <Users size={15} />
+                      {!sidebarCollapsed && <span>{t('资产库', 'Assets')}</span>}
+                    </span>
+                    {!sidebarCollapsed && (
+                      <span className="ws-nav-count mono">{state.assets.length}</span>
+                    )}
+                  </button>
+                );
+              }
+              if (modId === 'studio') {
+                return (
+                  <button
+                    key="studio"
+                    type="button"
+                    className={`ws-nav-item${section === 'studio' ? ' active' : ''}`}
+                    onClick={() => setSection('studio')}
+                    title={t('分镜台', 'Storyboard Deck')}
+                  >
+                    <span className="ws-nav-item-left">
+                      <Film size={15} />
+                      {!sidebarCollapsed && <span>{t('分镜台', 'Storyboard')}</span>}
+                    </span>
+                    {!sidebarCollapsed && (
+                      <span className="ws-nav-count mono">{activeEpisode.shots.length}</span>
+                    )}
+                  </button>
+                );
+              }
+              if (modId === 'canvas') {
+                return (
+                  <button
+                    key="canvas"
+                    type="button"
+                    className={`ws-nav-item${section === 'canvas' ? ' active' : ''}`}
+                    onClick={() => setSection('canvas')}
+                    title={t('无限画布（自由设计与多模态连线）', 'Infinite Node Canvas')}
+                  >
+                    <span className="ws-nav-item-left">
+                      <Network size={15} />
+                      {!sidebarCollapsed && <span>{t('无限画布', 'Canvas')}</span>}
+                    </span>
+                    {!sidebarCollapsed && (
+                      <span className="ws-nav-count mono">{(activeEpisode.canvasNodes || []).length}</span>
+                    )}
+                  </button>
+                );
+              }
+              if (modId === 'review') {
+                return (
+                  <button
+                    key="review"
+                    type="button"
+                    className={`ws-nav-item${isReviewStage ? ' active' : ''}`}
+                    onClick={() => setSection(lastReviewSubTab)}
+                    title={t('审片与剪辑', 'Review & Timeline')}
+                  >
+                    <span className="ws-nav-item-left">
+                      <Clapperboard size={15} />
+                      {!sidebarCollapsed && <span>{t('审片与剪辑', 'Review & Edit')}</span>}
+                    </span>
+                    {!sidebarCollapsed && openReviewCount > 0 && (
+                      <span className="pro-room-badge mono">{openReviewCount}</span>
+                    )}
+                  </button>
+                );
+              }
+              if (modId === 'media') {
+                return (
+                  <button
+                    key="media"
+                    type="button"
+                    className={`ws-nav-item${isMediaStage ? ' active' : ''}`}
+                    onClick={() => setSection('media')}
+                    title={t('本地素材管理', 'Local Media Pool')}
+                  >
+                    <span className="ws-nav-item-left">
+                      <FolderOpen size={15} />
+                      {!sidebarCollapsed && <span>{t('本地素材', 'Media Pool')}</span>}
+                    </span>
+                    {!sidebarCollapsed && (
+                      <span className="ws-nav-count mono">{mediaPoolItems.length}</span>
+                    )}
+                  </button>
+                );
+              }
+              return (
+                <button
+                  key="exports"
+                  type="button"
+                  className={`ws-nav-item${isExportsStage ? ' active' : ''}`}
+                  onClick={() => setSection('exports')}
+                  title={t('导出与交付管理', 'Exports')}
+                >
+                  <span className="ws-nav-item-left">
+                    <Download size={15} />
+                    {!sidebarCollapsed && <span>{t('导出管理', 'Exports')}</span>}
+                  </span>
+                  {!sidebarCollapsed && exportHistory.length > 0 && (
+                    <span className="ws-nav-count mono">{exportHistory.length}</span>
+                  )}
+                </button>
+              );
+            })}
 
             {isEpisodicLens && !sidebarCollapsed && (
               <>
@@ -2226,7 +2266,16 @@ export default function App() {
               </>
             )}
 
-            <div className="ws-sidebar-footer">
+            <div className="ws-sidebar-footer" style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+              <button
+                type="button"
+                className="ws-sidebar-toggle"
+                onClick={() => setWorkbenchModalOpen(true)}
+                title={t('自定义工作台模块与排序', 'Customize Workbench Modules')}
+              >
+                <SlidersHorizontal size={14} color="var(--accent)" />
+                {!sidebarCollapsed && <span>{t('自定义工作台', 'Customize')}</span>}
+              </button>
               <button
                 type="button"
                 className="ws-sidebar-toggle"
@@ -2246,6 +2295,21 @@ export default function App() {
               catalog={catalog}
               activeConnector={state.project.activeAgentConnector || 'agy'}
               mcpToolCount={mcpToolCount}
+              studioStatus={{
+                aiEngineLabel: (() => {
+                  const preferred = localAgents.find((a) => a.installed && a.supportsNodeText);
+                  if (preferred) return `${preferred.name} · 就绪`;
+                  if (agentConfig?.hasApiKey && agentConfig?.model) return `${agentConfig.model} · 就绪`;
+                  return '未配置 AI 引擎';
+                })(),
+                aiEngineReady:
+                  localAgents.some((a) => a.installed && a.supportsNodeText) || Boolean(agentConfig?.hasApiKey),
+                mediaModelCount: models.filter((m) => m.isCustom).length,
+                totalModelCount: models.length,
+                storageLabel: storageStatus?.dbPath ? '本地工作区 · SQLite' : '本地优先存储',
+              }}
+              onOpenSettingsTab={(tab) => openSettings(tab)}
+              onOpenMcpModal={() => setMcpModalOpen(true)}
               onSelectConnector={handleSelectConnector}
               onOpenProject={(id) => handleOpenProject(id)}
               onDeleteProject={handleDeleteProject}
@@ -2378,9 +2442,12 @@ export default function App() {
               onChangeSubTab={setAssetsSubTab}
               assetCount={state.assets.length}
               mediaCount={mediaPoolItems.length}
+              onNextStage={() => setSection('studio')}
               onWorkspaceUpdated={setState}
               assetsProps={{
                 assets: state.assets,
+                episode: activeEpisode,
+                episodeCount: state.episodes.length,
                 sharedAssets,
                 onCreateAsset: async (asset) => {
                   const next = await api.createAsset(asset);
@@ -2487,7 +2554,7 @@ export default function App() {
                     res.needsProviderConfig
                   ) {
                     if (res.state) setState(res.state);
-                    showToast('尚未配置多模态模型网关：点击右上角「⚙️ 设置」填入 API Key 或 ComfyUI 地址', 4500);
+                    showToast('尚未配置模型网关：可在右上角「⚙️ 设置」填 API Key，或点画布左上角「沙盒演练 ON」零成本试跑全链路', 5000);
                     return;
                   }
                   if (res && typeof res === 'object' && 'ok' in res && res.ok === false) {
@@ -2506,21 +2573,67 @@ export default function App() {
                 } catch (err) {
                   const msg = (err as Error)?.message || '执行异常';
                   if (/provider|api\s*key|未配置|needsProviderConfig/i.test(msg)) {
-                    showToast('尚未配置模型网关：请点击右上角「⚙️ 设置」配置 API Key 或 ComfyUI');
+                    showToast('尚未配置模型网关：请配置 API Key 或开启画布左上角「沙盒演练」试跑');
                   } else {
                     showToast(`节点执行失败：${msg}`);
                   }
                 }
               }}
+              onRunDownstream={async (nodeId) => {
+                const res = await api.runCanvasDownstream(nodeId);
+                if (res.state) setState(res.state);
+                if (res.needsProviderConfig) {
+                  showToast('尚未配置模型网关：可开启画布左上角「沙盒演练 ON」零成本跑通子链', 4500);
+                  return;
+                }
+                if (res.ok === false) {
+                  showToast(res.error || '子链执行失败');
+                  return;
+                }
+                showToast(`已按 DAG 拓扑执行下游子链（成功 ${res.succeededCount ?? res.count ?? 0} 个节点）`);
+              }}
+              onRunGroup={async (groupId) => {
+                const res = await api.runCanvasGroup(groupId);
+                if (res.state) setState(res.state);
+                if (res.needsProviderConfig) {
+                  showToast('尚未配置模型网关：可开启画布左上角「沙盒演练 ON」零成本运行整组', 4500);
+                  return;
+                }
+                if (res.ok === false) {
+                  showToast(res.error || '整组执行失败');
+                  return;
+                }
+                showToast(`分组批量执行完成（成功 ${res.succeededCount ?? res.count ?? 0} 个节点）`);
+              }}
+              onExtractVideoFrame={async (nodeId, position) => {
+                const res = await api.extractCanvasVideoFrame(nodeId, position);
+                if (res.state) setState(res.state);
+                if (!res.ok) {
+                  showToast(res.error || '视频抽帧失败');
+                  return;
+                }
+                showToast(`已抽取${position === 'first' ? '首帧' : '尾帧'}并创建下游参考图节点`);
+              }}
+              sandboxMode={Boolean(state.project.sandboxMode)}
+              onToggleSandboxMode={async () => {
+                const nextMode = !state.project.sandboxMode;
+                const next = await api.updateProject({ sandboxMode: nextMode });
+                setState(next);
+                showToast(
+                  nextMode
+                    ? '已开启沙盒演练模式（$0 本机 FFmpeg / 故事板帧跑通全链路，接入真模型后自动切真模型）'
+                    : '已关闭沙盒演练模式'
+                );
+              }}
               onRunAll={async () => {
                 const res = await api.runAllCanvasNodes();
                 if (res.state) setState(res.state);
                 if (res.needsProviderConfig) {
-                  showToast('尚未配置多模态模型网关：请点击右上角「⚙️ 设置」配置后再批量运行');
+                  showToast('尚未配置模型网关：可填 API Key 或开启画布左上角「沙盒演练 ON」试跑全部节点', 4500);
                   return;
                 }
                 setJobsOpen(true);
-                showToast(`已向统一任务总线批量派发 ${res.count ?? 0} 个未锁定画布节点`);
+                showToast(`已按拓扑顺序批量执行 ${res.count ?? 0} 个未锁定画布节点`);
               }}
               onSpawnAbBranch={async (sourceNodeId) => {
                 const next = await api.spawnAbBranch(
@@ -2899,6 +3012,14 @@ export default function App() {
             previewUrl: res.previewUrl || res.mp4Url || res.svgUrl,
           };
         }}
+      />
+
+      <WorkbenchCustomizerModal
+        open={workbenchModalOpen}
+        currentConfig={workbench}
+        onClose={() => setWorkbenchModalOpen(false)}
+        onSave={handleSaveWorkbench}
+        onSavedGlobalDefault={(msg) => showToast(msg)}
       />
 
       <McpQuickConnectModal

@@ -178,9 +178,9 @@ jobs:
           prerelease: false
           generate_release_notes: true
           body: |
-            ## OpenStudio ${{ steps.meta.outputs.tag }} — Open-Source Cursor for Filmmaking & AI Video
+            ## OpenStudio ${{ steps.meta.outputs.tag }}
 
-            **Local-first AI filmmaking workstation** with bundled **Node 24 LTS + static FFmpeg/FFprobe**, **51 MCP tools** (Claude Code / Cursor / Codex), **EN / 中文 bilingual UI**, hybrid **BYOK + Local ComfyUI `$0`** smart routing, and **FCPXML 1.11 / CapCut** export.
+            **Local-first AI filmmaking & infinite canvas desktop workstation** with bundled **Node 24 LTS + static FFmpeg/FFprobe**, **57 MCP tools**, **Infinite Canvas Pro**, **Asset & Storyboard Compiler 2.0**, **Live-Action + AI Hybrid VFX**, and **FCPXML 1.11 / OTIO / CapCut** export.
 
             ### Downloads / 安装包下载
             - **macOS (Apple Silicon M1–M6+)**：`OpenStudio-*-macos-arm64.dmg`
@@ -190,9 +190,8 @@ jobs:
             > **macOS first-launch tip / 首次打开提示**：Community builds are unsigned. Right-click `OpenStudio.app` → **Open**, or run `xattr -cr /Applications/OpenStudio.app`.
 
             ### Highlights / 核心更新
-            - **Open `SKILL.md` Engine (`agentskills.io` standard)**: 14 built-in skills (7 crew specialist roles, 3 opt-in rhythm & craft cards, 4 2026 model dialects), external/NAS/`~/.claude/skills`/`~/.codex/skills` directory mounting, per-role `Append / Override / Bypass` freedom switches, and a transparent live **Prompt Inspector**
-            - **Live-Action + AI Hybrid Pipeline & Dual-Track NLE Roundtrip**: 4-mode shot triage (`live_plate` / `hybrid_v2v` / `pure_ai` / `ai_pickup`), Edit-First V2V (Runway Gen-4 Aleph / Kling O1 / ComfyUI), Raw vs AI Wipe QC, FFmpeg `Source In/Out + Handles` precision plate trimmer, and Dual-Track `.otio` + `FCPXML 1.11` roundtrip
-            - **Zero-Copy NAS Storage & Direct NLE Rough-Cut Ingest**: Cross-platform macOS ↔ Windows ↔ Linux NAS path mapping, 1-click 5-tier studio directory tree (`00_SKILLS` → `05_DELIVERABLES`), Watch Folder + 720p H.264 proxy queue, homepage direct `.otio`/`.fcpxml` project ingest (skip script), and **2026 AI Provenance & Compliance Disclosure Report (JSON/CSV/MD)**
-            - **Pre-Script Concept Art, Lookdev & Grouped Stripboard**: Moodboard & location scouting wall, multi-version `v1/v2/v3` asset approval locks, standalone HTML Lookbook pitch deck export, on-set Plate Pack metadata (Slate/Take, Log color space, Clean Plate, Gray-Ball), and auto-grouped Shooting Stripboard
-            - **Zero-Cloud LAN Frame-Accurate Review & NLE Markers**: 1-click PIN-protected LAN review link (iPad/phone/laptop ready), J/K/L SMPTE 24fps stepping, Canvas draw-on-frame overlays, V1/V2 compare, and DaVinci Resolve / Premiere Timeline Markers (`CSV + CMX 3600 EDL`)
+            - **New `OS` Studio UI & Clean 0-Project Launch**：Redesigned flagship obsidian/alabaster studio interface, architectural `OS` monogram icon, live local workstation status bar, 2-zone cinema project cards, and clean zero-project fresh install
+            - **Infinite Canvas Pro**：Viewport virtualization + 3-tier LOD smoothly handling 1,000+ nodes, Group Frames (`打组` / `Cmd+G` / click-through), Sticky Notes, visual reference role binding, DAG downstream/group runs, FFmpeg video frame extraction, and opt-in `$0` Sandbox Pipeline mode
+            - **Creator-First Film & Hybrid VFX Workflow**：Zero upfront file gates (start blank for concept & lookdev, import `.otio`/`.fcpxml` rough cuts anytime), interactive multi-outfit & state timeline manager, duplicate asset merge, batch portrait generation, per-shot outfit override + WYSIWYG model reference queue, and clickable audit jump-to-shot
+            - **Asset & Storyboard Compiler 2.0 + Open SKILL.md**：Per-scene slicing, state-word guards, deterministic dialogue coverage & 180° spatial checks, customizable workbench presets, and **57 MCP tools** with streaming local CLI agents (Antigravity / Codex / Claude Code)
           files: dist-release/*

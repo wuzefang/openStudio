@@ -126,7 +126,7 @@ export function parseSkillMarkdown(rawText, meta = {}) {
         currentKey = key;
         currentSubMap = null;
         if (!valRaw) {
-          if (key === 'pacing') {
+          if (key === 'pacing' || key === 'gates') {
             frontmatter[key] = {};
             currentSubMap = frontmatter[key];
           } else {
@@ -169,12 +169,21 @@ export function parseSkillMarkdown(rawText, meta = {}) {
   const models = Array.isArray(frontmatter.models)
     ? frontmatter.models.map((m) => String(m).trim().toLowerCase()).filter(Boolean)
     : [];
+  const stages = Array.isArray(frontmatter.stages)
+    ? frontmatter.stages.map((s) => String(s).trim().toLowerCase()).filter(Boolean)
+    : typeof frontmatter.stages === 'string' && frontmatter.stages
+      ? [frontmatter.stages.trim().toLowerCase()]
+      : [];
   const rawMode = String(frontmatter.mode || 'append').toLowerCase();
   const mode = rawMode === 'override' ? 'override' : 'append';
   const enabledByDefault = frontmatter.enabled_by_default !== false;
   const pacing =
     frontmatter.pacing && typeof frontmatter.pacing === 'object' && !Array.isArray(frontmatter.pacing)
       ? frontmatter.pacing
+      : null;
+  const gates =
+    frontmatter.gates && typeof frontmatter.gates === 'object' && !Array.isArray(frontmatter.gates)
+      ? frontmatter.gates
       : null;
 
   return {
@@ -187,9 +196,11 @@ export function parseSkillMarkdown(rawText, meta = {}) {
     kind,
     roles,
     models,
+    stages,
     mode,
     enabledByDefault,
     pacing,
+    gates,
     content: body,
     rawMarkdown: text,
     source: meta.source || 'project',
@@ -209,9 +220,11 @@ export function serializeSkillMarkdown({
   kind = 'custom',
   roles = [],
   models = [],
+  stages = [],
   mode = 'append',
   enabledByDefault = true,
   pacing = null,
+  gates = null,
   description = '',
   content = '',
 }) {
@@ -238,6 +251,10 @@ export function serializeSkillMarkdown({
     lines.push('models:');
     for (const m of models) lines.push(`  - ${String(m).trim()}`);
   }
+  if (Array.isArray(stages) && stages.length > 0) {
+    lines.push('stages:');
+    for (const st of stages) lines.push(`  - ${String(st).trim()}`);
+  }
   lines.push(`mode: ${mode === 'override' ? 'override' : 'append'}`);
   if (enabledByDefault === false) {
     lines.push('enabled_by_default: false');
@@ -245,6 +262,13 @@ export function serializeSkillMarkdown({
   if (pacing && typeof pacing === 'object' && Object.keys(pacing).length > 0) {
     lines.push('pacing:');
     for (const [k, v] of Object.entries(pacing)) {
+      if (v === undefined || v === null || v === '') continue;
+      lines.push(`  ${k}: ${String(v).replace(/\r?\n/g, ' ')}`);
+    }
+  }
+  if (gates && typeof gates === 'object' && Object.keys(gates).length > 0) {
+    lines.push('gates:');
+    for (const [k, v] of Object.entries(gates)) {
       if (v === undefined || v === null || v === '') continue;
       lines.push(`  ${k}: ${String(v).replace(/\r?\n/g, ' ')}`);
     }
@@ -552,17 +576,27 @@ function matchesModel(skill, targetModel) {
   return skill.models.some((m) => probe.includes(m.toLowerCase()));
 }
 
+function matchesStage(skill, stageId) {
+  if (!stageId) return true;
+  if (!Array.isArray(skill.stages) || skill.stages.length === 0) return true;
+  return skill.stages.includes(String(stageId).toLowerCase());
+}
+
 /**
- * 4-Layer Transparent Skill Composer:
+ * 4-Layer Transparent Skill Composer (+ Pluggable Compiler Stage Hooks & Gate Overrides):
  *   Layer 1: Crew Role Protocol (`kind === 'role'`)
  *   Layer 2: User Rhythm & Craft Cards (`kind === 'rhythm' | 'custom'`)
  *   Layer 3: Project Visual Bible & Director `MEMORY.md`
  *   Layer 4: Target Model Dialect (`kind === 'dialect'`)
  *
- * Honors `append`, `override`, and `bypass` freedom modes per role.
+ * Honors `append`, `override`, and `bypass` freedom modes per role, filters by
+ * optional `stageId` (`asset_map` | `asset_merge` | `asset_enrich` | `asset_gate` |
+ * `storyboard_dialogue` | `storyboard_plan` | `storyboard_write` | `storyboard_gate`),
+ * and aggregates structured `gateConfig` parameters declared in mounted `SKILL.md` files.
  */
 export function composeSpecialistPrompt({
   roleId = 'storyboard_dp',
+  stageId = '',
   project = null,
   bible = null,
   memoryMd = '',
@@ -585,6 +619,7 @@ export function composeSpecialistPrompt({
   const appliedSkills = [];
   const sections = [];
   let pacingSummary = null;
+  const gateConfig = {};
 
   // Mode 1: BYPASS — zero framework rules, bare minimum contract only
   if (mode === 'bypass') {
@@ -593,11 +628,13 @@ export function composeSpecialistPrompt({
     const systemPrompt = sections.join('\n\n');
     return {
       roleId,
+      stageId,
       roleTitle: roleInfo.zh,
       mode: 'bypass',
       systemPrompt,
       appliedSkills: [],
       pacingSummary: null,
+      gateConfig: {},
       charCount: systemPrompt.length,
     };
   }
@@ -606,14 +643,14 @@ export function composeSpecialistPrompt({
 
   // Check if any user-authored skill explicitly specifies `mode: override` for this role
   const userSkillsForRole = enabledSkills.filter(
-    (s) => s.source !== 'builtin' && matchesRole(s, roleId)
+    (s) => s.source !== 'builtin' && matchesRole(s, roleId) && matchesStage(s, stageId)
   );
   const effectiveOverride =
     mode === 'override' || userSkillsForRole.some((s) => s.mode === 'override');
 
   // Layer 1: Role Protocol
   const roleSkills = enabledSkills.filter((s) => {
-    if (s.kind !== 'role' || !matchesRole(s, roleId)) return false;
+    if (s.kind !== 'role' || !matchesRole(s, roleId) || !matchesStage(s, stageId)) return false;
     if (effectiveOverride && s.source === 'builtin') return false;
     return true;
   });
@@ -622,7 +659,7 @@ export function composeSpecialistPrompt({
   const craftSkills = enabledSkills.filter((s) => {
     if (s.kind !== 'rhythm' && s.kind !== 'custom') return false;
     if (effectiveOverride && s.source === 'builtin') return false;
-    return matchesRole(s, roleId);
+    return matchesRole(s, roleId) && matchesStage(s, stageId);
   });
 
   // Layer 4: Target Model Dialect
@@ -630,7 +667,7 @@ export function composeSpecialistPrompt({
   const dialectSkills = enabledSkills.filter((s) => {
     if (s.kind !== 'dialect') return false;
     if (effectiveOverride && s.source === 'builtin') return false;
-    return matchesRole(s, roleId) && matchesModel(s, effectiveModel);
+    return matchesRole(s, roleId) && matchesStage(s, stageId) && matchesModel(s, effectiveModel);
   });
 
   for (const sk of [...roleSkills, ...craftSkills, ...dialectSkills]) {
@@ -643,9 +680,13 @@ export function composeSpecialistPrompt({
       source: sk.source,
       sourceLabel: sk.sourceLabel,
       mode: sk.mode,
+      stages: sk.stages || [],
     });
     if (sk.pacing && !pacingSummary) {
       pacingSummary = { skill: sk.name, ...sk.pacing };
+    }
+    if (sk.gates && typeof sk.gates === 'object') {
+      Object.assign(gateConfig, sk.gates);
     }
   }
 
@@ -694,11 +735,13 @@ export function composeSpecialistPrompt({
   const systemPrompt = sections.join('\n\n');
   return {
     roleId,
+    stageId,
     roleTitle: roleInfo.zh,
     mode: effectiveOverride ? 'override' : 'append',
     systemPrompt,
     appliedSkills,
     pacingSummary,
+    gateConfig,
     charCount: systemPrompt.length,
   };
 }

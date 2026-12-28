@@ -360,11 +360,102 @@ export function ensureProjectDirs(dir) {
   return root;
 }
 
+const SHARDED_EPISODE_THRESHOLD = 10;
+
+function buildEpisodeSummaryStub(ep, epFolder) {
+  return {
+    id: ep.id,
+    code: ep.code || epFolder,
+    title: ep.title || epFolder,
+    arc: ep.arc || '',
+    productionTier: ep.productionTier || 'batch_scale',
+    reviewStatus: ep.reviewStatus || 'draft',
+    estimatedCostUsd: Number(ep.estimatedCostUsd || 0),
+    primaryLocation: ep.primaryLocation || '',
+    logline: ep.logline || '',
+    subtitleStyle: ep.subtitleStyle || 'cinema',
+    colorGrade: ep.colorGrade || '',
+    scriptContentHash: ep.scriptContentHash || '',
+    scenesUpdatedAt: ep.scenesUpdatedAt || '',
+    updatedAt: ep.updatedAt || '',
+    sceneCount: Array.isArray(ep.scenes) ? ep.scenes.length : Array.isArray(ep.breakdown) ? ep.breakdown.length : 0,
+    shotCount: Array.isArray(ep.shots) ? ep.shots.length : 0,
+    nodeCount: Array.isArray(ep.canvasNodes) ? ep.canvasNodes.length : 0,
+    _sharded: true,
+    _folder: epFolder,
+  };
+}
+
+/**
+ * Hydrate a project from disk, transparently reconstructing sharded multi-episode
+ * projects (100+ episodes) from per-episode folders `episodes/<EPxx>/`.
+ */
+export function loadProjectStateAtomic(dir) {
+  const root = path.resolve(dir);
+  const wsPath = path.join(root, 'workspace.json');
+  if (!fs.existsSync(wsPath)) return null;
+  let parsed;
+  try {
+    parsed = JSON.parse(fs.readFileSync(wsPath, 'utf8'));
+  } catch {
+    return null;
+  }
+  if (!parsed || typeof parsed !== 'object') return null;
+
+  if (Array.isArray(parsed.episodes)) {
+    parsed.episodes = parsed.episodes.map((ep) => {
+      if (!ep || !ep._sharded) return ep;
+      const folder = sanitizeSegment(ep._folder || ep.code || ep.id, 'EP01');
+      const epDir = path.join(root, 'episodes', folder);
+      const readJson = (file, fallback) => {
+        const p = path.join(epDir, file);
+        if (!fs.existsSync(p)) return fallback;
+        try {
+          return JSON.parse(fs.readFileSync(p, 'utf8'));
+        } catch {
+          return fallback;
+        }
+      };
+      const meta = readJson('meta.json', {});
+      const canvas = readJson('canvas.json', {});
+      const scenes = readJson('scenes.json', []);
+      const breakdown = readJson('breakdown.json', []);
+      const shots = readJson('shots.json', []);
+      const audioClips = readJson('timeline.json', []);
+      const scriptMd = fs.existsSync(path.join(epDir, 'script.md'))
+        ? fs.readFileSync(path.join(epDir, 'script.md'), 'utf8')
+        : '';
+
+      const hydrated = {
+        ...ep,
+        ...meta,
+        scriptMd,
+        scenes: Array.isArray(scenes) ? scenes : [],
+        breakdown: Array.isArray(breakdown) ? breakdown : [],
+        shots: Array.isArray(shots) ? shots : [],
+        canvasNodes: Array.isArray(canvas?.nodes) ? canvas.nodes : [],
+        canvasEdges: Array.isArray(canvas?.edges) ? canvas.edges : [],
+        consistencyLock: canvas?.consistencyLock || meta.consistencyLock || null,
+        audioClips: Array.isArray(audioClips) ? audioClips : [],
+      };
+      delete hydrated._sharded;
+      delete hydrated._folder;
+      return hydrated;
+    });
+  }
+
+  return parsed;
+}
+
 /**
  * Atomically flush a workspace state into fine-grained transparent files plus
- * backward-compatible `workspace.json` (zero raw `writeFileSync` on target files).
+ * sharded-or-monolithic `workspace.json` (zero raw `writeFileSync` on target files).
+ *
+ * When a project has >10 episodes (or `sharded: true`), only dirty episodes are
+ * written to `episodes/<EPxx>/` and `workspace.json` stays a slim manifest instead
+ * of re-serializing 20MB+ of every episode on each edit.
  */
-export function flushProjectAtomic(dir, state, { dirtyEpisodeIds } = {}) {
+export function flushProjectAtomic(dir, state, { dirtyEpisodeIds, forceFullMonolith = false } = {}) {
   const root = ensureProjectDirs(dir);
   const target = state && typeof state === 'object' ? state : {};
   const nowIso = new Date().toISOString();
@@ -374,14 +465,17 @@ export function flushProjectAtomic(dir, state, { dirtyEpisodeIds } = {}) {
 
   const filesWritten = [];
   const flushedEpisodeIds = [];
+  const episodes = Array.isArray(target.episodes) ? target.episodes : [];
+  const useShardedManifest = !forceFullMonolith && episodes.length > SHARDED_EPISODE_THRESHOLD;
 
   const projectManifest = {
-    schemaVersion: 2,
+    schemaVersion: useShardedManifest ? 3 : 2,
+    storageMode: useShardedManifest ? 'sharded' : 'monolith',
     ...(target.project || {}),
     revision: Number(target.revision || 1),
     canUndo: Boolean(target.canUndo),
     canRedo: Boolean(target.canRedo),
-    episodeCount: Array.isArray(target.episodes) ? target.episodes.length : 0,
+    episodeCount: episodes.length,
     assetCount: Array.isArray(target.assets) ? target.assets.length : 0,
     updatedAt: target.project?.updatedAt || nowIso,
   };
@@ -408,26 +502,51 @@ export function flushProjectAtomic(dir, state, { dirtyEpisodeIds } = {}) {
         ? new Set(dirtyEpisodeIds)
         : null;
 
-  for (const ep of target.episodes || []) {
+  for (const ep of episodes) {
     if (!ep || typeof ep !== 'object') continue;
+    const epFolder = sanitizeSegment(ep.code || ep.id, 'EP01');
+    const epDir = path.join(root, 'episodes', epFolder);
+    const existsOnDisk = fs.existsSync(path.join(epDir, 'meta.json'));
     const isActive = ep.id === activeEpId;
     const hasContent =
       (Array.isArray(ep.shots) && ep.shots.length > 0) ||
       (Array.isArray(ep.canvasNodes) && ep.canvasNodes.length > 0) ||
+      (Array.isArray(ep.scenes) && ep.scenes.length > 0) ||
       Boolean(ep.scriptMd);
 
     const shouldFlush = dirtySet
-      ? isActive || dirtySet.has(ep.id) || dirtySet.has(ep.code)
-      : isActive || hasContent;
+      ? isActive || dirtySet.has(ep.id) || dirtySet.has(ep.code) || (useShardedManifest && !existsOnDisk)
+      : isActive || hasContent || (useShardedManifest && !existsOnDisk);
 
     if (!shouldFlush) continue;
 
-    const epFolder = sanitizeSegment(ep.code || ep.id, 'EP01');
-    const epDir = path.join(root, 'episodes', epFolder);
     fs.mkdirSync(epDir, { recursive: true });
 
     const structuralRevision = computeStructuralRevision(ep);
+    const epMeta = {
+      id: ep.id,
+      code: ep.code || epFolder,
+      title: ep.title || epFolder,
+      arc: ep.arc || '',
+      productionTier: ep.productionTier || 'batch_scale',
+      reviewStatus: ep.reviewStatus || 'draft',
+      estimatedCostUsd: Number(ep.estimatedCostUsd || 0),
+      primaryLocation: ep.primaryLocation || '',
+      logline: ep.logline || '',
+      subtitleStyle: ep.subtitleStyle || 'cinema',
+      colorGrade: ep.colorGrade || '',
+      scriptContentHash: ep.scriptContentHash || '',
+      scenesUpdatedAt: ep.scenesUpdatedAt || '',
+      storyboardAudit: ep.storyboardAudit || null,
+      reviewAnnotations: ep.reviewAnnotations || [],
+      reviewDiffs: ep.reviewDiffs || [],
+      draftAnimaticUrl: ep.draftAnimaticUrl || null,
+      updatedAt: ep.updatedAt || nowIso,
+    };
+
+    filesWritten.push(writeJsonAtomic(path.join(epDir, 'meta.json'), epMeta));
     filesWritten.push(writeTextAtomic(path.join(epDir, 'script.md'), ep.scriptMd || ''));
+    filesWritten.push(writeJsonAtomic(path.join(epDir, 'scenes.json'), ep.scenes || []));
     filesWritten.push(writeJsonAtomic(path.join(epDir, 'breakdown.json'), ep.breakdown || []));
     filesWritten.push(writeJsonAtomic(path.join(epDir, 'shots.json'), ep.shots || []));
     filesWritten.push(
@@ -442,11 +561,23 @@ export function flushProjectAtomic(dir, state, { dirtyEpisodeIds } = {}) {
     flushedEpisodeIds.push(ep.id || epFolder);
   }
 
-  // Backward-compatible monolithic snapshot written atomically via temp + renameWithRetry
-  filesWritten.push(writeJsonAtomic(path.join(root, 'workspace.json'), target));
+  // Sharded manifest for >10 episodes (keeps workspace.json tiny); full monolith for small projects
+  const workspacePayload = useShardedManifest
+    ? {
+        ...target,
+        schemaVersion: 3,
+        storageMode: 'sharded',
+        episodes: episodes.map((ep) =>
+          buildEpisodeSummaryStub(ep, sanitizeSegment(ep?.code || ep?.id, 'EP01'))
+        ),
+      }
+    : target;
+
+  filesWritten.push(writeJsonAtomic(path.join(root, 'workspace.json'), workspacePayload));
 
   return {
     dir: root,
+    storageMode: useShardedManifest ? 'sharded' : 'monolith',
     filesWrittenCount: filesWritten.length,
     flushedEpisodeIds,
     updatedAt: target.project?.updatedAt || nowIso,

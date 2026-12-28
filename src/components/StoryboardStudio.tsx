@@ -310,31 +310,89 @@ function hydrateDirectorDeck(
         ? existing.activeTakeId
         : takes.find((t) => t.previewUrl === shot.previewUrl)?.id || takes[takes.length - 1]?.id;
 
+    const rawBlocking: any = existing.blocking || {};
+    const hydratedActors: BlockingActor[] = Array.isArray(rawBlocking.actors)
+      ? rawBlocking.actors
+      : Array.isArray(rawBlocking.markers)
+        ? rawBlocking.markers.map((m: any, idx: number) => {
+            const matchedAsset = assets.find((as) => as.id === m.assetId || as.name === m.label);
+            const rawX = Number(m.x);
+            const rawY = Number(m.y);
+            const x = Number.isFinite(rawX) ? (rawX <= 1.05 ? Math.round(rawX * 100) : rawX) : 34 + idx * 24;
+            const y = Number.isFinite(rawY) ? (rawY <= 1.05 ? Math.round(rawY * 100) : rawY) : 52;
+            const facing =
+              typeof m.facing === 'number'
+                ? m.facing
+                : m.facing === 'left'
+                  ? 180
+                  : m.facing === 'right'
+                    ? 0
+                    : m.facing === 'back'
+                      ? -90
+                      : 90;
+            return {
+              id: String(m.id || `blk_${idx + 1}`),
+              assetId: m.assetId || matchedAsset?.id,
+              name: String(m.name || m.label || `角色 ${idx + 1}`),
+              x,
+              y,
+              facing,
+              color: m.color || ACTOR_COLORS[idx % ACTOR_COLORS.length],
+              previewUrl: m.previewUrl || matchedAsset?.previewUrl,
+            };
+          })
+        : [];
+
+    const hydratedSubCuts: DeckSubCut[] =
+      Array.isArray(existing.subCuts) && existing.subCuts.length > 0
+        ? existing.subCuts.map((c: any, idx: number) => {
+            const dlg = String(c.dialogue ?? c.dialogueText ?? '').trim();
+            const spk = String(c.speaker ?? c.dialogueSpeaker ?? '').trim();
+            return {
+              id: String(c.id || `cut_${shot.id}_${idx + 1}`),
+              durationSec: Number(c.durationSec) || Number(shot.durationSec) || 3.5,
+              framing: String(c.framing || shot.framing || '中景'),
+              cameraMove: String(c.cameraMove || shot.cameraMove || '缓推'),
+              action: String(c.action ?? c.actionPrompt ?? shot.visualPrompt ?? ''),
+              hasDialogue: typeof c.hasDialogue === 'boolean' ? c.hasDialogue : Boolean(dlg),
+              speaker: spk,
+              emotion: String(c.emotion ?? c.dialogueEmotion ?? ''),
+              dialogue: dlg,
+            };
+          })
+        : [createSubCutFromShot(shot)];
+
+    const derivedOptical: OpticalStackConfig = {
+      ...DEFAULT_OPTICAL_STACK,
+      ...(shot.cinemaSpecs?.cameraId ? { cameraBody: shot.cinemaSpecs.cameraId } : {}),
+      ...(shot.cinemaSpecs?.lensId ? { focalLength: shot.cinemaSpecs.lensId } : {}),
+      ...(shot.cinemaSpecs?.apertureId ? { aperture: shot.cinemaSpecs.apertureId } : {}),
+      ...(shot.cinemaSpecs?.lightingId ? { lightingMood: shot.cinemaSpecs.lightingId } : {}),
+      ...(existing.optical || {}),
+    };
+
     return {
       stylePreset: existing.stylePreset || STYLE_PRESETS[0],
-      optical: existing.optical ? { ...DEFAULT_OPTICAL_STACK, ...existing.optical } : { ...DEFAULT_OPTICAL_STACK },
+      optical: derivedOptical,
       continuityMode: existing.continuityMode || 'none',
       genWorkflow: existing.genWorkflow || 'direct_video',
       aspectRatio: existing.aspectRatio || defaultAspectRatio,
       videoMode: existing.videoMode || 'reference-to-video',
       ingredients: Array.isArray(existing.ingredients) ? existing.ingredients : [],
       blocking: {
-        enabled: existing.blocking?.enabled ?? true,
-        description: existing.blocking?.description ?? '',
-        snapshotUrl: existing.blocking?.snapshotUrl,
+        enabled: rawBlocking.enabled ?? true,
+        description: String(rawBlocking.description ?? rawBlocking.prose ?? ''),
+        snapshotUrl: rawBlocking.snapshotUrl,
         camera: {
-          x: existing.blocking?.camera?.x ?? 50,
-          y: existing.blocking?.camera?.y ?? 82,
-          angle: existing.blocking?.camera?.angle ?? -90,
-          lens: normalizeLens(existing.blocking?.camera?.lens),
-          move: existing.blocking?.camera?.move || normalizeCameraMove(shot.cameraMove),
+          x: rawBlocking.camera?.x != null ? (rawBlocking.camera.x <= 1.05 ? Math.round(rawBlocking.camera.x * 100) : rawBlocking.camera.x) : 50,
+          y: rawBlocking.camera?.y != null ? (rawBlocking.camera.y <= 1.05 ? Math.round(rawBlocking.camera.y * 100) : rawBlocking.camera.y) : 82,
+          angle: rawBlocking.camera?.angle ?? -90,
+          lens: normalizeLens(rawBlocking.camera?.lens || shot.cinemaSpecs?.lensId),
+          move: rawBlocking.camera?.move || normalizeCameraMove(shot.cameraMove),
         },
-        actors: Array.isArray(existing.blocking?.actors) ? existing.blocking.actors : [],
+        actors: hydratedActors,
       },
-      subCuts:
-        Array.isArray(existing.subCuts) && existing.subCuts.length > 0
-          ? existing.subCuts
-          : [createSubCutFromShot(shot)],
+      subCuts: hydratedSubCuts,
       takes,
       activeTakeId,
     };
@@ -706,22 +764,115 @@ export const StoryboardStudio: React.FC<Props> = ({
   const [statusNotice, setStatusNotice] = useState<string | null>(null);
 
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const nleFileInputRef = useRef<HTMLInputElement>(null);
   const addIngAnchorRef = useRef<HTMLDivElement>(null);
+  const [rebuildingSceneId, setRebuildingSceneId] = useState<string | null>(null);
+  const [auditingEpisode, setAuditingEpisode] = useState(false);
+  const [importingNle, setImportingNle] = useState(false);
+  const [auditDrawerOpen, setAuditDrawerOpen] = useState(false);
+  const [patchingAssetId, setPatchingAssetId] = useState<string | null>(null);
+  const [sandboxPatchPrompt, setSandboxPatchPrompt] = useState<{
+    ingId: string;
+    asset: AssetCard;
+    outfitId?: string;
+  } | null>(null);
+
   const saveTimerRef = useRef<number | null>(null);
   const pendingSaveRef = useRef<{ shotId: string; patch: Partial<Shot> } | null>(null);
 
-  // Scene groups for top filter pills & bottom filmstrip
+  // Scene groups for top filter pills & bottom filmstrip (backed by first-class episode.scenes)
   const sceneGroups = useMemo(() => {
-    const map = new Map<string, { scene: string; shots: Shot[]; totalSec: number }>();
+    const scenesList = Array.isArray(episode.scenes) ? episode.scenes : [];
+    const sceneById = new Map(scenesList.map((sc) => [sc.id, sc]));
+    const map = new Map<
+      string,
+      {
+        scene: string;
+        sceneId: string;
+        sceneCode: string;
+        scriptDirty: boolean;
+        shotStatus: string;
+        lastError: string;
+        shots: Shot[];
+        totalSec: number;
+      }
+    >();
+
+    // Seed groups from first-class scenes so empty/failed scenes still show up for single-scene compile
+    for (const sc of scenesList) {
+      const label = `${sc.sceneCode} · ${sc.location}`;
+      map.set(sc.id, {
+        scene: label,
+        sceneId: sc.id,
+        sceneCode: sc.sceneCode,
+        scriptDirty: Boolean(sc.scriptDirty),
+        shotStatus: sc.shotStatus || 'empty',
+        lastError: sc.lastError || '',
+        shots: [],
+        totalSec: 0,
+      });
+    }
+
     for (const shot of episode.shots) {
-      const key = (shot.scene || '').trim() || '未分组';
-      const entry = map.get(key) || { scene: key, shots: [], totalSec: 0 };
+      const matchedScene = shot.sceneId ? sceneById.get(shot.sceneId) : null;
+      const key = matchedScene ? matchedScene.id : (shot.scene || '').trim() || '未分组';
+      const entry = map.get(key) || {
+        scene: (shot.scene || '').trim() || '未分组',
+        sceneId: shot.sceneId || '',
+        sceneCode: '',
+        scriptDirty: false,
+        shotStatus: 'ready',
+        lastError: '',
+        shots: [],
+        totalSec: 0,
+      };
       entry.shots.push(shot);
       entry.totalSec += Number(shot.durationSec || 0);
       map.set(key, entry);
     }
-    return Array.from(map.values());
-  }, [episode.shots]);
+
+    const list = Array.from(map.values());
+    // When shots exist, hide purely empty unmatched groups unless they are dirty/failed or no shots exist
+    return list.filter((g) => g.shots.length > 0 || g.scriptDirty || g.shotStatus === 'failed' || episode.shots.length === 0);
+  }, [episode.shots, episode.scenes]);
+
+  const handleCompileSingleScene = async (sceneId: string, sceneLabel?: string) => {
+    if (!sceneId || rebuildingSceneId) return;
+    setRebuildingSceneId(sceneId);
+    setStatusNotice(`正在精拆场次「${sceneLabel || sceneId}」并核对原剧本台词…`);
+    try {
+      const res = await api.compileStoryboardScene({
+        episodeId: episode.id,
+        sceneId,
+        syncToCanvas: true,
+      });
+      if (res.state && onWorkspaceUpdated) onWorkspaceUpdated(res.state);
+      if (!res.ok) {
+        setStatusNotice(`场次「${sceneLabel || sceneId}」拆镜失败：${res.error || '请检查模型配置后重试'}`);
+      } else {
+        setStatusNotice(res.summary || `场次「${sceneLabel || sceneId}」已重拆完成`);
+        onToast?.(res.summary || `场次 ${res.sceneCode} 拆镜完成`);
+      }
+    } catch (err: any) {
+      setStatusNotice(`单场拆镜异常：${err?.message || '网络错误'}`);
+    } finally {
+      setRebuildingSceneId(null);
+    }
+  };
+
+  const handleAuditStoryboard = async () => {
+    if (auditingEpisode) return;
+    setAuditingEpisode(true);
+    try {
+      const res = await api.auditStoryboardEpisode({ episodeId: episode.id });
+      if (res.state && onWorkspaceUpdated) onWorkspaceUpdated(res.state);
+      if (res.summary) setStatusNotice(res.summary);
+    } catch (err: any) {
+      setStatusNotice(`体检失败：${err?.message || '请求异常'}`);
+    } finally {
+      setAuditingEpisode(false);
+    }
+  };
 
   // Reset filter if current scene no longer exists
   useEffect(() => {
@@ -732,10 +883,12 @@ export const StoryboardStudio: React.FC<Props> = ({
 
   const visibleShots = useMemo(() => {
     if (activeSceneFilter === 'ALL') return episode.shots;
+    const grp = sceneGroups.find((g) => g.scene === activeSceneFilter);
+    if (grp) return grp.shots;
     return episode.shots.filter(
       (s) => ((s.scene || '').trim() || '未分组') === activeSceneFilter
     );
-  }, [episode.shots, activeSceneFilter]);
+  }, [episode.shots, activeSceneFilter, sceneGroups]);
 
   const selectedShot = useMemo(() => {
     const exact = visibleShots.find((s) => s.id === selectedShotId);
@@ -1100,6 +1253,109 @@ export const StoryboardStudio: React.FC<Props> = ({
     setAddIngOpen(false);
   };
 
+  const handleImportNleFile = async (file: File) => {
+    setImportingNle(true);
+    try {
+      const content = await file.text();
+      const res = await api.importNleTimeline({
+        episodeId: episode.id,
+        fileName: file.name,
+        content,
+      });
+      if (!res.ok) {
+        setStatusNotice(`粗剪时间线导入失败：${res.error || '无法解析文件'}`);
+        onToast?.(res.error || '粗剪导入失败');
+        return;
+      }
+      if (res.state) onWorkspaceUpdated?.(res.state);
+      const msg = `已导入粗剪 ${file.name}（${res.importedCount || 0} 条实拍片段）`;
+      setStatusNotice(msg);
+      onToast?.(msg);
+    } catch (err: any) {
+      setStatusNotice(`粗剪导入异常：${err?.message || '未知错误'}`);
+    } finally {
+      setImportingNle(false);
+    }
+  };
+
+  const handleSelectIngredientOutfit = (
+    ing: DeckIngredient,
+    matchedAsset: AssetCard,
+    nextOutfitId: string
+  ) => {
+    if (!selectedShot || !deckDraft) return;
+    const outfit = (matchedAsset.outfitVariants || []).find((o) => o.id === nextOutfitId);
+    const nextPreviewUrl = outfit?.previewUrl || matchedAsset.previewUrl || ing.previewUrl;
+    const nextVariant = outfit ? outfit.name : '';
+    const nextMap: Record<string, string> = {
+      ...(selectedShot.selectedOutfitByAssetId || {}),
+    };
+    if (nextOutfitId) {
+      nextMap[matchedAsset.id] = nextOutfitId;
+    } else {
+      delete nextMap[matchedAsset.id];
+    }
+    const nextIngredients = deckDraft.ingredients.map((i) =>
+      i.id === ing.id ? { ...i, previewUrl: nextPreviewUrl, variant: nextVariant } : i
+    );
+    persistDeck(
+      { ...deckDraft, ingredients: nextIngredients },
+      { immediate: true, extraPatch: { selectedOutfitByAssetId: nextMap } }
+    );
+    setStatusNotice(
+      outfit
+        ? `已将本镜「${matchedAsset.name}」切换为造型「${outfit.name}」`
+        : `已将本镜「${matchedAsset.name}」恢复为默认主装`
+    );
+  };
+
+  const handleQuickPatchAssetPortrait = async (
+    ingId: string,
+    matchedAsset: AssetCard,
+    outfitId?: string,
+    sandboxMode?: boolean
+  ) => {
+    setPatchingAssetId(matchedAsset.id);
+    try {
+      const res = await api.generateAssetPortrait({
+        assetId: matchedAsset.id,
+        outfitId,
+        sandboxMode,
+      });
+      if (!res.ok) {
+        if (res.needsProviderConfig) {
+          setSandboxPatchPrompt({ ingId, asset: matchedAsset, outfitId });
+          setStatusNotice(`未配置生图 API Key，可点击下方「$0 沙盒补图」为 ${matchedAsset.name} 生成定妆图`);
+          return;
+        }
+        setStatusNotice(res.errors?.[0] || res.note || '补图失败');
+        return;
+      }
+      setSandboxPatchPrompt(null);
+      if (res.state) onWorkspaceUpdated?.(res.state);
+      const updatedAsset = res.state?.assets?.find((a) => a.id === matchedAsset.id);
+      const updatedOutfit = outfitId
+        ? updatedAsset?.outfitVariants?.find((o) => o.id === outfitId)
+        : undefined;
+      const previewUrl = updatedOutfit?.previewUrl || updatedAsset?.previewUrl;
+      if (previewUrl && deckDraft) {
+        const nextIngredients = deckDraft.ingredients.map((i) =>
+          i.id === ingId || i.assetId === matchedAsset.id ? { ...i, previewUrl } : i
+        );
+        persistDeck({ ...deckDraft, ingredients: nextIngredients }, { immediate: true });
+      }
+      const msg = sandboxMode
+        ? `已用 $0 沙盒为「${matchedAsset.name}」补齐定妆参考图`
+        : `已为「${matchedAsset.name}」生成定妆参考图`;
+      setStatusNotice(msg);
+      onToast?.(msg);
+    } catch (err: any) {
+      setStatusNotice(`补图失败：${err?.message || '未知错误'}`);
+    } finally {
+      setPatchingAssetId(null);
+    }
+  };
+
   const handleUpdateIngredient = (
     ingId: string,
     patch: Partial<DeckIngredient>,
@@ -1110,6 +1366,17 @@ export const StoryboardStudio: React.FC<Props> = ({
       i.id === ingId ? { ...i, ...patch } : i
     );
     persistDeck({ ...deckDraft, ingredients: nextIngredients }, { immediate });
+    // Sync off-screen / speaking toggles onto canonical Shot fields for assetReferenceResolver & lipSync
+    if (selectedShot && (patch.onScreen !== undefined || patch.speaking !== undefined)) {
+      const visualDisabledAssetIds = nextIngredients
+        .filter((i) => i.assetId && i.kind !== 'voice' && !i.onScreen)
+        .map((i) => String(i.assetId));
+      const anyOnScreenSpeaker = nextIngredients.some((i) => i.speaking && i.onScreen);
+      void onUpdateShot(selectedShot.id, {
+        visualDisabledAssetIds,
+        ...(patch.speaking !== undefined ? { lipSync: anyOnScreenSpeaker } : {}),
+      });
+    }
   };
 
   const handleRemoveIngredient = (ingId: string) => {
@@ -1585,22 +1852,44 @@ export const StoryboardStudio: React.FC<Props> = ({
                   setGeneratingFromScript(false);
                 }
               }}
-              title="基于当前集剧本自动拆解并生成分镜镜头组"
+              title="从当前剧本生成分镜"
             >
               <Wand2 size={12} />
-              {generatingFromScript ? '拆镜生成中…' : '从剧本生成分镜'}
+              {generatingFromScript ? '拆镜中…' : '剧本拆镜'}
             </button>
           )}
+
+          <input
+            ref={nleFileInputRef}
+            type="file"
+            accept=".otio,.fcpxml,.xml,.json"
+            style={{ display: 'none' }}
+            onChange={(e) => {
+              const f = e.target.files?.[0];
+              if (f) void handleImportNleFile(f);
+              e.target.value = '';
+            }}
+          />
+          <button
+            type="button"
+            className="btn btn-sm"
+            disabled={importingNle}
+            onClick={() => nleFileInputRef.current?.click()}
+            title="导入 .otio / .fcpxml 粗剪时间线"
+          >
+            <Upload size={12} />
+            {importingNle ? '导入中…' : '导入粗剪'}
+          </button>
 
           <button
             type="button"
             className="btn btn-sm"
             disabled={!selectedShot || !deckDraft}
             onClick={handleSmartBindAssets}
-            title="自动扫描站位、切镜描述与台词说话人，一键绑定出镜/说话资产"
+            title="自动匹配并绑定本镜资产"
           >
             <Wand2 size={12} />
-            智能绑定资产
+            绑定资产
           </button>
 
           <button
@@ -1610,7 +1899,7 @@ export const StoryboardStudio: React.FC<Props> = ({
             onClick={() => void handleCreateShotClick()}
           >
             <Plus size={12} />
-            {creatingShot ? '创建中…' : '新建镜头组'}
+            {creatingShot ? '创建中…' : '新建镜头'}
           </button>
 
           <button
@@ -1618,10 +1907,10 @@ export const StoryboardStudio: React.FC<Props> = ({
             className="btn btn-sm"
             disabled={!hasShots || batchRunning}
             onClick={() => void handleBatchGenerate('image')}
-            title="Popcorn 两阶段第 1 步：批量并发出关键静帧（自动注入 @资产多图参考，跳过 locked）"
+            title="批量生成关键静帧（跳过已锁定镜头）"
           >
             <ImagePlus size={12} />
-            {batchRunning ? '执行中…' : '批量出关键帧'}
+            {batchRunning ? '执行中…' : '出关键帧'}
           </button>
 
           <button
@@ -1629,13 +1918,287 @@ export const StoryboardStudio: React.FC<Props> = ({
             className="btn btn-sm btn-primary"
             disabled={!hasShots || batchRunning}
             onClick={() => void handleBatchGenerate('video')}
-            title="Popcorn 两阶段第 2 步：将关键帧批量并发转视频（自动带入首帧 + DoP 运镜指令，跳过 locked）"
+            title="将关键帧批量转为视频（跳过已锁定镜头）"
           >
             <Sparkles size={12} />
-            {batchRunning ? '执行中…' : '批量转视频'}
+            {batchRunning ? '执行中…' : '批量视频'}
           </button>
         </div>
       </header>
+
+      {/* Compact Storyboard Audit & Coverage Bar (Dialogue Grounding + Hard/Soft Gates + Skills) */}
+      {(episode.storyboardAudit || (episode.scenes && episode.scenes.length > 0)) && hasShots && (() => {
+        const shotAuditRows = episode.shots.flatMap((s) =>
+          (s.auditIssues || []).map((iss, idx) => ({
+            key: `${s.id}-${iss.code}-${idx}`,
+            shotId: s.id,
+            shotCode: s.code,
+            shotTitle: s.title,
+            sceneId: s.sceneId,
+            scene: s.scene,
+            severity: iss.severity,
+            code: iss.code,
+            message: iss.message,
+          }))
+        );
+        const totalAuditItems =
+          (episode.storyboardAudit?.missingDialogues?.length || 0) +
+          (episode.storyboardAudit?.failedScenes?.length || 0) +
+          shotAuditRows.length;
+        return (
+          <div
+            style={{
+              borderBottom: '1px solid var(--border-hairline)',
+              background: 'var(--bg-surface-2)',
+              flexShrink: 0,
+            }}
+          >
+            <div
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                gap: 10,
+                padding: '5px 14px',
+                fontSize: 11.5,
+                flexWrap: 'wrap',
+              }}
+            >
+              <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+                {episode.storyboardAudit ? (
+                  <>
+                    <span
+                      className="mono"
+                      style={{
+                        fontWeight: 700,
+                        color:
+                          episode.storyboardAudit.missingDialogues.length === 0
+                            ? '#34d399'
+                            : '#ff6961',
+                      }}
+                    >
+                      台词覆盖 {episode.storyboardAudit.coveredDialogues}/{episode.storyboardAudit.totalDialogues} (
+                      {Math.round(episode.storyboardAudit.dialogueCoverageRate * 100)}%)
+                    </span>
+                    <button
+                      type="button"
+                      className="btn btn-sm btn-ghost mono"
+                      style={{
+                        height: 22,
+                        fontSize: 11,
+                        padding: '0 7px',
+                        color:
+                          episode.storyboardAudit.hardIssueCount > 0 ? '#ff6961' : 'var(--ink-secondary)',
+                      }}
+                      onClick={() => setAuditDrawerOpen((v) => !v)}
+                      title="展开查看全部硬伤、软建议与漏词定位"
+                    >
+                      硬伤 {episode.storyboardAudit.hardIssueCount} · 软建议 {episode.storyboardAudit.softIssueCount}
+                      {auditDrawerOpen ? <ChevronUp size={11} /> : <ChevronDown size={11} />}
+                    </button>
+                    {episode.storyboardAudit.missingDialogues.length > 0 && (
+                      <button
+                        type="button"
+                        className="btn btn-sm"
+                        style={{
+                          height: 22,
+                          fontSize: 11,
+                          padding: '0 8px',
+                          borderColor: 'rgba(255, 69, 58, 0.4)',
+                          color: '#ff6961',
+                        }}
+                        disabled={Boolean(rebuildingSceneId)}
+                        onClick={() => {
+                          const firstMiss = episode.storyboardAudit?.missingDialogues?.[0];
+                          if (firstMiss?.sceneId) {
+                            void handleCompileSingleScene(firstMiss.sceneId, firstMiss.sceneCode);
+                          }
+                        }}
+                        title={`漏拍 ${episode.storyboardAudit.missingDialogues[0]?.dialogueId}：${episode.storyboardAudit.missingDialogues[0]?.text}`}
+                      >
+                        漏词 {episode.storyboardAudit.missingDialogues.length} 句 · 重拆该场
+                      </button>
+                    )}
+                    {episode.storyboardAudit.appliedSkills && episode.storyboardAudit.appliedSkills.length > 0 && (
+                      <span style={{ color: 'var(--ink-tertiary)' }}>
+                        Skill: {episode.storyboardAudit.appliedSkills.map((s) => s.title).slice(0, 3).join(' + ')}
+                      </span>
+                    )}
+                  </>
+                ) : (
+                  <span style={{ color: 'var(--ink-tertiary)' }}>
+                    已切分 {episode.scenes?.length || 0} 个场次 · 点击右侧「确定性体检」核对对白覆盖与节奏门禁
+                  </span>
+                )}
+              </div>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                {episode.storyboardAudit && totalAuditItems > 0 && (
+                  <button
+                    type="button"
+                    className="btn btn-sm btn-ghost"
+                    style={{ height: 22, fontSize: 11, padding: '0 8px' }}
+                    onClick={() => setAuditDrawerOpen((v) => !v)}
+                  >
+                    {auditDrawerOpen ? '收起问题清单' : `查看 ${totalAuditItems} 项问题`}
+                  </button>
+                )}
+                <button
+                  type="button"
+                  className="btn btn-sm btn-ghost"
+                  style={{ height: 22, fontSize: 11, padding: '0 8px' }}
+                  disabled={auditingEpisode}
+                  onClick={() => void handleAuditStoryboard()}
+                >
+                  {auditingEpisode ? '体检中…' : '确定性体检'}
+                </button>
+              </div>
+            </div>
+
+            {auditDrawerOpen && episode.storyboardAudit && (
+              <div
+                style={{
+                  borderTop: '1px solid var(--border-hairline)',
+                  padding: '8px 14px 10px',
+                  maxHeight: 210,
+                  overflowY: 'auto',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: 6,
+                  fontSize: 11.5,
+                  background: 'var(--bg-surface)',
+                }}
+              >
+                {totalAuditItems === 0 ? (
+                  <div style={{ color: '#34d399', fontWeight: 600 }}>
+                    全部对白已覆盖，未检出硬伤或软建议。
+                  </div>
+                ) : (
+                  <>
+                    {episode.storyboardAudit.missingDialogues.map((miss) => (
+                      <div
+                        key={`miss-${miss.dialogueId}`}
+                        style={{
+                          display: 'flex',
+                          alignItems: 'center',
+                          justifyContent: 'space-between',
+                          gap: 8,
+                          padding: '5px 8px',
+                          borderRadius: 6,
+                          background: 'rgba(255, 69, 58, 0.08)',
+                          border: '1px solid rgba(255, 69, 58, 0.25)',
+                        }}
+                      >
+                        <div style={{ minWidth: 0 }}>
+                          <span
+                            className="mono"
+                            style={{ color: '#ff6961', fontWeight: 700, marginRight: 6 }}
+                          >
+                            [漏词 · {miss.sceneCode}]
+                          </span>
+                          <span>
+                            {miss.speaker ? `${miss.speaker}：` : ''}
+                            {miss.text}
+                          </span>
+                        </div>
+                        <button
+                          type="button"
+                          className="btn btn-sm"
+                          style={{ height: 22, fontSize: 11, flexShrink: 0 }}
+                          disabled={Boolean(rebuildingSceneId)}
+                          onClick={() => void handleCompileSingleScene(miss.sceneId, miss.sceneCode)}
+                        >
+                          重拆本场
+                        </button>
+                      </div>
+                    ))}
+                    {episode.storyboardAudit.failedScenes.map((fs) => (
+                      <div
+                        key={`fail-${fs.sceneId}`}
+                        style={{
+                          display: 'flex',
+                          alignItems: 'center',
+                          justifyContent: 'space-between',
+                          gap: 8,
+                          padding: '5px 8px',
+                          borderRadius: 6,
+                          background: 'rgba(255, 69, 58, 0.08)',
+                          border: '1px solid rgba(255, 69, 58, 0.25)',
+                        }}
+                      >
+                        <div style={{ minWidth: 0 }}>
+                          <span
+                            className="mono"
+                            style={{ color: '#ff6961', fontWeight: 700, marginRight: 6 }}
+                          >
+                            [拆场失败 · {fs.sceneCode}]
+                          </span>
+                          <span>{fs.error}</span>
+                        </div>
+                        <button
+                          type="button"
+                          className="btn btn-sm"
+                          style={{ height: 22, fontSize: 11, flexShrink: 0 }}
+                          disabled={Boolean(rebuildingSceneId)}
+                          onClick={() => void handleCompileSingleScene(fs.sceneId, fs.sceneCode)}
+                        >
+                          重试拆场
+                        </button>
+                      </div>
+                    ))}
+                    {shotAuditRows.map((row) => (
+                      <div
+                        key={row.key}
+                        style={{
+                          display: 'flex',
+                          alignItems: 'center',
+                          justifyContent: 'space-between',
+                          gap: 8,
+                          padding: '5px 8px',
+                          borderRadius: 6,
+                          background:
+                            row.severity === 'hard'
+                              ? 'rgba(255, 69, 58, 0.07)'
+                              : 'rgba(255, 159, 10, 0.08)',
+                          border:
+                            row.severity === 'hard'
+                              ? '1px solid rgba(255, 69, 58, 0.24)'
+                              : '1px solid rgba(255, 159, 10, 0.24)',
+                        }}
+                      >
+                        <div style={{ minWidth: 0 }}>
+                          <span
+                            className="mono"
+                            style={{
+                              fontWeight: 700,
+                              marginRight: 6,
+                              color: row.severity === 'hard' ? '#ff6961' : '#f59e0b',
+                            }}
+                          >
+                            [{row.severity === 'hard' ? '硬伤' : '软建议'} · {row.shotCode}]
+                          </span>
+                          <span>{row.message}</span>
+                        </div>
+                        <button
+                          type="button"
+                          className="btn btn-sm"
+                          style={{ height: 22, fontSize: 11, flexShrink: 0 }}
+                          onClick={() => {
+                            setActiveSceneFilter('ALL');
+                            onSelectShot(row.shotId);
+                            setViewMode('deck');
+                          }}
+                        >
+                          定位该镜
+                        </button>
+                      </div>
+                    ))}
+                  </>
+                )}
+              </div>
+            )}
+          </div>
+        );
+      })()}
 
       {/* Floating Status Toast */}
       {statusNotice && (
@@ -1662,18 +2225,17 @@ export const StoryboardStudio: React.FC<Props> = ({
               <Clapperboard size={24} />
             </div>
             <div>
-              <div style={{ fontWeight: 700, fontSize: 16 }}>
+              <div style={{ fontWeight: 650, fontSize: 15.5 }}>
                 {episode.title || `${episode.code} 分镜台`}
               </div>
               <p
                 style={{
-                  margin: '6px 0 0',
-                  fontSize: 13,
+                  margin: '5px 0 0',
+                  fontSize: 12.5,
                   color: 'var(--ink-secondary)',
-                  lineHeight: 1.6,
                 }}
               >
-                用关联素材锁定角色/商品与配音，用 2D 站位板精准排布空间轴线，以一镜多切编排镜头组。新建首个镜头组，或直接导入无限画布已有素材。
+                从剧本生成分镜、新建镜头，或导入粗剪时间线开始编排。
               </p>
             </div>
             <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap', justifyContent: 'center' }}>
@@ -1705,6 +2267,15 @@ export const StoryboardStudio: React.FC<Props> = ({
                 <Plus size={14} />
                 {creatingShot ? '创建中…' : '新建首个镜头组'}
               </button>
+              <button
+                type="button"
+                className="btn"
+                disabled={importingNle}
+                onClick={() => nleFileInputRef.current?.click()}
+              >
+                <Upload size={13} />
+                {importingNle ? '导入中…' : '导入粗剪时间线 (.otio/.fcpxml)'}
+              </button>
               {importableCanvasNodes.length > 0 && (
                 <button
                   type="button"
@@ -1730,7 +2301,8 @@ export const StoryboardStudio: React.FC<Props> = ({
       ) : viewMode === 'list' ? (
         /* ── List Outline View ──────────────────────────────────────────── */
         <div className="dd-list-wrap">
-          <div className="surface-card" style={{ overflowX: 'auto' }}>
+          <div className="surface-card" style={{ flexShrink: 0 }}>
+            <div style={{ overflowX: 'auto' }}>
             <table className="apple-table">
               <thead>
                 <tr>
@@ -1843,6 +2415,7 @@ export const StoryboardStudio: React.FC<Props> = ({
                 })}
               </tbody>
             </table>
+            </div>
           </div>
         </div>
       ) : selectedShot && deckDraft ? (
@@ -2114,6 +2687,15 @@ export const StoryboardStudio: React.FC<Props> = ({
                   ) : (
                     deckDraft.ingredients.map((ing) => {
                       const matchedAsset = assets.find((a) => a.id === ing.assetId);
+                      const selectedOutfitId =
+                        matchedAsset && selectedShot?.selectedOutfitByAssetId
+                          ? selectedShot.selectedOutfitByAssetId[matchedAsset.id]
+                          : undefined;
+                      const selectedOutfit = selectedOutfitId
+                        ? (matchedAsset?.outfitVariants || []).find((o) => o.id === selectedOutfitId)
+                        : undefined;
+                      const effectivePreviewUrl =
+                        selectedOutfit?.previewUrl || ing.previewUrl || matchedAsset?.previewUrl;
                       const isAnchor =
                         ing.kind === 'last_frame' || ing.kind === 'blocking_frame';
                       const datalistId = matchedAsset?.outfits?.length
@@ -2135,11 +2717,11 @@ export const StoryboardStudio: React.FC<Props> = ({
                           </button>
 
                           <div className="dd-ing-thumb">
-                            {ing.previewUrl ? (
-                              isVideoUrl(ing.previewUrl) ? (
-                                <video src={ing.previewUrl} muted playsInline />
+                            {effectivePreviewUrl ? (
+                              isVideoUrl(effectivePreviewUrl) ? (
+                                <video src={effectivePreviewUrl} muted playsInline />
                               ) : (
-                                <img src={ing.previewUrl} alt={ing.name} />
+                                <img src={effectivePreviewUrl} alt={ing.name} />
                               )
                             ) : ing.kind === 'voice' ? (
                               <Volume2 size={20} color="var(--status-locked)" />
@@ -2149,27 +2731,101 @@ export const StoryboardStudio: React.FC<Props> = ({
                               <ImageIcon size={18} />
                             )}
                             <span className="dd-ing-kind-tag">{KIND_LABELS[ing.kind]}</span>
+                            {!effectivePreviewUrl && ing.kind !== 'voice' && !isAnchor && (
+                              matchedAsset ? (
+                                <button
+                                  type="button"
+                                  disabled={patchingAssetId === matchedAsset.id}
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    void handleQuickPatchAssetPortrait(
+                                      ing.id,
+                                      matchedAsset,
+                                      selectedShot?.selectedOutfitByAssetId?.[matchedAsset.id]
+                                    );
+                                  }}
+                                  style={{
+                                    position: 'absolute',
+                                    top: 4,
+                                    left: 4,
+                                    fontSize: 9.5,
+                                    fontWeight: 700,
+                                    padding: '2px 6px',
+                                    borderRadius: 4,
+                                    border: 'none',
+                                    cursor: 'pointer',
+                                    background: 'rgba(255, 69, 58, 0.9)',
+                                    color: '#fff',
+                                  }}
+                                  title="点击直接生成定妆图，立即补齐该资产送模参考图"
+                                >
+                                  {patchingAssetId === matchedAsset.id ? '生成中…' : '无图 · 补图'}
+                                </button>
+                              ) : (
+                                <span
+                                  style={{
+                                    position: 'absolute',
+                                    top: 4,
+                                    left: 4,
+                                    fontSize: 9.5,
+                                    fontWeight: 700,
+                                    padding: '1px 5px',
+                                    borderRadius: 4,
+                                    background: 'rgba(255, 69, 58, 0.86)',
+                                    color: '#fff',
+                                  }}
+                                  title="该关联资产暂无参考图，请前往资产库上传或生成定妆图"
+                                >
+                                  无图
+                                </span>
+                              )
+                            )}
                           </div>
 
                           <div className="dd-ing-name" title={ing.name}>
                             {ing.name}
                           </div>
 
-                          <input
-                            className="dd-ing-variant"
-                            list={datalistId}
-                            value={ing.variant || ''}
-                            placeholder={
-                              ing.kind === 'voice'
-                                ? '音色/情绪备注…'
-                                : isAnchor
-                                  ? '连续性备注…'
-                                  : '造型/服饰变体…'
-                            }
-                            onChange={(e) =>
-                              handleUpdateIngredient(ing.id, { variant: e.target.value }, false)
-                            }
-                          />
+                          {matchedAsset?.outfitVariants && matchedAsset.outfitVariants.length > 0 ? (
+                            <select
+                              className="dd-ing-variant"
+                              aria-label={`${ing.name} 造型选择`}
+                              value={
+                                (selectedShot?.selectedOutfitByAssetId &&
+                                  selectedShot.selectedOutfitByAssetId[matchedAsset.id]) ||
+                                ''
+                              }
+                              onChange={(e) =>
+                                handleSelectIngredientOutfit(ing, matchedAsset, e.target.value)
+                              }
+                            >
+                              <option value="">默认主装 ({matchedAsset.name})</option>
+                              {matchedAsset.outfitVariants.map((ov) => (
+                                <option key={ov.id} value={ov.id}>
+                                  {ov.name}
+                                  {ov.sceneCodes && ov.sceneCodes.length > 0
+                                    ? ` · ${ov.sceneCodes.slice(0, 2).join('/')}`
+                                    : ''}
+                                </option>
+                              ))}
+                            </select>
+                          ) : (
+                            <input
+                              className="dd-ing-variant"
+                              list={datalistId}
+                              value={ing.variant || ''}
+                              placeholder={
+                                ing.kind === 'voice'
+                                  ? '音色/情绪备注…'
+                                  : isAnchor
+                                    ? '连续性备注…'
+                                    : '造型/服饰变体…'
+                              }
+                              onChange={(e) =>
+                                handleUpdateIngredient(ing.id, { variant: e.target.value }, false)
+                              }
+                            />
+                          )}
                           {datalistId && matchedAsset?.outfits && (
                             <datalist id={datalistId}>
                               {matchedAsset.outfits.map((outfit) => (
@@ -2209,6 +2865,179 @@ export const StoryboardStudio: React.FC<Props> = ({
                     })
                   )}
                 </div>
+
+                {/* Explicit opt-in $0 sandbox fallback prompt when patching missing portrait */}
+                {sandboxPatchPrompt && (
+                  <div
+                    style={{
+                      marginTop: 8,
+                      padding: '7px 10px',
+                      borderRadius: 8,
+                      background: 'rgba(245, 158, 11, 0.1)',
+                      border: '1px solid rgba(245, 158, 11, 0.35)',
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'space-between',
+                      gap: 8,
+                      fontSize: 11.5,
+                      flexWrap: 'wrap',
+                    }}
+                  >
+                    <span>
+                      尚未配置生图模型 API Key，可先用 <strong>$0 沙盒模式</strong> 为「
+                      {sandboxPatchPrompt.asset.name}」生成本地定妆图以验证送模队列。
+                    </span>
+                    <div style={{ display: 'flex', gap: 6 }}>
+                      <button
+                        type="button"
+                        className="btn btn-sm btn-primary"
+                        style={{ height: 24, fontSize: 11 }}
+                        disabled={patchingAssetId === sandboxPatchPrompt.asset.id}
+                        onClick={() =>
+                          void handleQuickPatchAssetPortrait(
+                            sandboxPatchPrompt.ingId,
+                            sandboxPatchPrompt.asset,
+                            sandboxPatchPrompt.outfitId,
+                            true
+                          )
+                        }
+                      >
+                        $0 沙盒补图
+                      </button>
+                      <button
+                        type="button"
+                        className="btn btn-sm btn-ghost"
+                        style={{ height: 24, fontSize: 11 }}
+                        onClick={() => setSandboxPatchPrompt(null)}
+                      >
+                        取消
+                      </button>
+                    </div>
+                  </div>
+                )}
+
+                {/* WYSIWYG Actual Model Reference Queue Preview */}
+                {deckDraft.ingredients.length > 0 && (() => {
+                  const enriched = deckDraft.ingredients.map((ing) => {
+                    const matched = assets.find((a) => a.id === ing.assetId);
+                    const selOutfitId =
+                      matched && selectedShot?.selectedOutfitByAssetId
+                        ? selectedShot.selectedOutfitByAssetId[matched.id]
+                        : undefined;
+                    const selOutfit = selOutfitId
+                      ? (matched?.outfitVariants || []).find((o) => o.id === selOutfitId)
+                      : undefined;
+                    return {
+                      ...ing,
+                      previewUrl: selOutfit?.previewUrl || ing.previewUrl || matched?.previewUrl,
+                      variant: selOutfit?.name || ing.variant,
+                    };
+                  });
+                  const activeVisualRefs = enriched.filter(
+                    (i) => i.onScreen && i.kind !== 'voice' && Boolean(i.previewUrl)
+                  );
+                  const missingVisualRefs = enriched.filter(
+                    (i) => i.onScreen && i.kind !== 'voice' && !i.previewUrl
+                  );
+                  const offScreenRefs = enriched.filter(
+                    (i) => !i.onScreen && i.kind !== 'voice'
+                  );
+                  return (
+                    <div
+                      data-testid="wysiwyg-ref-queue"
+                      style={{
+                        marginTop: 8,
+                        padding: '6px 10px',
+                        borderRadius: 8,
+                        background: 'var(--bg-surface-2)',
+                        border: '1px solid var(--border-hairline)',
+                        display: 'flex',
+                        alignItems: 'center',
+                        gap: 8,
+                        flexWrap: 'wrap',
+                        fontSize: 11,
+                      }}
+                    >
+                      <span
+                        className="mono"
+                        style={{ fontWeight: 700, color: 'var(--ink-secondary)', flexShrink: 0 }}
+                        title="所见即所得：点击生图/生视频时，系统按此精确顺序将参考图发送给模型"
+                      >
+                        送模参考图队列 ({activeVisualRefs.length})
+                      </span>
+                      {activeVisualRefs.length === 0 ? (
+                        <span style={{ color: 'var(--ink-tertiary)' }}>
+                          暂无可送模的参考图（请为出镜资产补齐定妆图）
+                        </span>
+                      ) : (
+                        activeVisualRefs.map((refIng, idx) => (
+                          <span
+                            key={`q-${refIng.id}`}
+                            style={{
+                              display: 'inline-flex',
+                              alignItems: 'center',
+                              gap: 5,
+                              padding: '2px 7px 2px 3px',
+                              borderRadius: 999,
+                              background: 'var(--bg-surface)',
+                              border: '1px solid var(--border-subtle)',
+                              color: 'var(--ink-primary)',
+                            }}
+                          >
+                            <img
+                              src={refIng.previewUrl}
+                              alt={refIng.name}
+                              style={{
+                                width: 18,
+                                height: 18,
+                                borderRadius: '50%',
+                                objectFit: 'cover',
+                              }}
+                            />
+                            <span className="mono" style={{ fontSize: 10, color: 'var(--accent)' }}>
+                              #{idx + 1}
+                            </span>
+                            <span>
+                              {refIng.name}
+                              {refIng.variant ? `·${refIng.variant}` : ''}
+                            </span>
+                          </span>
+                        ))
+                      )}
+                      {missingVisualRefs.map((missIng) => (
+                        <span
+                          key={`q-miss-${missIng.id}`}
+                          style={{
+                            display: 'inline-flex',
+                            alignItems: 'center',
+                            gap: 4,
+                            padding: '2px 7px',
+                            borderRadius: 999,
+                            background: 'rgba(245, 158, 11, 0.12)',
+                            border: '1px solid rgba(245, 158, 11, 0.35)',
+                            color: '#f59e0b',
+                          }}
+                        >
+                          ⚠ {missIng.name} 无图跳过
+                        </span>
+                      ))}
+                      {offScreenRefs.map((offIng) => (
+                        <span
+                          key={`q-off-${offIng.id}`}
+                          style={{
+                            padding: '2px 7px',
+                            borderRadius: 999,
+                            background: 'transparent',
+                            border: '1px dashed var(--border-subtle)',
+                            color: 'var(--ink-tertiary)',
+                          }}
+                        >
+                          不出镜跳过: {offIng.name}
+                        </span>
+                      ))}
+                    </div>
+                  );
+                })()}
               </div>
 
               {/* ── MODULE B: Opening Blocking + Interactive 2D Stage ──── */}
@@ -3336,9 +4165,61 @@ export const StoryboardStudio: React.FC<Props> = ({
             sceneGroups.map((group) => (
               <div key={group.scene} className="dd-film-group">
                 <div className="dd-film-group-head">
-                  <span>{group.scene}</span>
-                  <span className="dd-film-group-meta mono">
-                    {group.shots.length}镜 · {group.totalSec.toFixed(1)}s
+                  <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+                    <span>{group.scene}</span>
+                    {group.scriptDirty && (
+                      <span
+                        style={{
+                          fontSize: 9.5,
+                          padding: '1px 5px',
+                          borderRadius: 99,
+                          background: 'rgba(245, 166, 35, 0.2)',
+                          color: '#f5a623',
+                          fontWeight: 700,
+                        }}
+                        title="本场剧本已修改，建议重拆本场分镜"
+                      >
+                        已改
+                      </span>
+                    )}
+                    {group.shotStatus === 'failed' && (
+                      <span
+                        style={{
+                          fontSize: 9.5,
+                          padding: '1px 5px',
+                          borderRadius: 99,
+                          background: 'rgba(255, 69, 58, 0.2)',
+                          color: '#ff6961',
+                          fontWeight: 700,
+                        }}
+                        title={group.lastError || '本场拆镜失败，点击重拆重试'}
+                      >
+                        失败
+                      </span>
+                    )}
+                  </span>
+                  <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                    <span className="dd-film-group-meta mono">
+                      {group.shots.length}镜 · {group.totalSec.toFixed(1)}s
+                    </span>
+                    {group.sceneId && (
+                      <button
+                        type="button"
+                        className="btn btn-ghost"
+                        style={{
+                          height: 18,
+                          padding: '0 6px',
+                          fontSize: 10,
+                          borderRadius: 6,
+                          color: group.scriptDirty || group.shotStatus === 'failed' ? '#f5a623' : 'var(--ink-secondary)',
+                        }}
+                        disabled={Boolean(rebuildingSceneId)}
+                        onClick={() => void handleCompileSingleScene(group.sceneId, group.scene)}
+                        title="仅重拆本场未锁定分镜，不影响其他场次与已锁定镜头"
+                      >
+                        {rebuildingSceneId === group.sceneId ? '拆镜中…' : '重拆本场'}
+                      </button>
+                    )}
                   </span>
                 </div>
                 <div className="dd-film-cards">

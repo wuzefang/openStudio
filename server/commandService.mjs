@@ -50,6 +50,30 @@ import {
   extractAssetsFromScripts,
   generateStoryboardFromScript,
 } from './scriptPipeline.mjs';
+import {
+  compileAssetsPreview,
+  applyAssetCompilePreview,
+  mergeAssetEntities,
+} from './assetCompiler.mjs';
+import {
+  compileEpisodeStoryboard,
+  compileSceneStoryboard,
+} from './storyboardCompiler.mjs';
+import { auditEpisodeStoryboard } from './storyboardChecker.mjs';
+import { ensureEpisodeScenes } from './sceneModel.mjs';
+
+const ASSET_PREVIEW_CACHE = new Map();
+const MAX_ASSET_PREVIEW_CACHE = 20;
+
+function cacheAssetPreview(preview) {
+  if (!preview?.compileId) return;
+  ASSET_PREVIEW_CACHE.set(preview.compileId, preview);
+  while (ASSET_PREVIEW_CACHE.size > MAX_ASSET_PREVIEW_CACHE) {
+    const oldest = ASSET_PREVIEW_CACHE.keys().next().value;
+    if (oldest) ASSET_PREVIEW_CACHE.delete(oldest);
+    else break;
+  }
+}
 
 export const WORKSPACE_LENSES = Object.freeze([
   'free_canvas',
@@ -1258,6 +1282,130 @@ export const COMMAND_CATALOG = [
         syncToCanvas: { type: 'boolean', description: '是否同步生成/更新画布分镜工作流（默认 true）' },
         dryRun: { type: 'boolean', description: '设为 true 时仅返回编排计划预览，不改动任何数据' },
         expectedRevision: { type: 'number', description: '可选乐观锁版本号' },
+      },
+      required: [],
+    },
+  },
+  // =========================================================================
+  // 10. 外挂 Skill 驱动的工业级资产编译器 & 逐场分镜编译器 (Compiler 2.0)
+  // =========================================================================
+  {
+    name: 'asset_compile_preview',
+    category: 'assets',
+    stage: '多阶段资产编译预览',
+    mutates: false,
+    incursCost: false,
+    description: '运行 5 阶段外挂 Skill 资产编译器（Map -> 确定性 Merge/服装状态时间线 -> 按档 Enrich -> 硬门禁 & 并查集疑似重复/别名撞名/废条目扫描），返回可审核的 Preview Diff（不直接覆写资产库）。支持全剧、当前集或单集增量补丁。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        scope: { type: 'string', enum: ['episode', 'all', 'episode_patch'], description: '编译范围（默认 episode）' },
+        episodeId: { type: 'string', description: '指定目标集 ID（留空使用当前活跃集）' },
+        brain: { type: 'string', enum: ['auto', 'api', 'cli', 'offline'], description: '执行大脑（auto/api/cli/offline）' },
+      },
+      required: [],
+    },
+  },
+  {
+    name: 'asset_compile_apply',
+    category: 'assets',
+    stage: '应用资产编译结果',
+    mutates: true,
+    incursCost: false,
+    description: '将 asset_compile_preview 产出的编译预览安全落库，严格保护所有 locked 资产不被覆写，同时支持按审核结果勾选 acceptedIds、丢弃 droppedIds、执行疑似重复合并 approvedMerges，并同步全剧场次资产绑定。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        compileId: { type: 'string', description: 'asset_compile_preview 返回的 compileId' },
+        preview: { type: 'object', description: '可选直接传入完整 preview 对象' },
+        acceptedIds: { type: 'array', items: { type: 'string' }, description: '勾选接收的资产 ID（留空表示除 droppedIds 外全接收）' },
+        droppedIds: { type: 'array', items: { type: 'string' }, description: '丢弃的占位/噪音资产 ID 列表' },
+        approvedMerges: {
+          type: 'array',
+          items: {
+            type: 'object',
+            properties: {
+              targetId: { type: 'string' },
+              sourceIds: { type: 'array', items: { type: 'string' } },
+            },
+          },
+          description: '确认执行的同物/同人异名合并清单',
+        },
+        expectedRevision: { type: 'number', description: '可选乐观锁版本号' },
+      },
+      required: [],
+    },
+  },
+  {
+    name: 'asset_merge_entities',
+    category: 'assets',
+    stage: '合并重复资产并级联重写引用',
+    mutates: true,
+    incursCost: false,
+    description: '将 sourceIds 指向的同类型重复资产安全合并至 targetId，自动归并别名/服装变体/出场场次，并级联重写全剧分镜的 castIds 与 @旧名 -> @主名（严禁合并已锁定源资产）。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        targetId: { type: 'string', description: '保留的目标主资产 ID' },
+        sourceIds: { type: 'array', items: { type: 'string' }, description: '待合并并删除的源资产 ID 列表' },
+        expectedRevision: { type: 'number', description: '可选乐观锁版本号' },
+      },
+      required: ['targetId', 'sourceIds'],
+    },
+  },
+  {
+    name: 'storyboard_compile_episode',
+    category: 'storyboard',
+    stage: '整集逐场精拆编译',
+    mutates: true,
+    incursCost: false,
+    description: '按场次（Scene-by-Scene）逐场并发编译整集分镜：自动完成对白原文 Grounding、精准备料（完整 visualAnchor + 选定造型 + 状态时间线 + 节奏/方言 Skill）、超长场分片、确定性硬/软门禁与定向修复、Cinema Studio 光学参数落地与画布同步。严格保护 locked 镜头，绝不静默降级。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        episodeId: { type: 'string', description: '目标分集 ID（留空使用当前活跃集）' },
+        sceneIds: { type: 'array', items: { type: 'string' }, description: '可选仅编译指定场次 ID/场号列表' },
+        instruction: { type: 'string', description: '可选导演整体风格或节奏指令' },
+        brain: { type: 'string', enum: ['auto', 'api', 'cli', 'offline'], description: '执行大脑' },
+        dryRun: { type: 'boolean', description: '设为 true 仅预览拆镜与门禁结果不落库' },
+        syncToCanvas: { type: 'boolean', description: '是否同步更新画布分镜节点链（默认 true）' },
+        expectedRevision: { type: 'number', description: '可选乐观锁版本号' },
+      },
+      required: [],
+    },
+  },
+  {
+    name: 'storyboard_compile_scene',
+    category: 'storyboard',
+    stage: '单场精拆 / 重拆',
+    mutates: true,
+    incursCost: false,
+    description: '以单场（Scene）为原子单元精拆或重拆本场分镜：仅替换该场次下未锁定的镜头，完全不动其他场次与全部 locked 镜头；支持附带单场导演指令（如“这场加快节奏多给特写”）与 dryRun 预览。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        episodeId: { type: 'string', description: '目标分集 ID（留空使用当前活跃集）' },
+        sceneId: { type: 'string', description: '目标场次 ID 或场号（如 sc_ep01_01 或 1-1）' },
+        instruction: { type: 'string', description: '可选本场导演补充指令' },
+        brain: { type: 'string', enum: ['auto', 'api', 'cli', 'offline'], description: '执行大脑' },
+        dryRun: { type: 'boolean', description: '仅预览不落库' },
+        syncToCanvas: { type: 'boolean', description: '是否同步画布（默认 true）' },
+        expectedRevision: { type: 'number', description: '可选乐观锁版本号' },
+      },
+      required: ['sceneId'],
+    },
+  },
+  {
+    name: 'storyboard_audit_episode',
+    category: 'storyboard',
+    stage: '分镜确定性体检（零成本）',
+    mutates: false,
+    incursCost: false,
+    description: '零 LLM 成本运行当前分集全量确定性分镜体检：逐场核对原剧本对白覆盖率（精准列出漏拍台词 D 编号）、说话人一致性、画外音口型冲突、语速时长可行性、未知 @资产引用、内部代号泄漏与景别/碎镜节奏提醒。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        episodeId: { type: 'string', description: '目标分集 ID（留空使用当前活跃集）' },
       },
       required: [],
     },
@@ -2796,15 +2944,112 @@ export async function executeCommand(toolName, rawArgs = {}, ctx = {}) {
       let targetNodes = [];
       const skippedLocked = [];
 
-      if (args.runAll || !args.nodeId) {
+      const topoSortSubset = (subsetNodes) => {
+        const subsetIds = new Set(subsetNodes.map((n) => n.id));
+        const inDeg = new Map();
+        const adj = new Map();
+        for (const n of subsetNodes) {
+          inDeg.set(n.id, 0);
+          adj.set(n.id, []);
+        }
+        for (const e of ep.canvasEdges || []) {
+          if (subsetIds.has(e.from) && subsetIds.has(e.to)) {
+            adj.get(e.from).push(e.to);
+            inDeg.set(e.to, (inDeg.get(e.to) || 0) + 1);
+          }
+        }
+        const byId = new Map(subsetNodes.map((n) => [n.id, n]));
+        const queue = subsetNodes.filter((n) => (inDeg.get(n.id) || 0) === 0);
+        const ordered = [];
+        const visited = new Set();
+        while (queue.length > 0) {
+          const cur = queue.shift();
+          if (visited.has(cur.id)) continue;
+          visited.add(cur.id);
+          ordered.push(cur);
+          for (const nextId of adj.get(cur.id) || []) {
+            const d = (inDeg.get(nextId) || 1) - 1;
+            inDeg.set(nextId, d);
+            if (d <= 0 && !visited.has(nextId)) {
+              const nextNode = byId.get(nextId);
+              if (nextNode) queue.push(nextNode);
+            }
+          }
+        }
+        for (const n of subsetNodes) {
+          if (!visited.has(n.id)) ordered.push(n);
+        }
+        return ordered;
+      };
+
+      if (args.downstreamOf) {
+        const root = findTargetNode(ep, args.downstreamOf);
+        if (!root) return { ok: false, code: 'NOT_FOUND', error: `未找到起始节点: ${args.downstreamOf}` };
+        const byId = new Map((ep.canvasNodes || []).map((n) => [n.id, n]));
+        const adj = new Map();
+        for (const e of ep.canvasEdges || []) {
+          if (!adj.has(e.from)) adj.set(e.from, []);
+          adj.get(e.from).push(e.to);
+        }
+        const reachableIds = new Set();
+        const bfs = [root.id];
+        while (bfs.length > 0) {
+          const curId = bfs.shift();
+          if (reachableIds.has(curId)) continue;
+          reachableIds.add(curId);
+          for (const nxt of adj.get(curId) || []) {
+            if (!reachableIds.has(nxt)) bfs.push(nxt);
+          }
+        }
+        const rawSubset = [];
+        for (const id of reachableIds) {
+          const n = byId.get(id);
+          if (!n || !runnableTypes.has(n.type)) continue;
+          if (n.ownership === 'locked') {
+            skippedLocked.push({ id: n.id, title: n.title });
+            continue;
+          }
+          rawSubset.push(n);
+        }
+        targetNodes = topoSortSubset(rawSubset);
+        if (targetNodes.length === 0) {
+          return {
+            ok: false,
+            code: 'NO_RUNNABLE_NODES',
+            skippedLocked,
+            error: '该节点及下游分支没有可执行（非锁定）的节点。',
+          };
+        }
+      } else if (args.groupId) {
+        const rawSubset = [];
+        for (const n of ep.canvasNodes || []) {
+          if (n.groupId !== args.groupId || !runnableTypes.has(n.type)) continue;
+          if (n.ownership === 'locked') {
+            skippedLocked.push({ id: n.id, title: n.title });
+            continue;
+          }
+          rawSubset.push(n);
+        }
+        targetNodes = topoSortSubset(rawSubset);
+        if (targetNodes.length === 0) {
+          return {
+            ok: false,
+            code: 'NO_RUNNABLE_NODES',
+            skippedLocked,
+            error: '该分组内没有可执行的（非锁定）节点。',
+          };
+        }
+      } else if (args.runAll || !args.nodeId) {
+        const rawSubset = [];
         for (const n of ep.canvasNodes || []) {
           if (!runnableTypes.has(n.type)) continue;
           if (n.ownership === 'locked') {
             skippedLocked.push({ id: n.id, title: n.title });
             continue;
           }
-          targetNodes.push(n);
+          rawSubset.push(n);
         }
+        targetNodes = topoSortSubset(rawSubset);
         if (targetNodes.length === 0) {
           return {
             ok: false,
@@ -5595,6 +5840,177 @@ export async function executeCommand(toolName, rawArgs = {}, ctx = {}) {
         },
         touched
       );
+    }
+
+    case 'asset_compile_preview': {
+      const preview = await compileAssetsPreview({
+        state,
+        scope: ['all', 'episode_patch'].includes(args.scope) ? args.scope : 'episode',
+        episodeId: args.episodeId || ep?.id || '',
+        brain: args.brain || 'auto',
+        agentConfig: ctx.agentConfig || null,
+        cliAgentId: args.cliAgentId || '',
+        onProgress: ctx.onCompilerProgress || null,
+      });
+      if (!preview.ok) {
+        return { ...preview, code: 'ASSET_COMPILE_FAILED', revision: Number(state.revision || 0), actor };
+      }
+      cacheAssetPreview(preview);
+      return {
+        ...preview,
+        revision: Number(state.revision || 0),
+        actor,
+        summary: `资产编译预览完成（${preview.brainLabel}）：新增 ${preview.stats.addedCount}、更新 ${preview.stats.updatedCount}、跳过锁定 ${preview.stats.skippedLockedCount}、疑似提案 ${preview.stats.proposalCount} 条。`,
+      };
+    }
+
+    case 'asset_compile_apply': {
+      const preview = args.preview || (args.compileId ? ASSET_PREVIEW_CACHE.get(args.compileId) : null);
+      if (!preview) {
+        return {
+          ok: false,
+          code: 'PREVIEW_NOT_FOUND',
+          error: '未找到对应的资产编译预览（请先运行 asset_compile_preview 或直接传入 preview 对象）',
+          revision: Number(state.revision || 0),
+          actor,
+        };
+      }
+      ctx.pushUndo?.();
+      const applied = applyAssetCompilePreview({
+        state,
+        preview,
+        acceptedIds: Array.isArray(args.acceptedIds) ? args.acceptedIds : null,
+        droppedIds: Array.isArray(args.droppedIds) ? args.droppedIds : [],
+        approvedMerges: Array.isArray(args.approvedMerges) ? args.approvedMerges : [],
+      });
+      if (!applied.ok) {
+        return { ...applied, code: 'ASSET_APPLY_FAILED', revision: Number(state.revision || 0), actor };
+      }
+      if (args.compileId) ASSET_PREVIEW_CACHE.delete(args.compileId);
+      return commitMutation(
+        {
+          ...applied,
+          summary: `资产编译已落库：新增 ${applied.addedCount}、更新 ${applied.updatedCount}、合并 ${applied.mergedCount}、跳过锁定 ${applied.skippedLockedCount}（当前共 ${applied.totalAssets} 项资产）。`,
+        },
+        []
+      );
+    }
+
+    case 'asset_merge_entities': {
+      ctx.pushUndo?.();
+      const merged = mergeAssetEntities(state, {
+        targetId: String(args.targetId || ''),
+        sourceIds: Array.isArray(args.sourceIds) ? args.sourceIds.map(String) : [],
+      });
+      if (!merged.ok) {
+        return { ...merged, code: 'ASSET_MERGE_FAILED', revision: Number(state.revision || 0), actor };
+      }
+      return commitMutation(
+        {
+          ...merged,
+          summary: `已将 ${merged.mergedCount} 项重复资产合并至「${merged.targetName}」，级联更新了 ${merged.updatedShots} 个镜头引用。`,
+        },
+        []
+      );
+    }
+
+    case 'storyboard_compile_episode': {
+      const targetEp =
+        (args.episodeId && (state.episodes || []).find((e) => e.id === args.episodeId || e.code === args.episodeId)) ||
+        ep;
+      if (!targetEp) {
+        return { ok: false, code: 'EPISODE_NOT_FOUND', error: '未找到目标分集', revision: Number(state.revision || 0), actor };
+      }
+      const dryRun = Boolean(args.dryRun);
+      if (!dryRun) ctx.pushUndo?.();
+
+      const res = await compileEpisodeStoryboard({
+        state,
+        ep: targetEp,
+        sceneIds: Array.isArray(args.sceneIds) ? args.sceneIds : null,
+        instruction: String(args.instruction || ''),
+        brain: args.brain || 'auto',
+        agentConfig: ctx.agentConfig || null,
+        cliAgentId: args.cliAgentId || '',
+        dryRun,
+        syncToCanvas: args.syncToCanvas !== false,
+        onProgress: ctx.onCompilerProgress || null,
+      });
+
+      if (dryRun) {
+        return { ...res, revision: Number(state.revision || 0), actor };
+      }
+
+      const touched = (targetEp.canvasNodes || [])
+        .filter((n) => n.ownership !== 'locked' && (n.type === 'shot' || n.type === 'script'))
+        .map((n) => n.id);
+
+      return commitMutation(
+        {
+          ...res,
+          summary: `逐场分镜编译完成（${res.brainLabel}）：成功 ${res.succeededScenes}/${res.totalScenes} 场、共 ${res.totalShots} 镜，对白覆盖率 ${Math.round((res.audit?.dialogueCoverageRate ?? 1) * 100)}%。`,
+        },
+        touched
+      );
+    }
+
+    case 'storyboard_compile_scene': {
+      const targetEp =
+        (args.episodeId && (state.episodes || []).find((e) => e.id === args.episodeId || e.code === args.episodeId)) ||
+        ep;
+      if (!targetEp) {
+        return { ok: false, code: 'EPISODE_NOT_FOUND', error: '未找到目标分集', revision: Number(state.revision || 0), actor };
+      }
+      const dryRun = Boolean(args.dryRun);
+      if (!dryRun) ctx.pushUndo?.();
+
+      const res = await compileSceneStoryboard({
+        state,
+        ep: targetEp,
+        sceneId: String(args.sceneId || ''),
+        instruction: String(args.instruction || ''),
+        brain: args.brain || 'auto',
+        agentConfig: ctx.agentConfig || null,
+        cliAgentId: args.cliAgentId || '',
+        dryRun,
+        syncToCanvas: args.syncToCanvas !== false,
+      });
+      if (!res.ok) {
+        return { ...res, code: 'SCENE_COMPILE_FAILED', revision: Number(state.revision || 0), actor };
+      }
+      if (dryRun) {
+        return { ...res, revision: Number(state.revision || 0), actor };
+      }
+      const touched = (targetEp.canvasNodes || [])
+        .filter((n) => n.ownership !== 'locked' && n.type === 'shot')
+        .map((n) => n.id);
+      return commitMutation(
+        {
+          ...res,
+          summary: `单场 ${res.sceneCode} 拆镜完成：产出 ${res.createdShotsCount} 镜（保留锁定 ${res.skippedLockedCount} 镜），对白覆盖率 ${Math.round((res.check?.dialogueCoverageRate ?? 1) * 100)}%。`,
+        },
+        touched
+      );
+    }
+
+    case 'storyboard_audit_episode': {
+      const targetEp =
+        (args.episodeId && (state.episodes || []).find((e) => e.id === args.episodeId || e.code === args.episodeId)) ||
+        ep;
+      if (!targetEp) {
+        return { ok: false, code: 'EPISODE_NOT_FOUND', error: '未找到目标分集', revision: Number(state.revision || 0), actor };
+      }
+      ensureEpisodeScenes(targetEp, state.assets || []);
+      const audit = auditEpisodeStoryboard({ ep: targetEp, assets: state.assets || [] });
+      return {
+        ok: true,
+        episodeId: targetEp.id,
+        episodeCode: targetEp.code,
+        audit,
+        revision: Number(state.revision || 0),
+        actor,
+        summary: `分镜确定性体检完成：对白覆盖 ${audit.coveredDialogues}/${audit.totalDialogues}（${Math.round(audit.dialogueCoverageRate * 100)}%），硬伤 ${audit.hardIssueCount} 条，软建议 ${audit.softIssueCount} 条，预估总时长 ${audit.estimatedTotalSec}s。`,
+      };
     }
 
     default:

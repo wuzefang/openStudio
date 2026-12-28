@@ -10,7 +10,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
-import { ensureProjectDirs, flushProjectAtomic } from './atomicFs.mjs';
+import { ensureProjectDirs, flushProjectAtomic, loadProjectStateAtomic } from './atomicFs.mjs';
 import { getVaultBackendName } from './secretVault.mjs';
 
 const MAX_HISTORY_PER_STACK = 25;
@@ -118,12 +118,9 @@ function computeWorkspaceStats(wsState) {
 }
 
 function loadWorkspaceStateFromDir(dir) {
-  const wsPath = path.join(dir, 'workspace.json');
-  if (fs.existsSync(wsPath)) {
-    const parsed = safeJsonParse(fs.readFileSync(wsPath, 'utf8'), null);
-    if (parsed && typeof parsed === 'object') {
-      return parsed;
-    }
+  const loaded = loadProjectStateAtomic(dir);
+  if (loaded && typeof loaded === 'object') {
+    return loaded;
   }
 
   const projectPath = path.join(dir, 'project.json');
@@ -944,10 +941,48 @@ export function createLocalSqliteFsStorage({ workspacesBase }) {
       .run(projectId, stack, projectId, stack, MAX_HISTORY_PER_STACK);
   }
 
+  const EPISODE_SCOPED_UNDO_THRESHOLD = 6;
+
+  function serializeUndoPayload(stateObj) {
+    const episodes = Array.isArray(stateObj?.episodes) ? stateObj.episodes : [];
+    if (episodes.length <= EPISODE_SCOPED_UNDO_THRESHOLD) {
+      return JSON.stringify(stateObj ?? {});
+    }
+    const activeId = stateObj?.project?.activeEpisodeId || episodes[0]?.id;
+    const activeEp = episodes.find((e) => e.id === activeId) || episodes[0] || null;
+    return JSON.stringify({
+      _undoScope: 'episode',
+      activeEpisodeId: activeId,
+      episode: activeEp,
+      assets: stateObj?.assets || [],
+      project: stateObj?.project || {},
+      bible: stateObj?.bible || {},
+      revision: Number(stateObj?.revision || 1),
+    });
+  }
+
+  function hydrateUndoPayload(parsedSnapshot, currentStateObj) {
+    if (!parsedSnapshot || typeof parsedSnapshot !== 'object') return parsedSnapshot;
+    if (parsedSnapshot._undoScope !== 'episode') return parsedSnapshot;
+    const base = currentStateObj && typeof currentStateObj === 'object'
+      ? JSON.parse(JSON.stringify(currentStateObj))
+      : { episodes: [] };
+    if (parsedSnapshot.project) base.project = parsedSnapshot.project;
+    if (parsedSnapshot.bible) base.bible = parsedSnapshot.bible;
+    if (Array.isArray(parsedSnapshot.assets)) base.assets = parsedSnapshot.assets;
+    if (typeof parsedSnapshot.revision === 'number') base.revision = parsedSnapshot.revision;
+    if (parsedSnapshot.episode && Array.isArray(base.episodes)) {
+      const idx = base.episodes.findIndex((e) => e.id === parsedSnapshot.episode.id);
+      if (idx >= 0) base.episodes[idx] = parsedSnapshot.episode;
+      else base.episodes.push(parsedSnapshot.episode);
+    }
+    return base;
+  }
+
   function pushUndoSnapshot(projectId, stateObj, { actor = 'human', reason = '', revision = 0 } = {}) {
     const id = String(projectId || '').trim();
     if (!id) throw new Error('pushUndoSnapshot requires projectId');
-    const snapshotJson = JSON.stringify(stateObj ?? {});
+    const snapshotJson = serializeUndoPayload(stateObj);
     const nowIso = new Date().toISOString();
 
     runInTransaction((conn) => {
@@ -997,7 +1032,7 @@ export function createLocalSqliteFsStorage({ workspacesBase }) {
             String(meta?.actor || 'human'),
             String(meta?.reason || (fromStack === 'undo' ? 'undo_stash' : 'redo_stash')),
             rev,
-            JSON.stringify(currentStateObj),
+            serializeUndoPayload(currentStateObj),
             nowIso
           );
         pruneHistoryStack(conn, id, toStack);
@@ -1007,7 +1042,8 @@ export function createLocalSqliteFsStorage({ workspacesBase }) {
     });
 
     if (!popped) return null;
-    const parsedState = safeJsonParse(popped.snapshot_json, null);
+    const rawParsed = safeJsonParse(popped.snapshot_json, null);
+    const parsedState = hydrateUndoPayload(rawParsed, currentStateObj);
     const counts = getHistoryCounts(id);
     return {
       id: Number(popped.id),

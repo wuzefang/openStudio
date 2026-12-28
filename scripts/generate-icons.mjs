@@ -67,8 +67,41 @@ function smoothstep(edge0, edge1, x) {
   return t * t * (3 - 2 * t);
 }
 
+function distToSegment(px, py, ax, ay, bx, by) {
+  const vx = bx - ax;
+  const vy = by - ay;
+  const wx = px - ax;
+  const wy = py - ay;
+  const lenSq = vx * vx + vy * vy;
+  const t = lenSq > 1e-8 ? Math.max(0, Math.min(1, (wx * vx + wy * vy) / lenSq)) : 0;
+  return Math.hypot(px - (ax + t * vx), py - (ay + t * vy));
+}
+
+function sampleCubic(p0, p1, p2, p3, steps = 16) {
+  const pts = [];
+  for (let i = 0; i <= steps; i++) {
+    const t = i / steps;
+    const mt = 1 - t;
+    const x = mt * mt * mt * p0[0] + 3 * mt * mt * t * p1[0] + 3 * mt * t * t * p2[0] + t * t * t * p3[0];
+    const y = mt * mt * mt * p0[1] + 3 * mt * mt * t * p1[1] + 3 * mt * t * t * p2[1] + t * t * t * p3[1];
+    pts.push([x, y]);
+  }
+  return pts;
+}
+
+// Pre-sampled architectural "S" polyline matching BrandMark.tsx (viewBox 0..40)
+const S_POLYLINE = [
+  ...sampleCubic([31.6, 15.7], [31.2, 13.7], [29.4, 12.35], [26.85, 12.35], 16),
+  ...sampleCubic([26.85, 12.35], [24.2, 12.35], [22.35, 13.75], [22.35, 15.8], 16),
+  ...sampleCubic([22.35, 15.8], [22.35, 17.7], [23.75, 18.8], [26.5, 19.45], 16),
+  [28.1, 19.85],
+  ...sampleCubic([28.1, 19.85], [30.85, 20.5], [32.25, 21.75], [32.25, 23.95], 16),
+  ...sampleCubic([32.25, 23.95], [32.25, 26.3], [30.15, 27.8], [27.1, 27.8], 16),
+  ...sampleCubic([27.1, 27.8], [24.25, 27.8], [22.3, 26.35], [21.9, 24.15], 16),
+];
+
 /**
- * Render an Apple-style macOS rounded-squircle Cinema Dark OpenStudio icon at `size x size`.
+ * Render an Apple-style macOS rounded-squircle Cinema Dark OpenStudio "OS" monogram icon at `size x size`.
  */
 function renderIconRgba(size) {
   const buf = Buffer.alloc(size * size * 4);
@@ -76,20 +109,27 @@ function renderIconRgba(size) {
   const pad = size * 0.08;
   const boxHalf = half - pad;
   const cornerR = size * 0.21;
-  const aa = 1.4;
+  const aa = 1.35;
 
-  const ringOuter = size * 0.295;
-  const ringInner = size * 0.185;
-  const dotR = size * 0.052;
-  const dotCx = half + size * 0.175;
-  const dotCy = half - size * 0.175;
+  // Map pixel coordinate to 40x40 BrandMark space inside the squircle
+  const innerSpan = boxHalf * 2;
+  const scaleTo40 = 40 / innerSpan;
+  const strokeHalf40 = 1.42; // crisp balanced stroke weight at all sizes
+  const aa40 = aa * scaleTo40;
+
+  // Architectural "O" capsule in 40x40 space: center (13.1, 20), halfW 5.6, halfH 7.75, r 5.6
+  const oCx = 13.1;
+  const oCy = 20.0;
+  const oHalfW = 5.6;
+  const oHalfH = 7.75;
+  const oR = 5.6;
 
   for (let y = 0; y < size; y++) {
     for (let x = 0; x < size; x++) {
       const px = x + 0.5 - half;
       const py = y + 0.5 - half;
 
-      // Signed distance to rounded rectangle
+      // Signed distance to rounded squircle
       const qx = Math.abs(px) - (boxHalf - cornerR);
       const qy = Math.abs(py) - (boxHalf - cornerR);
       const outside = Math.hypot(Math.max(qx, 0), Math.max(qy, 0));
@@ -99,53 +139,54 @@ function renderIconRgba(size) {
       const alphaMask = 1 - smoothstep(-aa, aa, sdf);
       if (alphaMask <= 0.001) continue;
 
-      // Deep obsidian gradient with subtle optical blue sheen from top-left
-      const nx = (x / size);
-      const ny = (y / size);
-      const glowDist = Math.hypot(nx - 0.34, ny - 0.28);
-      const glow = Math.max(0, 1 - glowDist * 1.45);
+      // Deep cinema obsidian surface with subtle top-down metallic depth
+      const nx = x / size;
+      const ny = y / size;
+      const glowDist = Math.hypot(nx - 0.5, ny - 0.22);
+      const glow = Math.max(0, 1 - glowDist * 1.35);
 
-      let r = 13 + ny * 10 + glow * 16;
-      let g = 16 + ny * 12 + glow * 34;
-      let b = 24 + ny * 18 + glow * 64;
+      let r = 14 + ny * 6 + glow * 10;
+      let g = 16 + ny * 7 + glow * 14;
+      let b = 22 + ny * 9 + glow * 22;
 
-      // Subtle inner top bevel border
-      const borderBand = smoothstep(-size * 0.022, -size * 0.01, sdf) * (1 - smoothstep(-size * 0.006, 0, sdf));
-      const topHighlight = Math.max(0.25, 1 - ny * 1.2);
-      r += borderBand * 56 * topHighlight;
-      g += borderBand * 68 * topHighlight;
-      b += borderBand * 92 * topHighlight;
+      // Subtle inner specular hairline border
+      const borderBand =
+        smoothstep(-size * 0.02, -size * 0.009, sdf) * (1 - smoothstep(-size * 0.005, 0, sdf));
+      const topHighlight = Math.max(0.28, 1 - ny * 1.1);
+      r += borderBand * 48 * topHighlight;
+      g += borderBand * 52 * topHighlight;
+      b += borderBand * 62 * topHighlight;
 
-      // Luminous "O" cinema aperture ring
-      const dist = Math.hypot(px, py);
-      const outerMask = 1 - smoothstep(ringOuter - aa, ringOuter + aa, dist);
-      const innerMask = smoothstep(ringInner - aa, ringInner + aa, dist);
-      const ringMask = outerMask * innerMask;
+      // Map pixel into 40x40 monogram coordinates
+      const ux = (px + boxHalf) * scaleTo40;
+      const uy = (py + boxHalf) * scaleTo40;
 
-      // Soft blue ambient halo around ring
-      const halo = Math.exp(-Math.pow((dist - (ringOuter + ringInner) * 0.5) / (size * 0.095), 2)) * 0.26;
-      r += halo * 18;
-      g += halo * 118;
-      b += halo * 255;
+      // Distance to "O" rounded capsule stroke
+      const oqx = Math.abs(ux - oCx) - (oHalfW - oR);
+      const oqy = Math.abs(uy - oCy) - (oHalfH - oR);
+      const oSdf = Math.hypot(Math.max(oqx, 0), Math.max(oqy, 0)) + Math.min(Math.max(oqx, oqy), 0) - oR;
+      const dO = Math.abs(oSdf);
 
-      if (ringMask > 0.001) {
-        // Metallic white-to-ice-blue gradient across the "O" ring
-        const t = Math.max(0, Math.min(1, (nx + ny) * 0.55));
-        const rr = 248 - t * 38;
-        const rg = 250 - t * 18;
-        const rb = 255;
-        r = r * (1 - ringMask) + rr * ringMask;
-        g = g * (1 - ringMask) + rg * ringMask;
-        b = b * (1 - ringMask) + rb * ringMask;
+      // Distance to "S" polyline stroke (only evaluate when near right half for speed)
+      let dS = 999;
+      if (ux >= 18.0 && ux <= 36.5 && uy >= 8.0 && uy <= 32.0) {
+        for (let i = 0; i < S_POLYLINE.length - 1; i++) {
+          const pA = S_POLYLINE[i];
+          const pB = S_POLYLINE[i + 1];
+          const d = distToSegment(ux, uy, pA[0], pA[1], pB[0], pB[1]);
+          if (d < dS) dS = d;
+        }
       }
 
-      // Optical blue "REC / Lens" accent dot in upper-right
-      const dDot = Math.hypot(x + 0.5 - dotCx, y + 0.5 - dotCy);
-      const dotMask = 1 - smoothstep(dotR - aa, dotR + aa, dDot);
-      if (dotMask > 0.001) {
-        r = r * (1 - dotMask) + 10 * dotMask;
-        g = g * (1 - dotMask) + 148 * dotMask;
-        b = b * (1 - dotMask) + 255 * dotMask;
+      const dGlyph = Math.min(dO, dS);
+      const glyphMask = 1 - smoothstep(strokeHalf40 - aa40, strokeHalf40 + aa40, dGlyph);
+
+      if (glyphMask > 0.001) {
+        // Crisp studio ivory-silver glyph shading
+        const shade = 246 - ny * 16;
+        r = r * (1 - glyphMask) + shade * glyphMask;
+        g = g * (1 - glyphMask) + (shade + 1) * glyphMask;
+        b = b * (1 - glyphMask) + (shade + 4) * glyphMask;
       }
 
       const idx = (y * size + x) * 4;

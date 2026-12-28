@@ -53,6 +53,8 @@ export const AssetsRoom: React.FC<AssetsRoomProps> = ({
     onUseSharedAsset: onUseSharedAsset ?? assetsProps.onUseSharedAsset,
     onDeleteSharedAsset: onDeleteSharedAsset ?? assetsProps.onDeleteSharedAsset,
     onCreateSharedAsset: onCreateSharedAsset ?? assetsProps.onCreateSharedAsset,
+    onWorkspaceUpdated: onWorkspaceUpdated ?? assetsProps.onWorkspaceUpdated,
+    onNextStage: onNextStage ?? assetsProps.onNextStage,
     mediaPool: undefined,
   };
   return (

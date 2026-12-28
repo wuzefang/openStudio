@@ -31,7 +31,9 @@ export type CanvasNodeType =
   | 'audio'
   | 'editor'
   | 'custom_task'
-  | 'output';
+  | 'output'
+  | 'group'
+  | 'note';
 
 export interface NodeTake {
   id: string;
@@ -66,6 +68,11 @@ export interface CanvasNode {
   subtitle: string;
   x: number;
   y: number;
+  width?: number;
+  height?: number;
+  groupId?: string | null;
+  color?: string;
+  collapsed?: boolean;
   refId?: string | null;
   status?: 'idle' | 'running' | 'done' | 'waiting_external' | string;
   ownership?: Ownership;
@@ -170,9 +177,25 @@ export interface HybridQcChecklist {
   grainLensMatch?: boolean;
 }
 
+export interface ShotCinemaSpecs {
+  cameraId?: string;
+  lensId?: string;
+  apertureId?: string;
+  lightingId?: string;
+  dopMotionId?: string;
+}
+
+export interface ShotAuditIssue {
+  code: string;
+  severity: 'hard' | 'soft';
+  message: string;
+  dialogueId?: string;
+}
+
 export interface Shot {
   id: string;
   code: string;
+  sceneId?: string;
   scene: string;
   title: string;
   durationSec: number;
@@ -180,12 +203,19 @@ export interface Shot {
   framing: string;
   cameraMove: string;
   speaker: string;
+  voiceKind?: 'on_screen' | 'off_screen' | 'voiceover' | 'inner' | 'silent';
   dialogue: string;
+  dialogueIds?: string[];
   visualPrompt: string;
   videoPrompt: string;
   audioNote: string;
   model: string;
   castIds: string[];
+  visualDisabledAssetIds?: string[];
+  selectedOutfitByAssetId?: Record<string, string>;
+  sourceExcerpt?: string;
+  cinemaSpecs?: ShotCinemaSpecs;
+  auditIssues?: ShotAuditIssue[];
   ownership: Ownership;
   previewUrl: string;
   mediaType: 'image' | 'video' | string;
@@ -212,10 +242,76 @@ export interface Shot {
   hybridQc?: HybridQcChecklist;
 }
 
+export interface SceneDialogueBaseline {
+  id: string;
+  speaker: string;
+  speakerAssetId?: string | null;
+  voiceKind: 'on_screen' | 'off_screen' | 'voiceover' | 'inner';
+  text: string;
+  emotion?: string;
+  charOffset: number;
+  estDurationSec?: number;
+}
+
+export interface SceneEntity {
+  id: string;
+  episodeId: string;
+  sceneNumber: number;
+  sceneCode: string;
+  heading: string;
+  location: string;
+  intExt: '内' | '外' | '内外' | string;
+  timeOfDay: string;
+  body: string;
+  lineStart: number;
+  lineEnd: number;
+  scriptHash: string;
+  scriptDirty?: boolean;
+  summary: string;
+  locationAssetId?: string | null;
+  cast: string[];
+  castAssetIds: string[];
+  props: string[];
+  propAssetIds: string[];
+  characterOutfitMap?: Record<string, string>;
+  dialogues?: SceneDialogueBaseline[];
+  vfx?: string;
+  sound?: string;
+  shotStatus?: 'empty' | 'compiling' | 'ready' | 'needs_fix' | 'failed';
+  lastError?: string;
+}
+
+export interface EpisodeStoryboardAudit {
+  checkedAt: string;
+  totalDialogues: number;
+  coveredDialogues: number;
+  dialogueCoverageRate: number;
+  missingDialogues: Array<{
+    sceneId: string;
+    sceneCode: string;
+    dialogueId: string;
+    speaker: string;
+    text: string;
+  }>;
+  hardIssueCount: number;
+  softIssueCount: number;
+  failedScenes: Array<{
+    sceneId: string;
+    sceneCode: string;
+    error: string;
+  }>;
+  estimatedTotalSec: number;
+  appliedSkills?: Array<{ name: string; title: string; kind: string; source: string }>;
+}
+
 export interface SceneBreakdown {
   id: string;
   sceneCode: string;
   heading: string;
+  location?: string;
+  intExt?: string;
+  timeOfDay?: string;
+  summary?: string;
   cast: string[];
   props: string[];
   vfx: string;
@@ -286,15 +382,85 @@ export interface AssetEpisodeState {
   condition: string;
 }
 
+export type AssetRoleTier =
+  | 'lead'
+  | 'supporting'
+  | 'minor'
+  | 'prop_key'
+  | 'location_primary'
+  | 'location_secondary';
+
+export interface OutfitVariant {
+  id: string;
+  name: string;
+  description: string;
+  visualAnchor: string;
+  isBaseline?: boolean;
+  sceneCodes: string[];
+  previewUrl?: string;
+  ownership?: Ownership;
+}
+
+export interface AssetStateEvent {
+  id: string;
+  episodeIndex: number;
+  sceneIndex: number;
+  sceneCode: string;
+  operation: 'set' | 'clear';
+  scope: 'scene_only' | 'persistent';
+  durability: 'momentary' | 'short_term' | 'permanent';
+  category: 'costume_damage' | 'injury' | 'hair_makeup' | 'weather_wet' | 'prop_state' | 'lighting_mood';
+  stateLabel: string;
+  appearance: string;
+  triggerQuote: string;
+}
+
+export interface AssetAppearanceRef {
+  episodeId: string;
+  episodeCode: string;
+  sceneId?: string;
+  sceneCode: string;
+  outfitId?: string;
+  activeStateIds?: string[];
+}
+
+export interface AssetMergeProposal {
+  id: string;
+  kind: 'merge_duplicate' | 'alias_collision' | 'drop_placeholder';
+  assetKind: string;
+  candidateIds: string[];
+  candidateNames: string[];
+  suggestedTargetId?: string;
+  suggestedTargetName?: string;
+  reason: string;
+  confidence?: number;
+}
+
 export interface AssetCard {
   id: string;
   kind: 'character' | 'scene' | 'prop' | 'voice' | string;
   name: string;
+  aliases?: string[];
   role: string;
+  roleTier?: AssetRoleTier;
   summary: string;
   visualAnchor: string;
+  genPrompt?: string;
   turnaroundSpec?: string;
   outfits?: string[];
+  outfitVariants?: OutfitVariant[];
+  stateTimeline?: AssetStateEvent[];
+  appearances?: AssetAppearanceRef[];
+  profile?: {
+    gender?: string;
+    ageStage?: string;
+    occupation?: string;
+    identityNote?: string;
+    personalityNote?: string;
+    spaceType?: 'interior' | 'exterior' | 'int_ext' | string;
+    timeVariants?: string[];
+    atmosphere?: string;
+  };
   episodeStates?: AssetEpisodeState[];
   consistencySeed?: string;
   voiceProfile: string;
@@ -392,6 +558,10 @@ export interface Episode {
   draftAnimaticUrl?: string | null;
   reviewAnnotations?: any[];
   reviewDiffs?: any[];
+  scenes?: SceneEntity[];
+  scriptContentHash?: string;
+  scenesUpdatedAt?: string;
+  storyboardAudit?: EpisodeStoryboardAudit | null;
   breakdown: SceneBreakdown[];
   shots: Shot[];
   canvasNodes: CanvasNode[];
@@ -410,6 +580,24 @@ export interface ProviderConfig {
   budgetCapUsd: number;
 }
 
+export type WorkbenchModuleId =
+  | 'script'
+  | 'assets'
+  | 'studio'
+  | 'canvas'
+  | 'review'
+  | 'media'
+  | 'exports';
+
+export interface WorkbenchConfig {
+  enabledModules: WorkbenchModuleId[];
+  defaultModule: WorkbenchModuleId;
+  showEpisodeList: boolean;
+  showSceneAnchors: boolean;
+  compactSidebar?: boolean;
+  presetId?: string;
+}
+
 export interface ProjectMeta {
   id: string;
   title: string;
@@ -417,6 +605,8 @@ export interface ProjectMeta {
   aspectRatio: string;
   formatType?: string;
   workspaceLens?: string;
+  workbenchConfig?: WorkbenchConfig;
+  sandboxMode?: boolean;
   isDemoTemplate?: boolean;
   targetEpisodes?: number;
   tier?: string;

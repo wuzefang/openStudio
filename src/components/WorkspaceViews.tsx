@@ -7,8 +7,8 @@ import {
   ChevronDown,
   ChevronRight,
   Copy,
-  FileText,
   FolderOpen,
+  GitMerge,
   Globe,
   Image as ImageIcon,
   Layers,
@@ -32,12 +32,16 @@ import {
 import { AppleSelect } from './AppleSelect';
 import { MediaPoolPanel, type MediaPoolPanelProps } from './MediaPoolPanel';
 import { NovelSplitterModal } from './NovelSplitterModal';
+import { AssetCompileModal } from './AssetCompileModal';
 import { SkillPackPanel } from './SkillPackPanel';
 import { useI18n } from '../i18n';
+import { api } from '../api';
 import type {
   AssetCard,
+  AssetStateEvent,
   Episode,
   MarketplaceSkill,
+  OutfitVariant,
   ProviderConfig,
   SkillDoc,
   WorkspaceState,
@@ -421,7 +425,7 @@ export const ScriptView: React.FC<{
           }}
         />
 
-        {/* Clean Single-Stage Script Upload & Parse Bar */}
+        {/* Unified Clean Script Editor Workspace (drag-and-drop script upload + compact inline toolbar) */}
         <div
           className="surface-card"
           onDragOver={(e) => {
@@ -436,7 +440,7 @@ export const ScriptView: React.FC<{
             if (file) void handleScriptFile(file);
           }}
           style={{
-            padding: '12px 16px',
+            padding: '14px 18px',
             display: 'flex',
             flexDirection: 'column',
             gap: 10,
@@ -452,11 +456,13 @@ export const ScriptView: React.FC<{
               display: 'flex',
               alignItems: 'center',
               justifyContent: 'space-between',
-              gap: 12,
+              gap: 8,
               flexWrap: 'wrap',
+              paddingBottom: 10,
+              borderBottom: '1px solid var(--border-hairline)',
             }}
           >
-            <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
               <button
                 type="button"
                 className="btn btn-primary btn-sm"
@@ -464,25 +470,45 @@ export const ScriptView: React.FC<{
                 onClick={() => scriptFileInputRef.current?.click()}
               >
                 {uploadingScript ? <Loader2 size={13} /> : <Upload size={13} />}
-                {uploadingScript
-                  ? t('上传解析中…', 'Parsing…')
-                  : t('上传剧本 (.docx / .txt / .md)', 'Upload Script (.docx / .txt / .md)')}
+                {uploadingScript ? t('解析中…', 'Parsing…') : t('导入剧本', 'Import Script')}
               </button>
 
               <button
                 type="button"
                 className="btn btn-sm"
                 disabled={isPipelineBusy || !draft.trim()}
-                title={!draft.trim() ? t('请先上传或编写剧本正文', 'Write or upload a script first') : t('自动理解剧本、分集并提取场次拆解表', 'Parse script into scenes & breakdown')}
+                title={!draft.trim() ? t('请先输入或导入剧本正文', 'Write or upload a script first') : t('解析剧本并切分场次', 'Parse script into scenes')}
                 onClick={() => void handleIngestCurrent()}
               >
                 {understanding || extracting ? <Loader2 size={13} /> : <Wand2 size={13} />}
-                {understanding
-                  ? t('解析拆场中…', 'Parsing…')
-                  : isEpisodic
-                    ? t('AI 理解并分集拆场', 'AI Parse & Split')
-                    : t('AI 理解并拆场', 'AI Parse Scenes')}
+                {understanding ? t('拆场中…', 'Splitting…') : t('切分场次', 'Split Scenes')}
               </button>
+
+              {!draft.trim() && (
+                <button
+                  type="button"
+                  className="btn btn-sm btn-ghost"
+                  onClick={() => {
+                    setDraft(SAMPLE_SCRIPT_TEMPLATE);
+                    setDirty(true);
+                  }}
+                >
+                  <Sparkles size={12} />
+                  插入示例场次
+                </button>
+              )}
+
+              {(bible || onSaveBible) && (
+                <button
+                  type="button"
+                  className={`btn btn-sm ${bibleOpen ? 'btn-primary' : 'btn-ghost'}`}
+                  onClick={() => setBibleOpen((v) => !v)}
+                >
+                  <BookOpen size={12} />
+                  策划与视觉圣经
+                  {bibleOpen ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
+                </button>
+              )}
             </div>
 
             {isEpisodic && (
@@ -491,13 +517,8 @@ export const ScriptView: React.FC<{
                   display: 'inline-flex',
                   alignItems: 'center',
                   gap: 6,
-                  padding: '4px 10px',
-                  borderRadius: 99,
-                  border: '1px solid var(--border-hairline)',
-                  background: splitEpisodes ? 'var(--accent-soft)' : 'var(--bg-canvas)',
-                  color: splitEpisodes ? 'var(--accent)' : 'var(--ink-secondary)',
-                  fontSize: 12,
-                  fontWeight: 500,
+                  fontSize: 11.5,
+                  color: splitEpisodes ? 'var(--accent)' : 'var(--ink-tertiary)',
                   cursor: 'pointer',
                   userSelect: 'none',
                 }}
@@ -508,7 +529,7 @@ export const ScriptView: React.FC<{
                   onChange={(e) => setSplitEpisodes(e.target.checked)}
                   style={{ accentColor: 'var(--accent)', margin: 0 }}
                 />
-                <span>自动识别多集并拆分</span>
+                <span>自动拆多集</span>
               </label>
             )}
           </div>
@@ -521,7 +542,7 @@ export const ScriptView: React.FC<{
                 justifyContent: 'space-between',
                 gap: 10,
                 flexWrap: 'wrap',
-                padding: '8px 11px',
+                padding: '7px 11px',
                 borderRadius: 9,
                 fontSize: 12,
                 background:
@@ -561,113 +582,41 @@ export const ScriptView: React.FC<{
               </div>
             </div>
           )}
-        </div>
 
-        {/* Collapsible Compact Story Bible & Visual Bible */}
-        {(bible || onSaveBible) && (
-          <div className="surface-card" style={{ padding: '12px 16px' }}>
+          {bibleOpen && (bible || onSaveBible) && (
             <div
               style={{
+                padding: '12px 14px',
+                borderRadius: 10,
+                background: 'var(--bg-canvas)',
+                border: '1px solid var(--border-hairline)',
                 display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'space-between',
+                flexDirection: 'column',
                 gap: 10,
               }}
             >
-              <div
-                style={{
-                  display: 'flex',
-                  alignItems: 'center',
-                  gap: 8,
-                  flexWrap: 'wrap',
-                  minWidth: 0,
-                }}
-              >
-                <button
-                  type="button"
-                  onClick={() => setBibleOpen((v) => !v)}
-                  style={{
-                    border: 'none',
-                    background: 'transparent',
-                    padding: 0,
-                    display: 'inline-flex',
-                    alignItems: 'center',
-                    gap: 8,
-                    cursor: 'pointer',
-                    color: 'var(--ink-primary)',
-                    fontWeight: 600,
-                    fontSize: 13.5,
-                  }}
-                >
-                  {bibleOpen ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
-                  <BookOpen size={14} color="var(--accent)" />
-                  <span>策划大纲与视觉圣经</span>
-                </button>
-                <span
-                  className="live-context-pill"
-                  title="一句话梗概、世界观主题与视觉圣经已实时同步至 STUDIO_CONTEXT.md，并自动注入到内置 AI 对话、资产抽取、分镜生成及外部 Agent（AGENTS.md / MCP）的全链路上下文中。"
-                  style={{
-                    display: 'inline-flex',
-                    alignItems: 'center',
-                    gap: 4,
-                    padding: '2px 8px',
-                    borderRadius: 999,
-                    fontSize: 11,
-                    fontWeight: 600,
-                    background: 'var(--status-edited-bg)',
-                    color: 'var(--status-edited)',
-                    border: '1px solid color-mix(in srgb, var(--status-edited) 28%, transparent)',
-                    whiteSpace: 'nowrap',
-                    flexShrink: 0,
-                  }}
-                >
-                  ● 已自动注入全链路 AI 与 AGENTS.md
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                <span style={{ fontSize: 12, fontWeight: 600, color: 'var(--ink-secondary)' }}>
+                  策划大纲与视觉圣经（自动注入资产与分镜编译器）
                 </span>
-                <span
-                  style={{
-                    fontSize: 11.5,
-                    fontWeight: 400,
-                    color: 'var(--ink-tertiary)',
-                    overflow: 'hidden',
-                    textOverflow: 'ellipsis',
-                    whiteSpace: 'nowrap',
-                  }}
-                >
-                  {bibleLogline.trim()
-                    ? bibleLogline.trim().slice(0, 48) + (bibleLogline.trim().length > 48 ? '…' : '')
-                    : 'AI 理解剧本后自动沉淀，支持随时微调'}
-                </span>
+                {onSaveBible && bibleDirty && (
+                  <button
+                    type="button"
+                    className="btn btn-sm btn-primary"
+                    disabled={savingBible}
+                    onClick={() => void handleSaveBibleInline()}
+                  >
+                    <Save size={12} />
+                    {savingBible ? '保存中…' : '保存圣经'}
+                  </button>
+                )}
               </div>
-
-              {bibleOpen && onSaveBible && bibleDirty && (
-                <button
-                  type="button"
-                  className="btn btn-sm btn-primary"
-                  disabled={savingBible}
-                  onClick={() => void handleSaveBibleInline()}
-                >
-                  <Save size={12} />
-                  {savingBible ? '保存中…' : '保存圣经'}
-                </button>
-              )}
-            </div>
-
-            {bibleOpen && (
-              <div
-                style={{
-                  marginTop: 12,
-                  paddingTop: 12,
-                  borderTop: '1px solid var(--border-hairline)',
-                  display: 'grid',
-                  gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))',
-                  gap: 12,
-                }}
-              >
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: 10 }}>
                 <div className="field-group">
                   <label className="field-label">一句话梗概 (Logline)</label>
                   <textarea
                     className="apple-textarea"
-                    style={{ minHeight: 68, fontSize: 12 }}
+                    style={{ minHeight: 62, fontSize: 12 }}
                     readOnly={!onSaveBible}
                     placeholder="核心冲突、主角目标与悬念钩子…"
                     value={bibleLogline}
@@ -678,12 +627,12 @@ export const ScriptView: React.FC<{
                   />
                 </div>
                 <div className="field-group">
-                  <label className="field-label">题材主题与世界观 (Theme / World)</label>
+                  <label className="field-label">题材与世界观</label>
                   <textarea
                     className="apple-textarea"
-                    style={{ minHeight: 68, fontSize: 12 }}
+                    style={{ minHeight: 62, fontSize: 12 }}
                     readOnly={!onSaveBible}
-                    placeholder="故事主题、时代背景、规则设定与情绪基调…"
+                    placeholder="时代背景、规则设定与情绪基调…"
                     value={bibleTheme}
                     onChange={(e) => {
                       setBibleTheme(e.target.value);
@@ -692,12 +641,12 @@ export const ScriptView: React.FC<{
                   />
                 </div>
                 <div className="field-group">
-                  <label className="field-label">视觉圣经与影调 (Visual Bible)</label>
+                  <label className="field-label">视觉圣经与影调</label>
                   <textarea
                     className="apple-textarea"
-                    style={{ minHeight: 68, fontSize: 12 }}
+                    style={{ minHeight: 62, fontSize: 12 }}
                     readOnly={!onSaveBible}
-                    placeholder="美术风格、镜头语言、色温光影与材质基准…"
+                    placeholder="美术风格、镜头语言、色温光影…"
                     value={bibleVisual}
                     onChange={(e) => {
                       setBibleVisual(e.target.value);
@@ -706,48 +655,64 @@ export const ScriptView: React.FC<{
                   />
                 </div>
               </div>
-            )}
-          </div>
-        )}
+            </div>
+          )}
 
-        <div className="surface-card" style={{ padding: '18px 22px', display: 'flex', flexDirection: 'column', gap: 10 }}>
-          {!draft.trim() && (
+          {project?.workbenchConfig?.showSceneAnchors !== false &&
+            Array.isArray(episode.scenes) &&
+            episode.scenes.length > 0 && (
             <div
               style={{
                 display: 'flex',
                 alignItems: 'center',
-                justifyContent: 'space-between',
-                gap: 10,
+                gap: 6,
                 flexWrap: 'wrap',
-                padding: '10px 12px',
-                borderRadius: 10,
+                padding: '6px 10px',
+                borderRadius: 9,
                 background: 'var(--bg-canvas)',
-                border: '1px dashed var(--border-strong)',
-                fontSize: 12.5,
-                color: 'var(--ink-secondary)',
+                border: '1px solid var(--border-hairline)',
               }}
             >
-              <span style={{ display: 'inline-flex', alignItems: 'center', gap: 7 }}>
-                <FileText size={14} color="var(--accent)" />
-                当前剧本为空白手稿。可直接上传文件、粘贴长剧本，或一键插入标准场次模板开始编写。
+              <span className="mono" style={{ fontSize: 11, color: 'var(--ink-tertiary)', fontWeight: 600 }}>
+                场次锚点 ({episode.scenes.length})
               </span>
-              <button
-                type="button"
-                className="btn btn-sm"
-                onClick={() => {
-                  setDraft(SAMPLE_SCRIPT_TEMPLATE);
-                  setDirty(true);
-                }}
-              >
-                <Sparkles size={12} />
-                插入标准场次模板
-              </button>
+              {episode.scenes.map((sc) => (
+                <span
+                  key={sc.id}
+                  style={{
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: 5,
+                    padding: '2px 8px',
+                    borderRadius: 999,
+                    fontSize: 11.5,
+                    background: sc.scriptDirty
+                      ? 'rgba(245, 166, 35, 0.14)'
+                      : 'var(--bg-surface)',
+                    border: sc.scriptDirty
+                      ? '1px solid rgba(245, 166, 35, 0.4)'
+                      : '1px solid var(--border-hairline)',
+                    color: sc.scriptDirty ? '#f5a623' : 'var(--ink-secondary)',
+                  }}
+                  title={`第 ${sc.lineStart}-${sc.lineEnd} 行 · ${sc.intExt}/${sc.timeOfDay} · ${sc.dialogues?.length || 0} 句对白`}
+                >
+                  <strong className="mono">{sc.sceneCode}</strong>
+                  <span>{sc.location}</span>
+                  <span className="mono" style={{ fontSize: 10, opacity: 0.75 }}>
+                    {sc.dialogues?.length || 0}词
+                  </span>
+                  {sc.scriptDirty && (
+                    <span style={{ fontSize: 10, fontWeight: 700 }}>已变更</span>
+                  )}
+                </span>
+              ))}
             </div>
           )}
+
           <textarea
             className="script-editor"
-            style={{ minHeight: 320 }}
-            placeholder={`按场头书写剧本，系统可自动拆解场次与顺场表：\n\n${SAMPLE_SCRIPT_TEMPLATE}`}
+            style={{ minHeight: 420 }}
+            placeholder={`直接在这里开始写剧本、粘贴小说或拖入 .docx / .txt / .md 文件…\n\n（支持标准场头如「1-1 外 雾港码头 夜」，也支持直接写纯文本段落，系统都会自动切分场次）`}
             value={draft}
             onChange={(e) => {
               setDraft(e.target.value);
@@ -756,7 +721,8 @@ export const ScriptView: React.FC<{
           />
         </div>
 
-        <div ref={breakdownSectionRef} className="surface-card" style={{ overflowX: 'auto' }}>
+        {breakdownRows.length > 0 && (
+        <div ref={breakdownSectionRef} className="surface-card" style={{ flexShrink: 0 }}>
           <div
             style={{
               display: 'flex',
@@ -807,32 +773,35 @@ export const ScriptView: React.FC<{
               暂无场次拆解记录 · 在上方上传或编写带「场1 · 内/夜 · 场景」的剧本后，点击「AI 理解并分集/拆场」即可生成并同步至顺场表。
             </div>
           ) : (
-            <table className="apple-table">
-              <thead>
-                <tr>
-                  <th>场号</th>
-                  <th>场头（内/外 · 场景 · 日/夜）</th>
-                  <th>出场角色</th>
-                  <th>核心道具</th>
-                  <th>视效 / 氛围需求</th>
-                  <th>声效需求</th>
-                </tr>
-              </thead>
-              <tbody>
-                {breakdownRows.map((row) => (
-                  <tr key={row.id}>
-                    <td className="mono" style={{ fontWeight: 700 }}>{row.sceneCode}</td>
-                    <td style={{ fontWeight: 600 }}>{row.heading}</td>
-                    <td>{(row.cast || []).join('、') || '—'}</td>
-                    <td>{(row.props || []).join('、') || '—'}</td>
-                    <td style={{ color: 'var(--ink-secondary)' }}>{row.vfx || '—'}</td>
-                    <td style={{ color: 'var(--ink-secondary)' }}>{row.sound || '—'}</td>
+            <div style={{ overflowX: 'auto' }}>
+              <table className="apple-table">
+                <thead>
+                  <tr>
+                    <th>场号</th>
+                    <th>场头（内/外 · 场景 · 日/夜）</th>
+                    <th>出场角色</th>
+                    <th>核心道具</th>
+                    <th>视效 / 氛围需求</th>
+                    <th>声效需求</th>
                   </tr>
-                ))}
-              </tbody>
-            </table>
+                </thead>
+                <tbody>
+                  {breakdownRows.map((row) => (
+                    <tr key={row.id}>
+                      <td className="mono" style={{ fontWeight: 700 }}>{row.sceneCode}</td>
+                      <td style={{ fontWeight: 600 }}>{row.heading}</td>
+                      <td>{(row.cast || []).join('、') || '—'}</td>
+                      <td>{(row.props || []).join('、') || '—'}</td>
+                      <td style={{ color: 'var(--ink-secondary)' }}>{row.vfx || '—'}</td>
+                      <td style={{ color: 'var(--ink-secondary)' }}>{row.sound || '—'}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
           )}
         </div>
+        )}
       </div>
     </>
   );
@@ -851,6 +820,10 @@ export const AssetsView: React.FC<{
   onImportGlobalAsset?: (sourceProjectId: string, assetId: string) => Promise<void>;
   onExtractFromScript?: () => Promise<void>;
   onAskAgent?: (prompt: string) => void;
+  episode?: Episode;
+  episodeCount?: number;
+  onWorkspaceUpdated?: (next: WorkspaceState) => void;
+  onNextStage?: () => void;
   mediaPool?: Omit<MediaPoolPanelProps, 'mode'>;
 }> = ({
   assets,
@@ -865,6 +838,10 @@ export const AssetsView: React.FC<{
   onImportGlobalAsset,
   onExtractFromScript,
   onAskAgent,
+  episode,
+  episodeCount = 1,
+  onWorkspaceUpdated,
+  onNextStage,
   mediaPool,
 }) => {
   void onSearchGlobalAssets;
@@ -872,7 +849,27 @@ export const AssetsView: React.FC<{
 
   const [scopeTab, setScopeTab] = useState<'project' | 'shared' | 'all' | 'pool'>('project');
   const [extractingFromScript, setExtractingFromScript] = useState(false);
+  const [compileModalOpen, setCompileModalOpen] = useState(false);
+  const [sceneFilter, setSceneFilter] = useState<string>('ALL');
   const [editingAnchorId, setEditingAnchorId] = useState<string | null>(null);
+  const [generatingPortraitKey, setGeneratingPortraitKey] = useState<string | null>(null);
+  const [pendingSandboxOpts, setPendingSandboxOpts] = useState<{
+    assetId?: string;
+    outfitId?: string;
+    batchMissing?: boolean;
+  } | null>(null);
+  const [mergeMode, setMergeMode] = useState(false);
+  const [mergeSelectedIds, setMergeSelectedIds] = useState<string[]>([]);
+  const [mergeTargetId, setMergeTargetId] = useState<string>('');
+  const [merging, setMerging] = useState(false);
+  const [addingOutfitAssetId, setAddingOutfitAssetId] = useState<string | null>(null);
+  const [newOutfitName, setNewOutfitName] = useState('');
+  const [newOutfitScenes, setNewOutfitScenes] = useState('');
+  const [newOutfitDesc, setNewOutfitDesc] = useState('');
+  const [addingStateAssetId, setAddingStateAssetId] = useState<string | null>(null);
+  const [newStateScene, setNewStateScene] = useState('1-1');
+  const [newStateLabel, setNewStateLabel] = useState('');
+  const [newStateAppearance, setNewStateAppearance] = useState('');
   const [sharedQuery, setSharedQuery] = useState('');
   const [promotingId, setPromotingId] = useState<string | null>(null);
   const [usingSharedKey, setUsingSharedKey] = useState<string | null>(null);
@@ -897,7 +894,158 @@ export const AssetsView: React.FC<{
 
   const modalFileInputRef = useRef<HTMLInputElement>(null);
   const cardFileInputRef = useRef<HTMLInputElement>(null);
+  const outfitFileInputRef = useRef<HTMLInputElement>(null);
   const activeUploadAssetIdRef = useRef<string | null>(null);
+  const activeUploadOutfitRef = useRef<{ assetId: string; outfitId: string } | null>(null);
+
+  const missingPortraitCount = useMemo(
+    () => assets.filter((a) => a.ownership !== 'locked' && !String(a.previewUrl || '').trim()).length,
+    [assets]
+  );
+
+  const handleGeneratePortrait = async (opts: {
+    assetId?: string;
+    outfitId?: string;
+    batchMissing?: boolean;
+    sandboxMode?: boolean;
+  }) => {
+    const key = opts.batchMissing
+      ? 'batch'
+      : `${opts.assetId || ''}:${opts.outfitId || ''}`;
+    setGeneratingPortraitKey(key);
+    setPendingSandboxOpts(null);
+    try {
+      const res = await api.generateAssetPortrait(opts);
+      if (res.state) onWorkspaceUpdated?.(res.state);
+      if (res.needsProviderConfig) {
+        setPendingSandboxOpts({
+          assetId: opts.assetId,
+          outfitId: opts.outfitId,
+          batchMissing: opts.batchMissing,
+        });
+        setScopeNotice({
+          tone: 'err',
+          text: '尚未配置生图模型 API Key，可在右上角「设置」配置，或点下方按钮用沙盒演练模式（$0）先生成定妆参考图。',
+        });
+        return;
+      }
+      if (!res.ok) {
+        setScopeNotice({ tone: 'err', text: res.errors?.join('；') || res.note || '定妆图生成失败' });
+        return;
+      }
+      setScopeNotice({
+        tone: 'ok',
+        text: res.generatedCount
+          ? `已生成 ${res.generatedCount} 张定妆参考图并自动绑定至资产库`
+          : res.note || '所有未锁定资产均已有参考图',
+      });
+    } catch (err) {
+      setScopeNotice({ tone: 'err', text: (err as Error).message || '定妆图生成异常' });
+    } finally {
+      setGeneratingPortraitKey(null);
+    }
+  };
+
+  const handleToggleMergeId = (assetId: string) => {
+    setMergeSelectedIds((prev) => {
+      const exists = prev.includes(assetId);
+      const next = exists ? prev.filter((id) => id !== assetId) : [...prev, assetId];
+      if (!next.includes(mergeTargetId)) {
+        setMergeTargetId(next[0] || '');
+      }
+      return next;
+    });
+  };
+
+  const handleExecuteManualMerge = async () => {
+    if (mergeSelectedIds.length < 2) return;
+    const targetId = mergeTargetId && mergeSelectedIds.includes(mergeTargetId) ? mergeTargetId : mergeSelectedIds[0];
+    const sourceIds = mergeSelectedIds.filter((id) => id !== targetId);
+    if (sourceIds.length === 0) return;
+    setMerging(true);
+    try {
+      const res = await api.mergeAssets({ targetId, sourceIds });
+      if (res.state) onWorkspaceUpdated?.(res.state);
+      if (!res.ok) {
+        setScopeNotice({ tone: 'err', text: res.error || '合并资产失败' });
+        return;
+      }
+      setMergeMode(false);
+      setMergeSelectedIds([]);
+      setMergeTargetId('');
+      setScopeNotice({
+        tone: 'ok',
+        text: `已合并 ${sourceIds.length} 个重复资产至主资产，并自动迁移别名、造型与分镜引用`,
+      });
+    } catch (err) {
+      setScopeNotice({ tone: 'err', text: (err as Error).message || '合并资产请求异常' });
+    } finally {
+      setMerging(false);
+    }
+  };
+
+  const handleAddOutfitVariant = async (asset: AssetCard) => {
+    const cleanName = newOutfitName.trim();
+    if (!cleanName) return;
+    const sceneCodes = newOutfitScenes
+      .split(/[,，、\s]+/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+    const nextVariant: OutfitVariant = {
+      id: `outfit_${Date.now().toString(36)}`,
+      name: cleanName,
+      description: newOutfitDesc.trim() || cleanName,
+      visualAnchor: newOutfitDesc.trim() || cleanName,
+      sceneCodes,
+      isBaseline: (asset.outfitVariants || []).length === 0,
+    };
+    const nextVariants = [...(asset.outfitVariants || []), nextVariant];
+    const nextOutfits = Array.from(new Set([...(asset.outfits || []), cleanName]));
+    await onUpdateAsset(asset.id, { outfitVariants: nextVariants, outfits: nextOutfits });
+    setAddingOutfitAssetId(null);
+    setNewOutfitName('');
+    setNewOutfitScenes('');
+    setNewOutfitDesc('');
+  };
+
+  const handleDeleteOutfitVariant = async (asset: AssetCard, outfitId: string) => {
+    const nextVariants = (asset.outfitVariants || []).filter((o) => o.id !== outfitId);
+    await onUpdateAsset(asset.id, {
+      outfitVariants: nextVariants,
+      outfits: nextVariants.map((o) => o.name),
+    });
+  };
+
+  const handleAddStateEvent = async (asset: AssetCard) => {
+    const label = newStateLabel.trim();
+    if (!label) return;
+    const epNum = Math.max(1, Number((episode?.code || '1').replace(/\D+/g, '')) || 1);
+    const scParts = (newStateScene.trim() || `${epNum}-1`).split('-');
+    const scNum = Math.max(1, Number(scParts[scParts.length - 1]) || 1);
+    const nextEvent: AssetStateEvent = {
+      id: `state_${Date.now().toString(36)}`,
+      episodeIndex: epNum,
+      sceneIndex: scNum,
+      sceneCode: newStateScene.trim() || `${epNum}-1`,
+      operation: 'set',
+      scope: 'scene_only',
+      durability: 'short_term',
+      category: 'costume_damage',
+      stateLabel: label,
+      appearance: newStateAppearance.trim() || label,
+      triggerQuote: '',
+    };
+    const nextTimeline = [...(asset.stateTimeline || []), nextEvent];
+    await onUpdateAsset(asset.id, { stateTimeline: nextTimeline });
+    setAddingStateAssetId(null);
+    setNewStateLabel('');
+    setNewStateAppearance('');
+  };
+
+  const handleDeleteStateEvent = async (asset: AssetCard, stateId: string) => {
+    const nextTimeline = (asset.stateTimeline || []).filter((s) => s.id !== stateId);
+    await onUpdateAsset(asset.id, { stateTimeline: nextTimeline });
+  };
   // POST /api/assets currently defaults previewUrl to a placeholder; auto-PATCH newly created asset with real uploaded image (or empty string)
   const pendingCreatedPreviewRef = useRef<{
     prevIds: Set<string>;
@@ -952,14 +1100,51 @@ export const AssetsView: React.FC<{
   const allCount = assets.length + unreferencedSharedAssets.length;
 
   const filteredProjectOnlyAssets = useMemo(() => {
-    if (kindFilter === 'all') return projectOnlyAssets;
-    return projectOnlyAssets.filter((a) => a.kind === kindFilter);
-  }, [projectOnlyAssets, kindFilter]);
+    const matchesScene = (a: AssetCard) => {
+      if (sceneFilter === 'ALL') return true;
+      const sc = (episode?.scenes || []).find((s) => s.id === sceneFilter);
+      if (!sc) return true;
+      if (sc.locationAssetId === a.id) return true;
+      if ((sc.castAssetIds || []).includes(a.id) || (sc.propAssetIds || []).includes(a.id)) return true;
+      if ((a.appearances || []).some((ap) => ap.sceneId === sc.id || (ap.episodeId === episode?.id && ap.sceneCode === sc.sceneCode))) {
+        return true;
+      }
+      return (sc.cast || []).includes(a.name) || (sc.props || []).includes(a.name) || sc.location === a.name;
+    };
+    const list = projectOnlyAssets.filter(matchesScene);
+    if (kindFilter === 'all') return list;
+    return list.filter((a) => a.kind === kindFilter);
+  }, [projectOnlyAssets, kindFilter, sceneFilter, episode]);
 
   const filteredAllProjectAssets = useMemo(() => {
-    if (kindFilter === 'all') return assets;
-    return assets.filter((a) => a.kind === kindFilter);
-  }, [assets, kindFilter]);
+    const matchesScene = (a: AssetCard) => {
+      if (sceneFilter === 'ALL') return true;
+      const sc = (episode?.scenes || []).find((s) => s.id === sceneFilter);
+      if (!sc) return true;
+      if (sc.locationAssetId === a.id) return true;
+      if ((sc.castAssetIds || []).includes(a.id) || (sc.propAssetIds || []).includes(a.id)) return true;
+      if ((a.appearances || []).some((ap) => ap.sceneId === sc.id || (ap.episodeId === episode?.id && ap.sceneCode === sc.sceneCode))) {
+        return true;
+      }
+      return (sc.cast || []).includes(a.name) || (sc.props || []).includes(a.name) || sc.location === a.name;
+    };
+    const list = assets.filter(matchesScene);
+    if (kindFilter === 'all') return list;
+    return list.filter((a) => a.kind === kindFilter);
+  }, [assets, kindFilter, sceneFilter, episode]);
+
+  const assetReadiness = useMemo(() => {
+    const countKind = (k: string) => {
+      const subset = assets.filter((a) => a.kind === k);
+      const ready = subset.filter((a) => Boolean(a.previewUrl && !a.previewUrl.endsWith('.svg'))).length;
+      return { ready, total: subset.length };
+    };
+    return {
+      character: countKind('character'),
+      scene: countKind('scene'),
+      prop: countKind('prop'),
+    };
+  }, [assets]);
 
   const filteredSharedAssets = useMemo(() => {
     const q = sharedQuery.trim().toLowerCase();
@@ -1336,19 +1521,65 @@ export const AssetsView: React.FC<{
                 fontSize: 12,
                 lineHeight: 1.48,
                 color: asset.visualAnchor ? 'var(--ink-secondary)' : 'var(--ink-tertiary)',
-                display: '-webkit-box',
-                WebkitLineClamp: 2,
-                WebkitBoxOrient: 'vertical',
-                overflow: 'hidden',
                 minHeight: 36,
               }}
               title={asset.visualAnchor || '点击「编辑锚点」补充视觉一致性特征'}
             >
-              {asset.visualAnchor || '暂未填写视觉锚点（发型、服化道、光影材质等）'}
+              <div
+                style={{
+                  display: '-webkit-box',
+                  WebkitLineClamp: 2,
+                  WebkitBoxOrient: 'vertical',
+                  overflow: 'hidden',
+                }}
+              >
+                {asset.visualAnchor || '暂未填写视觉锚点（发型、服化道、光影材质等）'}
+              </div>
             </div>
           )}
 
           <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap', marginTop: 'auto', paddingTop: 4 }}>
+            {mergeMode && !isSharedScoped && (
+              <label
+                style={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: 5,
+                  height: 26,
+                  padding: '0 8px',
+                  borderRadius: 7,
+                  fontSize: 11.5,
+                  fontWeight: 600,
+                  cursor: 'pointer',
+                  background: mergeSelectedIds.includes(asset.id) ? 'var(--accent-soft)' : 'var(--bg-canvas)',
+                  border: mergeSelectedIds.includes(asset.id) ? '1px solid var(--accent)' : '1px solid var(--border-hairline)',
+                  color: mergeSelectedIds.includes(asset.id) ? 'var(--accent)' : 'var(--ink-secondary)',
+                }}
+              >
+                <input
+                  type="checkbox"
+                  checked={mergeSelectedIds.includes(asset.id)}
+                  onChange={() => handleToggleMergeId(asset.id)}
+                />
+                <span>选中合并</span>
+              </label>
+            )}
+            {!asset.previewUrl && asset.ownership !== 'locked' && (
+              <button
+                type="button"
+                className="btn btn-sm btn-primary"
+                style={{ height: 26, fontSize: 11.5 }}
+                disabled={Boolean(generatingPortraitKey)}
+                onClick={() => void handleGeneratePortrait({ assetId: asset.id })}
+              >
+                {generatingPortraitKey === `${asset.id}:` ? (
+                  <Loader2 size={11} className="studio-spin" />
+                ) : (
+                  <ImageIcon size={11} />
+                )}
+                生成定妆图
+              </button>
+            )}
             {editingAnchorId !== asset.id && (
               <button
                 type="button"
@@ -1400,14 +1631,14 @@ export const AssetsView: React.FC<{
             <summary
               style={{
                 cursor: 'pointer',
-                color: 'var(--ink-tertiary)',
-                fontWeight: 500,
+                color: 'var(--ink-secondary)',
+                fontWeight: 600,
                 userSelect: 'none',
               }}
             >
-              展开详细三视图 / 服装 / 声线参数
+              造型变体 ({asset.outfitVariants?.length || 0}) · 状态时间线 ({asset.stateTimeline?.length || 0}) · 参数管理
             </summary>
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 7, marginTop: 8 }}>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 8, marginTop: 8 }}>
               {asset.summary && (
                 <div style={{ color: 'var(--ink-secondary)', lineHeight: 1.5 }}>{asset.summary}</div>
               )}
@@ -1419,13 +1650,304 @@ export const AssetsView: React.FC<{
                 </div>
               )}
 
-              {asset.outfits && asset.outfits.length > 0 && (
-                <div style={{ display: 'flex', flexWrap: 'wrap', gap: 5 }}>
-                  {asset.outfits.map((o) => (
-                    <span key={o} className="runtime-pill">
-                      {o}
-                    </span>
-                  ))}
+              {/* Interactive Multi-Outfit Manager */}
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
+                  <span className="mono" style={{ fontSize: 10.5, fontWeight: 700, color: 'var(--ink-tertiary)' }}>
+                    多套造型变体（{asset.outfitVariants?.length || 0} 套）
+                  </span>
+                  <button
+                    type="button"
+                    className="btn btn-ghost btn-sm"
+                    style={{ height: 22, padding: '0 6px', fontSize: 11 }}
+                    onClick={() =>
+                      setAddingOutfitAssetId((cur) => (cur === asset.id ? null : asset.id))
+                    }
+                  >
+                    <Plus size={11} />
+                    新增造型
+                  </button>
+                </div>
+
+                {addingOutfitAssetId === asset.id && (
+                  <div
+                    style={{
+                      display: 'flex',
+                      flexDirection: 'column',
+                      gap: 6,
+                      padding: 8,
+                      borderRadius: 9,
+                      background: 'var(--bg-canvas)',
+                      border: '1px solid var(--accent)',
+                    }}
+                  >
+                    <div style={{ display: 'grid', gridTemplateColumns: '1fr 90px', gap: 6 }}>
+                      <input
+                        className="apple-input"
+                        style={{ height: 28, fontSize: 11.5 }}
+                        placeholder="造型名称（如：战损黑风衣 / 晚宴礼服）"
+                        value={newOutfitName}
+                        onChange={(e) => setNewOutfitName(e.target.value)}
+                      />
+                      <input
+                        className="apple-input mono"
+                        style={{ height: 28, fontSize: 11 }}
+                        placeholder="场次 1-2"
+                        value={newOutfitScenes}
+                        onChange={(e) => setNewOutfitScenes(e.target.value)}
+                      />
+                    </div>
+                    <input
+                      className="apple-input"
+                      style={{ height: 28, fontSize: 11.5 }}
+                      placeholder="服饰外观细节描写（材质、配色、配饰）…"
+                      value={newOutfitDesc}
+                      onChange={(e) => setNewOutfitDesc(e.target.value)}
+                    />
+                    <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 6 }}>
+                      <button
+                        type="button"
+                        className="btn btn-ghost btn-sm"
+                        style={{ height: 24, fontSize: 11 }}
+                        onClick={() => setAddingOutfitAssetId(null)}
+                      >
+                        取消
+                      </button>
+                      <button
+                        type="button"
+                        className="btn btn-primary btn-sm"
+                        style={{ height: 24, fontSize: 11 }}
+                        disabled={!newOutfitName.trim()}
+                        onClick={() => void handleAddOutfitVariant(asset)}
+                      >
+                        保存造型
+                      </button>
+                    </div>
+                  </div>
+                )}
+
+                {asset.outfitVariants && asset.outfitVariants.length > 0 ? (
+                  asset.outfitVariants.map((ov) => (
+                    <div
+                      key={ov.id}
+                      style={{
+                        display: 'flex',
+                        alignItems: 'center',
+                        gap: 8,
+                        fontSize: 11,
+                        padding: '6px 8px',
+                        borderRadius: 8,
+                        background: 'var(--bg-canvas)',
+                        border: '1px solid var(--border-hairline)',
+                      }}
+                    >
+                      {ov.previewUrl ? (
+                        <img
+                          src={ov.previewUrl}
+                          alt={ov.name}
+                          style={{ width: 34, height: 34, borderRadius: 6, objectFit: 'cover', flexShrink: 0 }}
+                        />
+                      ) : (
+                        <span
+                          style={{
+                            width: 34,
+                            height: 34,
+                            borderRadius: 6,
+                            flexShrink: 0,
+                            display: 'grid',
+                            placeItems: 'center',
+                            background: 'var(--bg-subtle)',
+                            color: 'var(--ink-tertiary)',
+                            fontSize: 10,
+                          }}
+                        >
+                          无图
+                        </span>
+                      )}
+                      <div style={{ flex: 1, minWidth: 0 }}>
+                        <div style={{ display: 'flex', justifyContent: 'space-between', gap: 6, fontWeight: 600 }}>
+                          <span>
+                            {ov.name} {ov.isBaseline ? '(常服)' : ''}
+                          </span>
+                          <span className="mono" style={{ fontSize: 10, color: 'var(--ink-tertiary)' }}>
+                            {ov.sceneCodes.join(', ') || '全集'}
+                          </span>
+                        </div>
+                        <div style={{ color: 'var(--ink-secondary)', marginTop: 2 }}>{ov.description}</div>
+                      </div>
+                      <div style={{ display: 'inline-flex', gap: 4, flexShrink: 0 }}>
+                        <button
+                          type="button"
+                          className="btn btn-sm"
+                          style={{ height: 24, padding: '0 7px', fontSize: 11 }}
+                          title="上传该造型专属参考图"
+                          onClick={() => {
+                            activeUploadOutfitRef.current = { assetId: asset.id, outfitId: ov.id };
+                            outfitFileInputRef.current?.click();
+                          }}
+                        >
+                          <Upload size={11} />
+                          传图
+                        </button>
+                        <button
+                          type="button"
+                          className="btn btn-sm"
+                          style={{ height: 24, padding: '0 7px', fontSize: 11 }}
+                          title="一键生成该造型参考图"
+                          disabled={Boolean(generatingPortraitKey)}
+                          onClick={() =>
+                            void handleGeneratePortrait({ assetId: asset.id, outfitId: ov.id })
+                          }
+                        >
+                          {generatingPortraitKey === `${asset.id}:${ov.id}` ? (
+                            <Loader2 size={11} className="studio-spin" />
+                          ) : (
+                            <Sparkles size={11} color="var(--accent)" />
+                          )}
+                          生图
+                        </button>
+                        <button
+                          type="button"
+                          className="btn btn-ghost btn-icon btn-sm"
+                          style={{ width: 24, height: 24, color: 'var(--danger)' }}
+                          title="删除该造型"
+                          onClick={() => void handleDeleteOutfitVariant(asset, ov.id)}
+                        >
+                          <X size={12} />
+                        </button>
+                      </div>
+                    </div>
+                  ))
+                ) : asset.outfits && asset.outfits.length > 0 ? (
+                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: 5 }}>
+                    {asset.outfits.map((o) => (
+                      <span key={o} className="runtime-pill">
+                        {o}
+                      </span>
+                    ))}
+                  </div>
+                ) : null}
+              </div>
+
+              {/* Interactive State Timeline Manager */}
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
+                  <span className="mono" style={{ fontSize: 10.5, fontWeight: 700, color: 'var(--ink-tertiary)' }}>
+                    局部状态时间线（湿身 / 战损 / 受伤）
+                  </span>
+                  <button
+                    type="button"
+                    className="btn btn-ghost btn-sm"
+                    style={{ height: 22, padding: '0 6px', fontSize: 11 }}
+                    onClick={() =>
+                      setAddingStateAssetId((cur) => (cur === asset.id ? null : asset.id))
+                    }
+                  >
+                    <Plus size={11} />
+                    新增状态
+                  </button>
+                </div>
+
+                {addingStateAssetId === asset.id && (
+                  <div
+                    style={{
+                      display: 'flex',
+                      flexDirection: 'column',
+                      gap: 6,
+                      padding: 8,
+                      borderRadius: 9,
+                      background: 'var(--bg-canvas)',
+                      border: '1px solid #f5a623',
+                    }}
+                  >
+                    <div style={{ display: 'grid', gridTemplateColumns: '76px 1fr', gap: 6 }}>
+                      <input
+                        className="apple-input mono"
+                        style={{ height: 28, fontSize: 11 }}
+                        placeholder="场次 1-2"
+                        value={newStateScene}
+                        onChange={(e) => setNewStateScene(e.target.value)}
+                      />
+                      <input
+                        className="apple-input"
+                        style={{ height: 28, fontSize: 11.5 }}
+                        placeholder="状态标签（如：暴雨湿透 / 眉角擦伤）"
+                        value={newStateLabel}
+                        onChange={(e) => setNewStateLabel(e.target.value)}
+                      />
+                    </div>
+                    <input
+                      className="apple-input"
+                      style={{ height: 28, fontSize: 11.5 }}
+                      placeholder="外貌变化提示词（选填，生图时自动叠加）…"
+                      value={newStateAppearance}
+                      onChange={(e) => setNewStateAppearance(e.target.value)}
+                    />
+                    <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 6 }}>
+                      <button
+                        type="button"
+                        className="btn btn-ghost btn-sm"
+                        style={{ height: 24, fontSize: 11 }}
+                        onClick={() => setAddingStateAssetId(null)}
+                      >
+                        取消
+                      </button>
+                      <button
+                        type="button"
+                        className="btn btn-primary btn-sm"
+                        style={{ height: 24, fontSize: 11 }}
+                        disabled={!newStateLabel.trim()}
+                        onClick={() => void handleAddStateEvent(asset)}
+                      >
+                        保存状态
+                      </button>
+                    </div>
+                  </div>
+                )}
+
+                {asset.stateTimeline && asset.stateTimeline.length > 0 && (
+                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: 5 }}>
+                    {asset.stateTimeline.map((st) => (
+                      <span
+                        key={st.id}
+                        style={{
+                          display: 'inline-flex',
+                          alignItems: 'center',
+                          gap: 4,
+                          fontSize: 10.5,
+                          padding: '2px 7px',
+                          borderRadius: 999,
+                          background: 'rgba(245, 166, 35, 0.14)',
+                          color: '#f5a623',
+                        }}
+                        title={st.appearance}
+                      >
+                        <span>{st.sceneCode} · {st.stateLabel}</span>
+                        <button
+                          type="button"
+                          style={{
+                            border: 'none',
+                            background: 'transparent',
+                            color: 'inherit',
+                            cursor: 'pointer',
+                            padding: 0,
+                            display: 'inline-flex',
+                          }}
+                          title="删除状态"
+                          onClick={() => void handleDeleteStateEvent(asset, st.id)}
+                        >
+                          <X size={10} />
+                        </button>
+                      </span>
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              {asset.appearances && asset.appearances.length > 0 && (
+                <div className="mono" style={{ fontSize: 10.5, color: 'var(--ink-tertiary)' }}>
+                  出场场次：{asset.appearances.map((a) => a.sceneCode).slice(0, 10).join(' · ')}
+                  {asset.appearances.length > 10 ? ` 等 ${asset.appearances.length} 场` : ''}
                 </div>
               )}
 
@@ -1691,16 +2213,7 @@ export const AssetsView: React.FC<{
     <>
       <div className="stage-header">
         <div>
-          <h1 className="stage-title">角色与世界观资产库</h1>
-          <p className="stage-subtitle">
-            {scopeTab === 'pool'
-              ? 'DaVinci 级本地媒体池：零拷贝挂载任意磁盘目录、GB 级大文件流式导入、.docx/.xlsx/.srt 专业解析与断链 Relink'
-              : scopeTab === 'shared'
-                ? '系统共享资产库：全项目通用资产池，可一键引用到当前项目或复制为项目独享副本'
-                : scopeTab === 'all'
-                  ? '合并浏览当前项目独享资产与系统共享资产（支持拖拽图片到独享卡片直接更换参考图）'
-                  : '当前项目完全隔离的独享资产库：上传参考图并锁定视觉锚点，也可一键提升至系统共享库'}
-          </p>
+          <h1 className="stage-title">资产库</h1>
         </div>
         <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
           <div className="segmented" role="tablist" aria-label="资产库范围切换">
@@ -1711,8 +2224,7 @@ export const AssetsView: React.FC<{
               className={`seg-btn ${scopeTab === 'project' ? 'active' : ''}`}
               onClick={() => setScopeTab('project')}
             >
-              <Lock size={11} style={{ marginRight: 4, verticalAlign: -1 }} />
-              本项目独享 ({projectOnlyCount})
+              本项目 ({projectOnlyCount})
             </button>
             <button
               type="button"
@@ -1721,8 +2233,7 @@ export const AssetsView: React.FC<{
               className={`seg-btn ${scopeTab === 'shared' ? 'active' : ''}`}
               onClick={() => setScopeTab('shared')}
             >
-              <Globe size={11} style={{ marginRight: 4, verticalAlign: -1 }} />
-              系统共享库 ({sharedCount})
+              共享库 ({sharedCount})
             </button>
             <button
               type="button"
@@ -1743,18 +2254,34 @@ export const AssetsView: React.FC<{
                 data-testid="assets-media-pool-tab"
               >
                 <FolderOpen size={12} style={{ marginRight: 4, verticalAlign: -2 }} />
-                本地媒体池 ({mediaPool.items.length})
+                媒体池 ({mediaPool.items.length})
               </button>
             )}
           </div>
+          {scopeTab !== 'pool' && Array.isArray(episode?.scenes) && episode.scenes.length > 0 && (
+            <select
+              className="apple-select"
+              aria-label="按场次筛选资产"
+              value={sceneFilter}
+              onChange={(e) => setSceneFilter(e.target.value)}
+              style={{ height: 30, fontSize: 12, padding: '0 8px', width: 'auto', minWidth: 118 }}
+            >
+              <option value="ALL">全部场次 ({episode.scenes.length})</option>
+              {episode.scenes.map((sc) => (
+                <option key={sc.id} value={sc.id}>
+                  {sc.sceneCode} · {sc.location}
+                </option>
+              ))}
+            </select>
+          )}
           {scopeTab !== 'pool' && (
             <div className="segmented">
               {(
                 [
                   ['all', '全部'],
-                  ['character', '角色'],
-                  ['scene', '场景'],
-                  ['prop', '道具'],
+                  ['character', `角色 ${assetReadiness.character.ready}/${assetReadiness.character.total}`],
+                  ['scene', `场景 ${assetReadiness.scene.ready}/${assetReadiness.scene.total}`],
+                  ['prop', `道具 ${assetReadiness.prop.ready}/${assetReadiness.prop.total}`],
                   ['style', '风格'],
                   ['voice', '声线'],
                 ] as const
@@ -1770,23 +2297,56 @@ export const AssetsView: React.FC<{
               ))}
             </div>
           )}
-          {(scopeTab === 'project' || scopeTab === 'all') && onExtractFromScript && (
+          {(scopeTab === 'project' || scopeTab === 'all') && missingPortraitCount > 0 && (
+            <button
+              type="button"
+              className="btn"
+              disabled={Boolean(generatingPortraitKey)}
+              onClick={() => void handleGeneratePortrait({ batchMissing: true })}
+              title="为所有缺少参考图的未锁定资产批量生成定妆图（角色三视图 / 场景定场图 / 道具图）"
+            >
+              {generatingPortraitKey === 'batch' ? (
+                <Loader2 size={13} className="studio-spin" />
+              ) : (
+                <ImageIcon size={13} color="var(--accent)" />
+              )}
+              {generatingPortraitKey === 'batch'
+                ? '批量定妆中…'
+                : `批量定妆生图 (${missingPortraitCount})`}
+            </button>
+          )}
+          {(scopeTab === 'project' || scopeTab === 'all') && projectOnlyAssets.length >= 2 && (
+            <button
+              type="button"
+              className={`btn ${mergeMode ? 'btn-primary' : ''}`}
+              onClick={() => {
+                setMergeMode((v) => !v);
+                setMergeSelectedIds([]);
+                setMergeTargetId('');
+              }}
+              title="手动勾选合并同义/重复资产，自动迁移别名、造型与分镜引用"
+            >
+              <GitMerge size={13} />
+              {mergeMode ? '退出合并' : '合并重复资产'}
+            </button>
+          )}
+          {(scopeTab === 'project' || scopeTab === 'all') && (
             <button
               type="button"
               className="btn"
               disabled={extractingFromScript}
-              onClick={async () => {
-                if (extractingFromScript) return;
-                setExtractingFromScript(true);
-                try {
-                  await onExtractFromScript();
-                } finally {
-                  setExtractingFromScript(false);
+              onClick={() => {
+                if (onWorkspaceUpdated) {
+                  setCompileModalOpen(true);
+                } else if (onExtractFromScript && !extractingFromScript) {
+                  setExtractingFromScript(true);
+                  void onExtractFromScript().finally(() => setExtractingFromScript(false));
                 }
               }}
+              title="多阶段资产编译器 2.0：按集语义抽取 + 服饰状态时间线 + 并查集疑似重复审核"
             >
               {extractingFromScript ? <Loader2 size={13} className="studio-spin" /> : <Wand2 size={13} />}
-              {extractingFromScript ? '抽取资产中…' : '从剧本抽取资产'}
+              {extractingFromScript ? '抽取资产中…' : '智能编译资产'}
             </button>
           )}
           {(scopeTab === 'project' || scopeTab === 'all') && onAskAgent && (
@@ -1836,6 +2396,143 @@ export const AssetsView: React.FC<{
             }
           }}
         />
+        <input
+          ref={outfitFileInputRef}
+          type="file"
+          accept="image/*,.png,.jpg,.jpeg,.webp,.gif,.svg"
+          style={{ display: 'none' }}
+          onChange={async (e) => {
+            const f = e.target.files?.[0];
+            const ref = activeUploadOutfitRef.current;
+            e.target.value = '';
+            if (!f || !ref) return;
+            const asset = assets.find((a) => a.id === ref.assetId);
+            if (!asset) return;
+            try {
+              const dataUrl = await readImageFileAsOptimizedDataUrl(f);
+              const nextVariants = (asset.outfitVariants || []).map((ov) =>
+                ov.id === ref.outfitId ? { ...ov, previewUrl: dataUrl } : ov
+              );
+              await onUpdateAsset(asset.id, {
+                outfitVariants: nextVariants,
+                ...(!asset.previewUrl ? { previewUrl: dataUrl } : {}),
+              });
+              setScopeNotice({ tone: 'ok', text: `已为「${asset.name}」造型上传专属参考图` });
+            } catch (err) {
+              setScopeNotice({ tone: 'err', text: (err as Error).message || '造型图上传失败' });
+            }
+          }}
+        />
+
+        {pendingSandboxOpts && (
+          <div
+            style={{
+              marginBottom: 12,
+              padding: '9px 14px',
+              borderRadius: 10,
+              background: 'rgba(16, 185, 129, 0.12)',
+              border: '1px solid rgba(16, 185, 129, 0.35)',
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              gap: 10,
+              flexWrap: 'wrap',
+              fontSize: 12,
+            }}
+          >
+            <span>未配置生图 API Key，可用「沙盒演练模式 ($0)」立即生成定妆参考图跑通全流程：</span>
+            <div style={{ display: 'flex', gap: 6 }}>
+              <button
+                type="button"
+                className="btn btn-sm btn-primary"
+                style={{ background: '#10b981', borderColor: '#10b981' }}
+                disabled={Boolean(generatingPortraitKey)}
+                onClick={() =>
+                  void handleGeneratePortrait({ ...pendingSandboxOpts, sandboxMode: true })
+                }
+              >
+                {pendingSandboxOpts.outfitId
+                  ? '用沙盒模式 ($0) 生成该造型图'
+                  : pendingSandboxOpts.assetId
+                    ? '用沙盒模式 ($0) 生成该资产定妆图'
+                    : `用沙盒模式 ($0) 立即出定妆图 (${missingPortraitCount})`}
+              </button>
+              <button
+                type="button"
+                className="btn btn-sm btn-ghost"
+                onClick={() => setPendingSandboxOpts(null)}
+              >
+                关闭
+              </button>
+            </div>
+          </div>
+        )}
+
+        {mergeMode && (
+          <div
+            style={{
+              marginBottom: 12,
+              padding: '10px 14px',
+              borderRadius: 12,
+              background: 'var(--bg-surface)',
+              border: '1px solid var(--accent)',
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              gap: 10,
+              flexWrap: 'wrap',
+              fontSize: 12,
+            }}
+          >
+            <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+              <GitMerge size={14} color="var(--accent)" />
+              <strong>合并重复资产模式</strong>
+              <span style={{ color: 'var(--ink-secondary)' }}>
+                请在下方勾选 2 张及以上重复资产（已选 {mergeSelectedIds.length} 项）
+              </span>
+              {mergeSelectedIds.length >= 2 && (
+                <label style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                  <span>保留为主资产：</span>
+                  <select
+                    className="apple-select"
+                    style={{ height: 28, fontSize: 12, padding: '0 8px' }}
+                    value={mergeTargetId}
+                    onChange={(e) => setMergeTargetId(e.target.value)}
+                  >
+                    {mergeSelectedIds.map((id) => {
+                      const a = assets.find((x) => x.id === id);
+                      return (
+                        <option key={id} value={id}>
+                          {a?.name || id}
+                        </option>
+                      );
+                    })}
+                  </select>
+                </label>
+              )}
+            </div>
+            <div style={{ display: 'flex', gap: 6 }}>
+              <button
+                type="button"
+                className="btn btn-sm"
+                onClick={() => {
+                  setMergeMode(false);
+                  setMergeSelectedIds([]);
+                }}
+              >
+                取消
+              </button>
+              <button
+                type="button"
+                className="btn btn-sm btn-primary"
+                disabled={merging || mergeSelectedIds.length < 2}
+                onClick={() => void handleExecuteManualMerge()}
+              >
+                {merging ? '合并中…' : `确认合并 (${mergeSelectedIds.length})`}
+              </button>
+            </div>
+          </div>
+        )}
 
         {scopeNotice && scopeTab !== 'pool' && (
           <div
@@ -2091,18 +2788,7 @@ export const AssetsView: React.FC<{
               <Users size={24} />
             </div>
             <div>
-              <div style={{ fontWeight: 700, fontSize: 16 }}>当前工程尚未创建独享资产卡</div>
-              <p
-                style={{
-                  margin: '6px 0 0',
-                  fontSize: 13,
-                  color: 'var(--ink-secondary)',
-                  maxWidth: 460,
-                  lineHeight: 1.6,
-                }}
-              >
-                本项目资产与其他工程完全隔离。你可以新建独享资产、从剧本抽取，或前往「系统共享库」一键引用/复制通用资产。
-              </p>
+              <div style={{ fontWeight: 600, fontSize: 15 }}>暂无资产</div>
             </div>
             <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', justifyContent: 'center' }}>
               {onExtractFromScript && (
@@ -2121,7 +2807,7 @@ export const AssetsView: React.FC<{
                   }}
                 >
                   {extractingFromScript ? <Loader2 size={13} className="studio-spin" /> : <Wand2 size={13} />}
-                  {extractingFromScript ? '抽取中…' : '从剧本一键抽取资产'}
+                  {extractingFromScript ? '抽取中…' : '从剧本抽取'}
                 </button>
               )}
               <button
@@ -2194,6 +2880,20 @@ export const AssetsView: React.FC<{
           </div>
         )}
       </div>
+
+      {/* Asset Compiler 2.0 Preview & Merge Review Modal */}
+      <AssetCompileModal
+        open={compileModalOpen}
+        episodeId={episode?.id}
+        episodeCode={episode?.code || 'EP01'}
+        episodeCount={episodeCount}
+        onClose={() => setCompileModalOpen(false)}
+        onApplied={(nextState, summary) => {
+          onWorkspaceUpdated?.(nextState);
+          setScopeNotice({ tone: 'ok', text: summary });
+        }}
+        onJumpToStoryboard={onNextStage}
+      />
 
       {/* Create Asset Modal (Backdrop close + Esc close + Internal Scroll + Sticky Footer) */}
       {modalOpen && (

@@ -22,7 +22,7 @@ export const PROJECT_TEMPLATES = [
     tier: 'Cinema Flagship',
     genre: 'Cyberpunk Neo-Noir · Anamorphic',
     tagline:
-      'English showcase for "Cursor for Filmmaking": 1 locked hero shot + 3 smart-routed shots (Seedance 2.6 / Veo 3.1 GA / Kling 4.0) + MCP agent skill.',
+      'Anamorphic 2.39:1 neo-noir trailer with locked hero shot, multi-model routing, and MCP workflow.',
     palette: ['#070B14', '#16243D', '#06B6D4'],
     styleBible:
       'Anamorphic 2.39:1 neo-noir cinematography, wet asphalt cyan and amber neon reflections, 35mm Kodak Vision3 500T grain, crisp motivated rain rim lighting.',

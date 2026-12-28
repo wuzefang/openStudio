@@ -1,8 +1,8 @@
 {
   "name": "openstudio",
   "private": true,
-  "version": "0.2.0",
-  "description": "OpenStudio — The Open-Source, Local-First Cursor for Filmmaking & AI Video (51 MCP Tools · Node Canvas · Hybrid BYOK + ComfyUI $0 · Bundled FFmpeg)",
+  "version": "0.3.0",
+  "description": "OpenStudio — Open-Source, Local-First Filmmaking & Infinite Canvas Studio (57 MCP Tools · Hybrid VFX · BYOK + ComfyUI · Bundled FFmpeg)",
   "license": "Apache-2.0",
   "homepage": "https://wuzefang.github.io/openStudio/",
   "repository": {
@@ -37,7 +37,7 @@
     "mcp:stdio": "node server/mcp-stdio.mjs",
     "cli": "node server/cli.mjs",
     "build": "tsc --noEmit && vite build",
-    "test": "node --test tests/openstudio.test.mjs",
+    "test": "node --test tests/openstudio.test.mjs tests/compilers.test.mjs",
     "build:mac": "bash scripts/build-mac-app.sh",
     "preview": "vite preview",
     "tauri": "tauri",

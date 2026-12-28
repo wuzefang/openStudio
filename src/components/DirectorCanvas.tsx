@@ -53,10 +53,13 @@ import {
   Copy,
   Cpu,
   Download,
+  FastForward,
   FileText,
   Film,
+  FlaskConical,
   Focus,
   FolderOpen,
+  FolderPlus,
   GitFork,
   Hand,
   Image as ImageIcon,
@@ -72,10 +75,13 @@ import {
   Play,
   Plus,
   Redo2,
+  Scissors,
   ShieldCheck,
   Sparkles,
+  StickyNote,
   Trash2,
   Undo2,
+  Ungroup,
   Unlock,
   Upload,
   Users,
@@ -159,6 +165,11 @@ interface SpawnMenuState {
 
 interface CanvasNodeActions {
   onRunNode: (nodeId: string) => void;
+  onRunDownstream: (nodeId: string) => void;
+  onRunGroup: (groupId: string) => void;
+  onUngroup: (groupId: string) => void;
+  onExtractVideoFrame: (nodeId: string, position: 'first' | 'last') => void;
+  onCycleEdgeRole: (edgeId: string) => void;
   onUpdateNode: (nodeId: string, patch: Partial<CanvasNode>) => void;
   onDeleteNode: (nodeId: string) => void;
   onDuplicateNode: (node: CanvasNode) => void;
@@ -172,6 +183,11 @@ interface CanvasNodeActions {
 
 const NOOP_CANVAS_ACTIONS: CanvasNodeActions = {
   onRunNode: () => {},
+  onRunDownstream: () => {},
+  onRunGroup: () => {},
+  onUngroup: () => {},
+  onExtractVideoFrame: () => {},
+  onCycleEdgeRole: () => {},
   onUpdateNode: () => {},
   onDeleteNode: () => {},
   onDuplicateNode: () => {},
@@ -182,6 +198,15 @@ const NOOP_CANVAS_ACTIONS: CanvasNodeActions = {
   onOpenTheatre: () => {},
   onDeleteEdge: () => {},
 };
+
+const GROUP_COLOR_SWATCHES = [
+  { id: 'blue', label: '蓝', hex: '#3b82f6' },
+  { id: 'purple', label: '紫', hex: '#8b5cf6' },
+  { id: 'emerald', label: '绿', hex: '#10b981' },
+  { id: 'amber', label: '琥珀', hex: '#f59e0b' },
+  { id: 'rose', label: '玫瑰', hex: '#f43f5e' },
+  { id: 'slate', label: '灰', hex: '#64748b' },
+] as const;
 
 interface CanvasActionsCtxValue {
   onPortQuickAdd: (payload: PortQuickAddPayload) => void;
@@ -196,11 +221,15 @@ const CanvasActionsContext = createContext<CanvasActionsCtxValue>({
 interface CanvasResourcesCtxValue {
   assets: AssetCard[];
   models: ModelCapability[];
+  nodes: CanvasNode[];
+  edges: CanvasEdge[];
 }
 
 const CanvasResourcesContext = createContext<CanvasResourcesCtxValue>({
   assets: [],
   models: [],
+  nodes: [],
+  edges: [],
 });
 
 interface CanvasInteractionCtxValue {
@@ -462,6 +491,8 @@ const SPAWN_MENU_ITEMS: Array<{
   { type: 'script', label: '分镜脚本', defaultTitle: '分镜脚本节点', channel: 'text' },
   { type: 'director', label: 'AI 分镜导演', defaultTitle: 'AI 分镜导演', channel: 'text' },
   { type: 'custom_task', label: 'ComfyUI / OpenAPI', defaultTitle: '外部开放插件节点', channel: 'video' },
+  { type: 'group', label: '分组框 (Group)', badge: 'NEW', defaultTitle: '镜头分组', channel: 'text' },
+  { type: 'note', label: '便签注释', defaultTitle: '导演便签', channel: 'text' },
 ];
 
 function getNodeChannel(type: CanvasNodeType): PortChannel {
@@ -692,7 +723,12 @@ function areCanvasNodePropsEqual(
     pr.subtitle !== nr.subtitle ||
     pr.status !== nr.status ||
     pr.ownership !== nr.ownership ||
-    pr.refId !== nr.refId
+    pr.refId !== nr.refId ||
+    pr.width !== nr.width ||
+    pr.height !== nr.height ||
+    pr.color !== nr.color ||
+    pr.groupId !== nr.groupId ||
+    pr.collapsed !== nr.collapsed
   ) {
     return false;
   }
@@ -925,6 +961,10 @@ function NodeIcon({ type, size = 13 }: { type: CanvasNodeType; size?: number }) 
     case 'editor':
     case 'output':
       return <Maximize2 size={size} />;
+    case 'group':
+      return <FolderPlus size={size} />;
+    case 'note':
+      return <StickyNote size={size} />;
     default:
       return <Cpu size={size} />;
   }
@@ -939,7 +979,7 @@ interface NodePromptDockProps {
 /** Mounted ONLY for the single currently-selected promptable node so 100+ unselected nodes stay ultra-light */
 const NodePromptDock: React.FC<NodePromptDockProps> = React.memo(({ raw, shot, aspectRatio }) => {
   const { actionsRef } = useContext(CanvasActionsContext);
-  const { assets, models } = useContext(CanvasResourcesContext);
+  const { assets, models, nodes: allCanvasNodes, edges: allCanvasEdges } = useContext(CanvasResourcesContext);
   const nd = raw.data || {};
   const isTextLike = raw.type === 'text' || raw.type === 'script' || raw.type === 'director';
   const isVideo = raw.type === 'video';
@@ -1266,14 +1306,97 @@ const NodePromptDock: React.FC<NodePromptDockProps> = React.memo(({ raw, shot, a
         )}
       </div>
 
-      {referencedAssets.length > 0 && (
+      {(() => {
+        if (isTextLike || isAudio) return null;
+        const incomingRefEdges = (allCanvasEdges || [])
+          .filter((e) => e.to === raw.id)
+          .map((e) => {
+            const src = (allCanvasNodes || []).find((n) => n.id === e.from);
+            if (!src || !['image', 'shot', 'asset', 'stage3d', 'video'].includes(src.type)) return null;
+            const srcTake =
+              src.data?.takeHistory && src.data.takeHistory.length > 0
+                ? src.data.takeHistory[Math.min(src.data.activeTakeIndex ?? 0, src.data.takeHistory.length - 1)]
+                : null;
+            const thumb = srcTake?.previewUrl || src.data?.previewUrl || '';
+            const roleLabel =
+              e.targetHandle === 'first_frame'
+                ? '首帧'
+                : e.targetHandle === 'end_frame'
+                  ? '尾帧'
+                  : '参考图';
+            return { edge: e, src, thumb, roleLabel };
+          })
+          .filter(Boolean) as Array<{ edge: CanvasEdge; src: CanvasNode; thumb: string; roleLabel: string }>;
+
+        if (incomingRefEdges.length === 0 && referencedAssets.length === 0) return null;
+        return (
+          <div className="otv-ref-slots-bar">
+            <span className="otv-ref-slots-label mono">
+              绑定输入 ({incomingRefEdges.length + referencedAssets.length})
+            </span>
+            {incomingRefEdges.map(({ edge, src, thumb, roleLabel }) => (
+              <button
+                key={edge.id}
+                type="button"
+                className="otv-ref-slot-chip"
+                title={`上游连线「${src.title}」· 点击切换角色（首帧 / 尾帧 / 参考图）`}
+                onClick={(ev) => {
+                  ev.stopPropagation();
+                  actionsRef.current.onCycleEdgeRole(edge.id);
+                }}
+              >
+                {thumb && !isPlayableVideoUrl(thumb) ? (
+                  <img src={thumb} alt={src.title} className="otv-mention-chip-thumb" />
+                ) : (
+                  <span className="otv-mention-chip-fallback">{src.title.slice(0, 1)}</span>
+                )}
+                <span className="otv-ref-role-tag">{roleLabel}</span>
+                <span className="otv-mention-chip-name">{src.title.slice(0, 10)}</span>
+              </button>
+            ))}
+            {referencedAssets.map((a) => (
+              <span
+                key={a.id}
+                className={`otv-mention-chip${a.previewUrl ? '' : ' is-missing-ref'}`}
+                title={
+                  a.previewUrl
+                    ? `${a.name} · 已绑定参考图，生图/生视频时自动注入`
+                    : `${a.name} · 暂缺参考图（生图时仅注入文本视觉锚点，建议先在资产库补图）`
+                }
+              >
+                {a.previewUrl ? (
+                  <img src={a.previewUrl} alt={a.name} className="otv-mention-chip-thumb" />
+                ) : (
+                  <span className="otv-mention-chip-fallback">{a.name.slice(0, 1)}</span>
+                )}
+                <span className="otv-mention-chip-name">@{a.name}</span>
+                {!a.previewUrl && <span className="otv-missing-ref-tag">无图</span>}
+                <button
+                  type="button"
+                  className="otv-mention-chip-remove"
+                  title={`移除 @${a.name}`}
+                  aria-label={`移除 @${a.name}`}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    commitPrompt(removeAssetMention(promptDraft, a));
+                  }}
+                >
+                  <X size={10} />
+                </button>
+              </span>
+            ))}
+          </div>
+        );
+      })()}
+
+      {(isTextLike || isAudio) && referencedAssets.length > 0 && (
         <div className="otv-mention-chips-row">
           {referencedAssets.map((a) => (
             <span key={a.id} className="otv-mention-chip" title={`${a.name} · ${a.role}`}>
               {a.previewUrl ? (
                 <img src={a.previewUrl} alt={a.name} className="otv-mention-chip-thumb" />
               ) : (
-                <span className="otv-mention-chip-fallback">@</span>
+                <span className="otv-mention-chip-fallback">{a.name.slice(0, 1)}</span>
               )}
               <span className="otv-mention-chip-name">@{a.name}</span>
               <button
@@ -1764,6 +1887,149 @@ const OpenCanvasNode: React.FC<NodeProps<Node<FlowNodePayload>>> = React.memo(
     actionsRef.current.onUpdateNode(raw.id, { data: { ...nd, prompt: nextVal } });
   };
 
+  if (raw.type === 'group') {
+    const tint = raw.color || '#3b82f6';
+    const gw = Math.max(320, Number(raw.width) || 680);
+    const gh = Math.max(220, Number(raw.height) || 400);
+    return (
+      <div
+        className={`otv-group-node${selected ? ' is-selected' : ''}`}
+        style={{
+          width: gw,
+          height: gh,
+          borderColor: selected ? tint : `${tint}66`,
+          background: `${tint}12`,
+        }}
+      >
+        <div className="otv-group-header" style={{ borderBottomColor: `${tint}33` }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 0, flex: 1 }}>
+            <span className="otv-group-dot" style={{ background: tint }} />
+            {editingTitle ? (
+              <input
+                className="otv-title-input nodrag"
+                autoFocus
+                value={titleDraft}
+                onChange={(e) => setTitleDraft(e.target.value)}
+                onBlur={() => {
+                  setEditingTitle(false);
+                  if (titleDraft.trim() && titleDraft !== raw.title) {
+                    actionsRef.current.onUpdateNode(raw.id, { title: titleDraft.trim() });
+                  }
+                }}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') (e.target as HTMLInputElement).blur();
+                }}
+              />
+            ) : (
+              <span
+                className="otv-group-title"
+                title="拖动分组框可整体移动组内所有节点 · 双击改组名"
+                onDoubleClick={(e) => {
+                  e.stopPropagation();
+                  setEditingTitle(true);
+                }}
+              >
+                {raw.title}
+              </span>
+            )}
+          </div>
+          <div className="otv-group-actions nodrag" onMouseDown={(e) => e.stopPropagation()}>
+            <div className="otv-group-swatches">
+              {GROUP_COLOR_SWATCHES.map((sw) => (
+                <button
+                  key={sw.id}
+                  type="button"
+                  title={`分组色：${sw.label}`}
+                  className={`otv-group-swatch${tint === sw.hex ? ' active' : ''}`}
+                  style={{ background: sw.hex }}
+                  onClick={() => actionsRef.current.onUpdateNode(raw.id, { color: sw.hex })}
+                />
+              ))}
+            </div>
+            <button
+              type="button"
+              className="otv-group-btn"
+              title="按拓扑顺序运行该分组内所有可执行节点"
+              onClick={() => actionsRef.current.onRunGroup(raw.id)}
+            >
+              <Play size={11} />
+              <span>运行整组</span>
+            </button>
+            <button
+              type="button"
+              className="otv-group-btn"
+              title="解组（保留组内所有节点）"
+              onClick={() => actionsRef.current.onUngroup(raw.id)}
+            >
+              <Ungroup size={11} />
+              <span>解组</span>
+            </button>
+            <button
+              type="button"
+              className="otv-group-btn danger"
+              title="删除分组框（保留组内节点）"
+              onClick={() => actionsRef.current.onUngroup(raw.id)}
+            >
+              <Trash2 size={11} />
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  if (raw.type === 'note') {
+    const tint = raw.color || '#f59e0b';
+    return (
+      <div
+        className={`otv-note-node${selected ? ' is-selected' : ''}`}
+        style={{
+          borderColor: selected ? tint : `${tint}66`,
+          background: `${tint}18`,
+        }}
+      >
+        <div className="otv-note-header">
+          <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5, fontWeight: 650, fontSize: 12 }}>
+            <StickyNote size={12} color={tint} />
+            {raw.title || '导演便签'}
+          </span>
+          <div style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }} className="nodrag">
+            {GROUP_COLOR_SWATCHES.slice(0, 4).map((sw) => (
+              <button
+                key={sw.id}
+                type="button"
+                className={`otv-group-swatch${tint === sw.hex ? ' active' : ''}`}
+                style={{ background: sw.hex }}
+                onClick={() => actionsRef.current.onUpdateNode(raw.id, { color: sw.hex })}
+              />
+            ))}
+            <button
+              type="button"
+              className="otv-group-btn danger"
+              title="删除便签"
+              onClick={() => actionsRef.current.onDeleteNode(raw.id)}
+            >
+              <Trash2 size={11} />
+            </button>
+          </div>
+        </div>
+        <textarea
+          className="otv-note-textarea nodrag nowheel"
+          placeholder="写下镜头备注、节奏想法或返修意见…"
+          value={promptDraft}
+          onChange={(e) => setPromptDraft(e.target.value)}
+          onBlur={() => {
+            if (promptDraft !== (raw.data?.prompt || '')) {
+              actionsRef.current.onUpdateNode(raw.id, {
+                data: { ...nd, prompt: promptDraft },
+              });
+            }
+          }}
+        />
+      </div>
+    );
+  }
+
   return (
     <div
       className={`otv-node otv-node-wrapper ${selected ? 'selected' : ''} ${isRunning ? 'running' : ''} ${
@@ -1785,6 +2051,22 @@ const OpenCanvasNode: React.FC<NodeProps<Node<FlowNodePayload>>> = React.memo(
           <button type="button" title="运行生成" onClick={() => actionsRef.current.onRunNode(raw.id)}>
             <Play size={13} />
           </button>
+          <button
+            type="button"
+            title="从此节点向后运行整条下游分支 (DAG)"
+            onClick={() => actionsRef.current.onRunDownstream(raw.id)}
+          >
+            <FastForward size={13} />
+          </button>
+          {isVideo && previewUrl && (
+            <button
+              type="button"
+              title="视频抽尾帧 → 生成下游参考图节点"
+              onClick={() => actionsRef.current.onExtractVideoFrame(raw.id, 'last')}
+            >
+              <Scissors size={13} />
+            </button>
+          )}
           <button type="button" title="派生 A/B 双模型对比分支" onClick={() => actionsRef.current.onSpawnAb(raw.id)}>
             <GitFork size={13} />
           </button>
@@ -2343,6 +2625,11 @@ interface Props {
   ) => Promise<CanvasNode>;
   onUpdateNode: (nodeId: string, patch: Partial<CanvasNode>) => Promise<void>;
   onRunNode: (nodeId: string) => Promise<void>;
+  onRunDownstream?: (nodeId: string) => Promise<void>;
+  onRunGroup?: (groupId: string) => Promise<void>;
+  onExtractVideoFrame?: (nodeId: string, position: 'first' | 'last') => Promise<void>;
+  sandboxMode?: boolean;
+  onToggleSandboxMode?: () => Promise<void>;
   onRunAll: () => Promise<void>;
   onSpawnAbBranch: (sourceNodeId: string) => Promise<void>;
   onSetConsistencyLock: (lock: ConsistencyLock) => Promise<void>;
@@ -2378,6 +2665,11 @@ const DirectorCanvasInner: React.FC<Props> = ({
   onAddNode,
   onUpdateNode,
   onRunNode,
+  onRunDownstream,
+  onRunGroup,
+  onExtractVideoFrame,
+  sandboxMode = false,
+  onToggleSandboxMode,
   onRunAll,
   onSpawnAbBranch,
   onSetConsistencyLock,
@@ -2437,15 +2729,20 @@ const DirectorCanvasInner: React.FC<Props> = ({
   menusOpenRef.current = Boolean(quickConnect || spawnMenu || exportMenuOpen);
   const classifyWheel = useMemo(() => createWheelClassifier(), []);
 
-  /** Zero-rerender Semantic LOD toggle via DOM dataset attribute (100+ nodes 60fps zoom) */
+  /** Zero-rerender 3-tier Semantic LOD toggle via DOM dataset attribute (1000+ nodes 60fps zoom) */
   const syncStageLod = useCallback((zoom: number) => {
     const el = stageRef.current;
     if (!el) return;
-    const nextLod = zoom < 0.48 ? 'compact' : 'full';
+    const nextLod = zoom < 0.3 ? 'macro' : zoom < 0.48 ? 'compact' : 'full';
     if (el.dataset.lod !== nextLod) {
       el.dataset.lod = nextLod;
     }
   }, []);
+  const groupDragStartRef = useRef<{
+    groupId: string;
+    groupStart: { x: number; y: number };
+    memberStarts: Array<{ id: string; x: number; y: number }>;
+  } | null>(null);
 
   const shotsById = useMemo(() => new Map(episode.shots.map((s) => [s.id, s])), [episode.shots]);
   const assetsById = useMemo(() => new Map(assets.map((a) => [a.id, a])), [assets]);
@@ -2572,9 +2869,42 @@ const DirectorCanvasInner: React.FC<Props> = ({
     [onToggleShotLock, onUpdateNode]
   );
 
+  const handleUngroup = useCallback(
+    async (groupId: string) => {
+      const nextNodes = (episode.canvasNodes || [])
+        .filter((n) => n.id !== groupId)
+        .map((n) => (n.groupId === groupId ? { ...n, groupId: null } : n));
+      await onSaveCanvas(nextNodes, episode.canvasEdges || []);
+    },
+    [episode.canvasNodes, episode.canvasEdges, onSaveCanvas]
+  );
+
+  const handleCycleEdgeRole = useCallback(
+    async (edgeId: string) => {
+      const cycle: Record<string, { targetHandle: string; label: string }> = {
+        first_frame: { targetHandle: 'end_frame', label: '尾帧' },
+        end_frame: { targetHandle: 'ref_image', label: '参考图' },
+        ref_image: { targetHandle: 'first_frame', label: '首帧' },
+      };
+      const nextEdges = (episode.canvasEdges || []).map((e) => {
+        if (e.id !== edgeId) return e;
+        const cur = e.targetHandle && cycle[e.targetHandle] ? e.targetHandle : 'ref_image';
+        const next = cycle[cur];
+        return { ...e, targetHandle: next.targetHandle, label: next.label };
+      });
+      await onSaveCanvas(episode.canvasNodes || [], nextEdges);
+    },
+    [episode.canvasNodes, episode.canvasEdges, onSaveCanvas]
+  );
+
   const actionsRef = useRef<CanvasNodeActions>(NOOP_CANVAS_ACTIONS);
   actionsRef.current = {
     onRunNode: (id) => void onRunNode(id),
+    onRunDownstream: (id) => void (onRunDownstream ? onRunDownstream(id) : onRunNode(id)),
+    onRunGroup: (gid) => void onRunGroup?.(gid),
+    onUngroup: (gid) => void handleUngroup(gid),
+    onExtractVideoFrame: (nid, pos) => void onExtractVideoFrame?.(nid, pos),
+    onCycleEdgeRole: (eid) => void handleCycleEdgeRole(eid),
     onUpdateNode: (id, patch) => void onUpdateNode(id, patch),
     onDeleteNode: (id) => void handleDeleteNode(id),
     onDuplicateNode: (nd) => void handleDuplicateNode(nd),
@@ -2592,6 +2922,8 @@ const DirectorCanvasInner: React.FC<Props> = ({
         id: n.id,
         type: 'openNode',
         position: { x: n.x, y: n.y },
+        zIndex: n.type === 'group' ? -10 : 1,
+        dragHandle: n.type === 'group' ? '.otv-group-header' : undefined,
         data: {
           raw: n,
           shot: n.refId ? shotsById.get(n.refId) : undefined,
@@ -2613,7 +2945,9 @@ const DirectorCanvasInner: React.FC<Props> = ({
     () =>
       (episode.canvasEdges || []).map((e) => {
         const srcNode = nodesById.get(e.from);
+        const dstNode = nodesById.get(e.to);
         const channel: PortChannel = e.kind === 'audio' ? 'audio' : srcNode ? getNodeChannel(srcNode.type) : 'image';
+        const isFlowing = srcNode?.status === 'running' || dstNode?.status === 'running';
         return {
           id: e.id,
           type: 'interactive',
@@ -2622,7 +2956,7 @@ const DirectorCanvasInner: React.FC<Props> = ({
           sourceHandle: 'out',
           targetHandle: 'in',
           label: e.label,
-          animated: e.kind === 'task' || e.kind === 'consistency',
+          animated: isFlowing || e.kind === 'task' || e.kind === 'consistency',
           data: { channel },
         };
       }),
@@ -2652,6 +2986,51 @@ const DirectorCanvasInner: React.FC<Props> = ({
   useEffect(() => setRfEdges(mappedEdges), [mappedEdges, setRfEdges]);
 
   const selectedRfNodes = useMemo(() => rfNodes.filter((n) => n.selected), [rfNodes]);
+
+  const handleGroupSelected = useCallback(async () => {
+    const members = selectedRfNodes.filter((n) => n.data.raw.type !== 'group');
+    if (members.length < 2) return;
+    const padX = 28;
+    const padTop = 52;
+    const padBottom = 28;
+    let minX = Infinity;
+    let minY = Infinity;
+    let maxX = -Infinity;
+    let maxY = -Infinity;
+    for (const m of members) {
+      const mw = m.measured?.width || NODE_W;
+      const mh = m.measured?.height || NODE_H_FALLBACK;
+      minX = Math.min(minX, m.position.x);
+      minY = Math.min(minY, m.position.y);
+      maxX = Math.max(maxX, m.position.x + mw);
+      maxY = Math.max(maxY, m.position.y + mh);
+    }
+    const existingGroupCount = (episode.canvasNodes || []).filter((n) => n.type === 'group').length;
+    const swatch = GROUP_COLOR_SWATCHES[existingGroupCount % GROUP_COLOR_SWATCHES.length];
+    const groupId = `group_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 5)}`;
+    const groupNode: CanvasNode = {
+      id: groupId,
+      type: 'group',
+      title: `镜头分组 ${existingGroupCount + 1}`,
+      subtitle: `${members.length} 个节点`,
+      x: Math.round(minX - padX),
+      y: Math.round(minY - padTop),
+      width: Math.round(maxX - minX + padX * 2),
+      height: Math.round(maxY - minY + padTop + padBottom),
+      color: swatch.hex,
+      status: 'idle',
+      ownership: 'user_edited',
+      data: {},
+    };
+    const memberIdSet = new Set(members.map((m) => m.id));
+    const nextNodes = [
+      groupNode,
+      ...(episode.canvasNodes || []).map((n) =>
+        memberIdSet.has(n.id) ? { ...n, groupId } : n
+      ),
+    ];
+    await onSaveCanvas(nextNodes, episode.canvasEdges || []);
+  }, [selectedRfNodes, episode.canvasNodes, episode.canvasEdges, onSaveCanvas]);
 
   const handleAlignLeft = useCallback(async () => {
     if (selectedRfNodes.length < 2) return;
@@ -3104,6 +3483,20 @@ const DirectorCanvasInner: React.FC<Props> = ({
     (_evt: unknown, dragged: Node, allDragged?: Node[]) => {
       isDraggingNodeRef.current = true;
       hideSnapGuides();
+      const draggedRaw = (dragged.data as FlowNodePayload | undefined)?.raw;
+      if (draggedRaw?.type === 'group') {
+        const members = reactFlow
+          .getNodes()
+          .filter((n) => (n.data as FlowNodePayload | undefined)?.raw?.groupId === dragged.id)
+          .map((n) => ({ id: n.id, x: n.position.x, y: n.position.y }));
+        groupDragStartRef.current = {
+          groupId: dragged.id,
+          groupStart: { x: dragged.position.x, y: dragged.position.y },
+          memberStarts: members,
+        };
+      } else {
+        groupDragStartRef.current = null;
+      }
       const draggedIds = new Set(
         (allDragged && allDragged.length ? allDragged : [dragged]).map((n) => n.id)
       );
@@ -3124,6 +3517,20 @@ const DirectorCanvasInner: React.FC<Props> = ({
   /** Zero-rerender 60fps Smart Magnetic Alignment Guides (direct SVG DOM ref updates only) */
   const handleNodeDrag = useCallback(
     (_evt: unknown, dragged: Node) => {
+      const grpDrag = groupDragStartRef.current;
+      if (grpDrag && grpDrag.groupId === dragged.id && grpDrag.memberStarts.length > 0) {
+        const dx = dragged.position.x - grpDrag.groupStart.x;
+        const dy = dragged.position.y - grpDrag.groupStart.y;
+        const startMap = new Map(grpDrag.memberStarts.map((m) => [m.id, m]));
+        setRfNodes((prev) =>
+          prev.map((n) => {
+            const st = startMap.get(n.id);
+            return st ? { ...n, position: { x: st.x + dx, y: st.y + dy } } : n;
+          })
+        );
+        hideSnapGuides();
+        return;
+      }
       if (!snapEnabled) {
         hideSnapGuides();
         return;
@@ -3261,6 +3668,16 @@ const DirectorCanvasInner: React.FC<Props> = ({
           x: Math.round(n.position.x + snapDx),
           y: Math.round(n.position.y + snapDy),
         });
+      }
+
+      const grpDrag = groupDragStartRef.current;
+      groupDragStartRef.current = null;
+      if (grpDrag && grpDrag.groupId === dragged.id && grpDrag.memberStarts.length > 0) {
+        const dx = Math.round(dragged.position.x - grpDrag.groupStart.x);
+        const dy = Math.round(dragged.position.y - grpDrag.groupStart.y);
+        for (const m of grpDrag.memberStarts) {
+          movedMap.set(m.id, { x: Math.round(m.x + dx), y: Math.round(m.y + dy) });
+        }
       }
 
       if (snapDx !== 0 || snapDy !== 0) {
@@ -3475,6 +3892,12 @@ const DirectorCanvasInner: React.FC<Props> = ({
       } else if ((e.metaKey || e.ctrlKey) && e.key === '0') {
         e.preventDefault();
         void fitView({ padding: 0.2, duration: 300 });
+      } else if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'g') {
+        const selMembers = rfNodes.filter((n) => n.selected && n.data.raw.type !== 'group');
+        if (selMembers.length >= 2) {
+          e.preventDefault();
+          void handleGroupSelected();
+        }
       } else if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'd') {
         const selNodes = rfNodes.filter((n) => n.selected);
         if (selNodes.length >= 2) {
@@ -3571,8 +3994,13 @@ const DirectorCanvasInner: React.FC<Props> = ({
   );
 
   const resourcesCtx = useMemo<CanvasResourcesCtxValue>(
-    () => ({ assets, models }),
-    [assets, models]
+    () => ({
+      assets,
+      models,
+      nodes: episode.canvasNodes || [],
+      edges: episode.canvasEdges || [],
+    }),
+    [assets, models, episode.canvasNodes, episode.canvasEdges]
   );
 
   const isMultiSelected = selectedRfNodes.length >= 2;
@@ -3773,6 +4201,8 @@ const DirectorCanvasInner: React.FC<Props> = ({
                       { type: 'director', label: 'AI 分镜导演', defaultTitle: 'AI 分镜导演' },
                       { type: 'editor', label: '成片剪辑器', defaultTitle: '成片剪辑器' },
                       { type: 'custom_task', label: 'ComfyUI / OpenAPI', defaultTitle: '外部开放插件节点' },
+                      { type: 'group', label: '分组框 (Group)', defaultTitle: '镜头分组' },
+                      { type: 'note', label: '便签注释', defaultTitle: '导演便签' },
                     ] as Array<{ type: CanvasNodeType; label: string; defaultTitle: string }>
                   ).map((item) => (
                     <button
@@ -3893,11 +4323,32 @@ const DirectorCanvasInner: React.FC<Props> = ({
                         })
                       }
                     >
-                      <img
-                        src={a.previewUrl}
-                        alt=""
-                        style={{ width: 24, height: 24, borderRadius: 6, objectFit: 'cover', flexShrink: 0 }}
-                      />
+                      {a.previewUrl ? (
+                        <img
+                          src={a.previewUrl}
+                          alt=""
+                          style={{ width: 24, height: 24, borderRadius: 6, objectFit: 'cover', flexShrink: 0 }}
+                        />
+                      ) : (
+                        <span
+                          style={{
+                            width: 24,
+                            height: 24,
+                            borderRadius: 6,
+                            flexShrink: 0,
+                            display: 'inline-flex',
+                            alignItems: 'center',
+                            justifyContent: 'center',
+                            fontSize: 11,
+                            fontWeight: 700,
+                            background: 'var(--accent-soft)',
+                            color: 'var(--accent)',
+                            border: '1px solid var(--border-hairline)',
+                          }}
+                        >
+                          {a.name.slice(0, 1)}
+                        </span>
+                      )}
                       <div style={{ textAlign: 'left', minWidth: 0, flex: 1 }}>
                         <div style={{ fontWeight: 600, fontSize: 12, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
                           {a.name}
@@ -3997,6 +4448,7 @@ const DirectorCanvasInner: React.FC<Props> = ({
             edges={rfEdges}
             nodeTypes={NODE_TYPES}
             edgeTypes={EDGE_TYPES}
+            onlyRenderVisibleElements
             connectionLineComponent={FlowingConnectionLine}
             connectionRadius={46}
             connectOnClick={false}
@@ -4022,6 +4474,30 @@ const DirectorCanvasInner: React.FC<Props> = ({
             }}
             onPaneContextMenu={handlePaneContextMenu}
             onPaneClick={() => dismissMenus()}
+            onNodeClick={(_evt, clickedNode) => {
+              const rect = stageRef.current?.getBoundingClientRect();
+              if (!rect) return;
+              const vp = getViewport();
+              const nodeW = clickedNode.measured?.width || 280;
+              const nodeH = clickedNode.measured?.height || 200;
+              const centerX = vp.x + (clickedNode.position.x + nodeW / 2) * vp.zoom;
+              const bottomY = vp.y + (clickedNode.position.y + nodeH) * vp.zoom;
+              const dockHalfW = 224;
+              const dockH = 210;
+              let nextX = vp.x;
+              let nextY = vp.y;
+              if (centerX + dockHalfW > rect.width - 16) {
+                nextX -= centerX + dockHalfW - (rect.width - 16);
+              } else if (centerX - dockHalfW < 76) {
+                nextX += 76 - (centerX - dockHalfW);
+              }
+              if (bottomY + dockH > rect.height - 64) {
+                nextY -= bottomY + dockH - (rect.height - 64);
+              }
+              if (nextX !== vp.x || nextY !== vp.y) {
+                reactFlow.setViewport({ x: nextX, y: nextY, zoom: vp.zoom }, { duration: 220 });
+              }
+            }}
             onMoveEnd={() => {
               if (zoomSyncTimerRef.current !== null) {
                 window.clearTimeout(zoomSyncTimerRef.current);
@@ -4122,6 +4598,28 @@ const DirectorCanvasInner: React.FC<Props> = ({
                   <ShieldCheck size={11} />
                   一致性锁 {lock.locked ? 'ON' : 'OFF'}
                 </button>
+                {onToggleSandboxMode && (
+                  <button
+                    type="button"
+                    data-testid="canvas-sandbox-toggle"
+                    className={`btn btn-sm ${sandboxMode ? 'btn-primary' : ''}`}
+                    style={{
+                      height: 22,
+                      padding: '0 8px',
+                      fontSize: 11,
+                      ...(sandboxMode ? { background: '#10b981', borderColor: '#10b981', color: '#fff' } : {}),
+                    }}
+                    title={
+                      sandboxMode
+                        ? '沙盒演练已开启：未配模型 Key 时用本机 FFmpeg / 故事板帧 $0 跑通全链路'
+                        : '开启沙盒演练：无需 API Key 即可端到端试跑生图、生视频、抽尾帧与配音全流程'
+                    }
+                    onClick={() => void onToggleSandboxMode()}
+                  >
+                    <FlaskConical size={11} />
+                    沙盒演练 {sandboxMode ? 'ON' : 'OFF'}
+                  </button>
+                )}
                 {zenMode && onNavigateSection && (
                   <div className="zen-workflow-jumps">
                     <button
@@ -4360,7 +4858,7 @@ const DirectorCanvasInner: React.FC<Props> = ({
               <div className="otv-empty-canvas-box">
                 <div className="otv-empty-hint-pill">
                   <Sparkles size={13} />
-                  <span>双击空白画布创建节点 · 支持拖入图片/视频/音频 · 或从下方直接开始</span>
+                  <span>双击画布创建节点，或拖入素材</span>
                 </div>
                 <div className="otv-empty-cards-4">
                   {EMPTY_CANVAS_CARDS.map((card) => (
@@ -4429,6 +4927,15 @@ const DirectorCanvasInner: React.FC<Props> = ({
                 <span>水平等距</span>
               </button>
               <span className="otv-multiselect-sep" />
+              <button
+                type="button"
+                className="otv-multiselect-btn"
+                title="打组：将选中节点包进分组框一起拖动与整组运行 (Ctrl+G)"
+                onClick={() => void handleGroupSelected()}
+              >
+                <FolderPlus size={13} />
+                <span>打组</span>
+              </button>
               <button
                 type="button"
                 className="otv-multiselect-btn otv-multiselect-primary"

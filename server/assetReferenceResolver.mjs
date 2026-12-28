@@ -130,6 +130,11 @@ export function extractMentionedAssets(text, assets = []) {
     for (const v of normalizeAssetNameVariants(asset.name)) {
       if (!byVariant.has(v)) byVariant.set(v, asset);
     }
+    for (const alias of Array.isArray(asset.aliases) ? asset.aliases : []) {
+      for (const v of normalizeAssetNameVariants(alias)) {
+        if (!byVariant.has(v)) byVariant.set(v, asset);
+      }
+    }
   }
 
   const matched = [];
@@ -149,7 +154,43 @@ export function extractMentionedAssets(text, assets = []) {
 }
 
 /**
+ * Resolve the highest-priority preview image & visualAnchor for an asset in a given shot/scene:
+ * prefers the scene-selected OutfitVariant's `previewUrl` (costume continuity!) over parent `asset.previewUrl`.
+ */
+function resolveAssetVariantForShot(asset, linkedShot, episode) {
+  if (!asset) return { previewUrl: '', visualAnchor: '', outfitName: '' };
+  const variants = Array.isArray(asset.outfitVariants) ? asset.outfitVariants : [];
+  if (variants.length === 0 || asset.kind !== 'character') {
+    return {
+      previewUrl: String(asset.previewUrl || '').trim(),
+      visualAnchor: String(asset.visualAnchor || '').trim(),
+      outfitName: '',
+    };
+  }
+  const scene =
+    linkedShot?.sceneId && Array.isArray(episode?.scenes)
+      ? episode.scenes.find((s) => s.id === linkedShot.sceneId)
+      : null;
+  const chosenOutfitId =
+    linkedShot?.selectedOutfitByAssetId?.[asset.id] ||
+    scene?.characterOutfitMap?.[asset.id];
+  const matched =
+    (chosenOutfitId && variants.find((v) => v.id === chosenOutfitId)) ||
+    (scene?.sceneCode && variants.find((v) => Array.isArray(v.sceneCodes) && v.sceneCodes.includes(scene.sceneCode))) ||
+    variants.find((v) => v.isBaseline) ||
+    null;
+
+  return {
+    previewUrl: String(matched?.imageUrl || matched?.previewUrl || asset.previewUrl || '').trim(),
+    visualAnchor: String(matched?.visualAnchor || asset.visualAnchor || '').trim(),
+    outfitName: matched?.name || '',
+  };
+}
+
+/**
  * Collect multi-reference images and visual anchors for an image/video canvas node.
+ * Respects `linkedShot.visualDisabledAssetIds` (off-screen / voiceover characters do not inject visual face refs)
+ * and prefers scene-specific `OutfitVariant.previewUrl` when available.
  */
 export function resolveNodeAssetReferences({
   node,
@@ -164,6 +205,9 @@ export function resolveNodeAssetReferences({
 } = {}) {
   const assetList = Array.isArray(assets) ? assets.filter(Boolean) : [];
   const assetById = new Map(assetList.map((a) => [String(a.id), a]));
+  const visualDisabledIds = new Set(
+    Array.isArray(linkedShot?.visualDisabledAssetIds) ? linkedShot.visualDisabledAssetIds.map(String) : []
+  );
 
   const referenceImages = [];
   const seenDiskPaths = new Set();
@@ -172,14 +216,28 @@ export function resolveNodeAssetReferences({
 
   const registerAsset = (asset, source) => {
     if (!asset || !asset.id || seenAssetIds.has(asset.id)) return;
+    if (visualDisabledIds.has(String(asset.id))) return;
     seenAssetIds.add(asset.id);
+    const variant = resolveAssetVariantForShot(asset, linkedShot, episode);
     matchedAssets.push({
       id: asset.id,
       name: asset.name,
       kind: asset.kind || 'character',
       ownership: asset.ownership || 'agent_draft',
-      visualAnchor: String(asset.visualAnchor || '').trim(),
-      previewUrl: String(asset.previewUrl || '').trim(),
+      visualAnchor: variant.visualAnchor,
+      outfitName: variant.outfitName,
+      previewUrl: variant.previewUrl,
+      source,
+    });
+  };
+
+  const tryPushAssetImage = (asset, source, fallbackUrl = '') => {
+    if (!asset || visualDisabledIds.has(String(asset.id))) return false;
+    const variant = resolveAssetVariantForShot(asset, linkedShot, episode);
+    return tryPushImage(variant.previewUrl || fallbackUrl, {
+      assetId: asset.id,
+      name: variant.outfitName ? `${asset.name}·${variant.outfitName}` : asset.name,
+      kind: asset.kind || 'asset',
       source,
     });
   };
@@ -213,12 +271,7 @@ export function resolveNodeAssetReferences({
     if (srcNode.type === 'asset' && srcNode.refId && assetById.has(String(srcNode.refId))) {
       const a = assetById.get(String(srcNode.refId));
       registerAsset(a, 'upstream_asset_node');
-      tryPushImage(a.previewUrl || srcNode.data?.previewUrl, {
-        assetId: a.id,
-        name: a.name,
-        kind: a.kind || 'asset',
-        source: 'upstream_asset_node',
-      });
+      tryPushAssetImage(a, 'upstream_asset_node', srcNode.data?.previewUrl);
       continue;
     }
     const candidateUrl =
@@ -245,26 +298,16 @@ export function resolveNodeAssetReferences({
 
   for (const asset of extractMentionedAssets(combinedPromptText, assetList)) {
     registerAsset(asset, 'prompt_mention');
-    tryPushImage(asset.previewUrl, {
-      assetId: asset.id,
-      name: asset.name,
-      kind: asset.kind || 'character',
-      source: 'prompt_mention',
-    });
+    tryPushAssetImage(asset, 'prompt_mention');
   }
 
   // 3. Linked shot `castIds`
   if (Array.isArray(linkedShot?.castIds)) {
     for (const cid of linkedShot.castIds) {
       const asset = assetById.get(String(cid));
-      if (!asset) continue;
+      if (!asset || visualDisabledIds.has(String(asset.id))) continue;
       registerAsset(asset, 'shot_cast');
-      tryPushImage(asset.previewUrl, {
-        assetId: asset.id,
-        name: asset.name,
-        kind: asset.kind || 'character',
-        source: 'shot_cast',
-      });
+      tryPushAssetImage(asset, 'shot_cast');
     }
   }
 
@@ -276,17 +319,12 @@ export function resolveNodeAssetReferences({
     ];
     for (const lid of lockIds) {
       const asset = assetById.get(String(lid));
-      if (!asset) continue;
+      if (!asset || visualDisabledIds.has(String(asset.id))) continue;
       if (seenAssetIds.has(asset.id)) continue;
       // Only pull consistencyLock assets if already mentioned or if we have no matched assets yet
       if (matchedAssets.length === 0) {
         registerAsset(asset, 'consistency_lock');
-        tryPushImage(asset.previewUrl, {
-          assetId: asset.id,
-          name: asset.name,
-          kind: asset.kind || 'character',
-          source: 'consistency_lock',
-        });
+        tryPushAssetImage(asset, 'consistency_lock');
       }
     }
   }
@@ -298,7 +336,15 @@ export function resolveNodeAssetReferences({
     if (!a.visualAnchor) continue;
     const probe = a.visualAnchor.slice(0, 14).toLowerCase();
     if (probe && promptLower.includes(probe)) continue;
-    anchorLines.push(`@${a.name} (${a.kind}): ${a.visualAnchor}`);
+    const stateSuffix = Array.isArray(linkedShot?.activeStates)
+      ? linkedShot.activeStates
+          .filter((st) => st.assetId === a.id && st.appearance)
+          .map((st) => st.appearance)
+          .join('；')
+      : '';
+    anchorLines.push(
+      `@${a.name} (${a.kind}): ${a.visualAnchor}${stateSuffix ? `；当前可见状态：${stateSuffix}` : ''}`
+    );
   }
   const anchorText = anchorLines.length > 0 ? anchorLines.join('；') : '';
 

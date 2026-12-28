@@ -13,6 +13,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
+import { execFileSync } from 'node:child_process';
 import { writeJsonAtomic } from './storage/atomicFs.mjs';
 import {
   decryptConfigSecrets,
@@ -1123,6 +1124,44 @@ async function executeImageChannel({ chCfg, comfyCfg, ctx, workspaceDir, node })
     return { ...saveMediaBuffer(workspaceDir, `gemini_${node?.id || 'img'}`, buf, ext), model: usedModel };
   }
 
+  if (chCfg.provider === 'fal_ai') {
+    const modelSlug = String(usedModel || 'fal-ai/flux/schnell').replace(/^\/+/, '');
+    const base = trimTrailingSlashes(chCfg.baseUrl || 'https://fal.run');
+    const url = base.includes(modelSlug) ? base : `${base}/${modelSlug}`;
+    const body = {
+      prompt: ctx.prompt,
+      image_size:
+        ctx.aspectRatio === '9:16'
+          ? 'portrait_16_9'
+          : ctx.aspectRatio === '1:1'
+            ? 'square_hd'
+            : ctx.aspectRatio === '3:4'
+              ? 'portrait_4_3'
+              : 'landscape_16_9',
+      num_images: 1,
+    };
+    if (Array.isArray(ctx.referenceImages) && ctx.referenceImages.length > 0) {
+      body.image_urls = ctx.referenceImages.map((r) => r.dataUrl);
+      body.image_url = ctx.referenceImages[0].dataUrl;
+    }
+    const res = await fetch(url, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Key ${chCfg.apiKey}`,
+      },
+      body: JSON.stringify(body),
+      signal: AbortSignal.timeout(120_000),
+    });
+    if (!res.ok) throw new Error(`Fal.ai 生图失败：${await parseErrorDetail(res)}`);
+    const json = await res.json();
+    const imgUrl = extractFirstString(json, ['images.0.url', 'image.url', 'url', 'output.url']);
+    if (!imgUrl) throw new Error('Fal.ai 生图响应中未找到图片 URL');
+    const { buffer, contentType } = await downloadToBuffer(imgUrl, {}, 90_000);
+    const ext = guessExtFromContentType(contentType, sniffExtFromBuffer(buffer, '.png'));
+    return { ...saveMediaBuffer(workspaceDir, `fal_${node?.id || 'img'}`, buffer, ext), model: usedModel || modelSlug };
+  }
+
   if (chCfg.provider === 'custom_http') {
     const url = trimTrailingSlashes(chCfg.baseUrl);
     const headers = { 'Content-Type': 'application/json' };
@@ -1734,6 +1773,171 @@ async function executeAudioChannel({ chCfg, ctx, workspaceDir, node }) {
  *
  * @param {{ node: any, episode?: any, project?: any, workspaceDir: string, workspacesBase: string, idempotencyKey?: string }} params
  */
+function escapeXml(str) {
+  return String(str || '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
+
+function buildSandboxWavBuffer(durationSec = 2.5, sampleRate = 22050) {
+  const numSamples = Math.max(sampleRate, Math.round(durationSec * sampleRate));
+  const dataSize = numSamples * 2;
+  const buf = Buffer.alloc(44 + dataSize);
+  buf.write('RIFF', 0);
+  buf.writeUInt32LE(36 + dataSize, 4);
+  buf.write('WAVE', 8);
+  buf.write('fmt ', 12);
+  buf.writeUInt32LE(16, 16);
+  buf.writeUInt16LE(1, 20); // PCM
+  buf.writeUInt16LE(1, 22); // mono
+  buf.writeUInt32LE(sampleRate, 24);
+  buf.writeUInt32LE(sampleRate * 2, 28);
+  buf.writeUInt16LE(2, 32);
+  buf.writeUInt16LE(16, 34);
+  buf.write('data', 36);
+  buf.writeUInt32LE(dataSize, 40);
+  // Soft cinematic ambient chord (A3 + E4) with gentle fade-in/out so playback is pleasant & audible
+  for (let i = 0; i < numSamples; i += 1) {
+    const t = i / sampleRate;
+    const env = Math.min(1, t * 4) * Math.min(1, (durationSec - t) * 4);
+    const val = (Math.sin(2 * Math.PI * 220 * t) * 0.5 + Math.sin(2 * Math.PI * 330 * t) * 0.3) * env * 0.18;
+    buf.writeInt16LE(Math.round(val * 32767), 44 + i * 2);
+  }
+  return buf;
+}
+
+function executeSandboxChannel({ channel, node, ctx, workspaceDir }) {
+  const aspect = String(ctx.aspectRatio || '16:9');
+  const dims =
+    aspect === '9:16'
+      ? { w: 540, h: 960 }
+      : aspect === '1:1'
+        ? { w: 720, h: 720 }
+        : aspect === '3:4'
+          ? { w: 600, h: 800 }
+          : { w: 960, h: 540 };
+
+  if (channel === 'audio') {
+    const dur = Math.max(1.5, Math.min(8, Number(node?.data?.durationSec || 3)));
+    const wav = buildSandboxWavBuffer(dur);
+    return {
+      ...saveMediaBuffer(workspaceDir, `sandbox_aud_${node?.id || 'node'}`, wav, '.wav'),
+      model: 'OpenStudio Sandbox Audio ($0)',
+    };
+  }
+
+  const title = String(node?.title || 'Sandbox Frame').slice(0, 32);
+  const promptSnippet = String(ctx.prompt || '').replace(/\s+/g, ' ').trim().slice(0, 84);
+  const refCount = Array.isArray(ctx.referenceImages) ? ctx.referenceImages.length : 0;
+  const seedHue = Array.from(String(node?.id || title)).reduce((acc, ch) => acc + ch.charCodeAt(0), 0) % 360;
+  const c1 = `hsl(${seedHue}, 48%, 16%)`;
+  const c2 = `hsl(${(seedHue + 52) % 360}, 58%, 26%)`;
+  const accent = `hsl(${(seedHue + 185) % 360}, 78%, 62%)`;
+
+  if (channel === 'image') {
+    const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${dims.w}" height="${dims.h}" viewBox="0 0 ${dims.w} ${dims.h}">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="${c1}" />
+      <stop offset="100%" stop-color="${c2}" />
+    </linearGradient>
+    <radialGradient id="glow" cx="70%" cy="30%" r="55%">
+      <stop offset="0%" stop-color="${accent}" stop-opacity="0.35" />
+      <stop offset="100%" stop-color="${accent}" stop-opacity="0" />
+    </radialGradient>
+  </defs>
+  <rect width="100%" height="100%" fill="url(#bg)" />
+  <rect width="100%" height="100%" fill="url(#glow)" />
+  <rect x="24" y="24" width="${dims.w - 48}" height="${dims.h - 48}" rx="18" fill="none" stroke="rgba(255,255,255,0.16)" stroke-width="1.5" stroke-dasharray="6 6" />
+  <rect x="38" y="38" width="164" height="28" rx="14" fill="rgba(0,0,0,0.45)" />
+  <text x="52" y="57" fill="#e2e8f0" font-family="-apple-system,PingFang SC,sans-serif" font-size="12" font-weight="600">SANDBOX · ${escapeXml(aspect)} · REF ${refCount}</text>
+  <circle cx="${Math.round(dims.w * 0.5)}" cy="${Math.round(dims.h * 0.44)}" r="${Math.round(Math.min(dims.w, dims.h) * 0.14)}" fill="rgba(255,255,255,0.08)" stroke="${accent}" stroke-width="2" />
+  <text x="${Math.round(dims.w * 0.5)}" y="${Math.round(dims.h * 0.455)}" text-anchor="middle" fill="#ffffff" font-family="-apple-system,PingFang SC,sans-serif" font-size="22" font-weight="700">${escapeXml(title)}</text>
+  <rect x="38" y="${dims.h - 92}" width="${dims.w - 76}" height="52" rx="10" fill="rgba(0,0,0,0.48)" />
+  <text x="54" y="${dims.h - 61}" fill="#cbd5e1" font-family="-apple-system,PingFang SC,sans-serif" font-size="13">${escapeXml(promptSnippet || '沙盒演练关键帧 · 接入真实模型 Key 后一键替换为高清出图')}</text>
+</svg>`;
+    return {
+      ...saveMediaBuffer(workspaceDir, `sandbox_img_${node?.id || 'node'}`, Buffer.from(svg, 'utf8'), '.svg'),
+      model: 'OpenStudio Sandbox Image ($0)',
+    };
+  }
+
+  // Video sandbox: produce a real playable H.264 MP4 via local FFmpeg so <video> & frame extraction work end-to-end!
+  const dur = Math.max(2, Math.min(6, Number(node?.data?.durationSec || 3)));
+  const mediaDir = path.join(workspaceDir, 'media');
+  fs.mkdirSync(mediaDir, { recursive: true });
+  const outName = `sandbox_vid_${String(node?.id || 'node').replace(/[^a-zA-Z0-9_-]/g, '_')}_${Date.now().toString(36)}.mp4`;
+  const outPath = path.join(mediaDir, outName);
+
+  // If an upstream raster image exists on disk, animate it with a smooth cinema zoom!
+  const firstRaster = (Array.isArray(ctx.referenceImages) ? ctx.referenceImages : []).find(
+    (r) => r?.diskPath && /\.(png|jpe?g|webp)$/i.test(r.diskPath) && fs.existsSync(r.diskPath)
+  );
+  try {
+    if (firstRaster) {
+      execFileSync(
+        'ffmpeg',
+        [
+          '-y',
+          '-loop',
+          '1',
+          '-i',
+          firstRaster.diskPath,
+          '-t',
+          String(dur),
+          '-vf',
+          `scale=${dims.w}:${dims.h}:force_original_aspect_ratio=decrease,pad=${dims.w}:${dims.h}:(ow-iw)/2:(oh-ih)/2:color=#0b0f19,zoompan=z='min(zoom+0.0018,1.12)':d=${Math.round(dur * 24)}:x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':s=${dims.w}x${dims.h}:fps=24`,
+          '-c:v',
+          'libx264',
+          '-pix_fmt',
+          'yuv420p',
+          '-movflags',
+          '+faststart',
+          outPath,
+        ],
+        { stdio: 'ignore', timeout: 20_000 }
+      );
+    } else {
+      const hexColor = `0x${((seedHue * 7) % 80 + 18).toString(16).padStart(2, '0')}2640`;
+      execFileSync(
+        'ffmpeg',
+        [
+          '-y',
+          '-f',
+          'lavfi',
+          '-i',
+          `color=c=${hexColor}:s=${dims.w}x${dims.h}:r=24:d=${dur}`,
+          '-vf',
+          `geq=r='clip(r(X,Y)+24*sin(2*PI*(X/W+T*0.4)),0,255)':g='clip(g(X,Y)+18*cos(2*PI*(Y/H+T*0.3)),0,255)':b='clip(b(X,Y)+38*sin(2*PI*((X+Y)/(W+H)+T*0.5)),0,255)'`,
+          '-c:v',
+          'libx264',
+          '-pix_fmt',
+          'yuv420p',
+          '-movflags',
+          '+faststart',
+          outPath,
+        ],
+        { stdio: 'ignore', timeout: 20_000 }
+      );
+    }
+    if (fs.existsSync(outPath) && fs.statSync(outPath).size > 512) {
+      return {
+        fileName: outName,
+        filePath: outPath,
+        previewUrl: `/media/${outName}`,
+        sizeBytes: fs.statSync(outPath).size,
+        model: 'OpenStudio Sandbox Video ($0 · FFmpeg)',
+      };
+    }
+  } catch {
+    // Fallback to sandbox storyboard SVG frame if FFmpeg is unavailable
+  }
+
+  return executeSandboxChannel({ channel: 'image', node, ctx, workspaceDir });
+}
+
 export async function executeMediaNode({
   node,
   episode,
@@ -1742,6 +1946,7 @@ export async function executeMediaNode({
   workspaceDir,
   workspacesBase,
   idempotencyKey,
+  sandboxMode = false,
 } = {}) {
   if (!node || !workspaceDir || !workspacesBase) {
     return {
@@ -1764,8 +1969,10 @@ export async function executeMediaNode({
 
   const fullCfg = loadMediaProviderConfig(workspacesBase);
   const chCfg = fullCfg[channel];
+  const configured = isChannelConfigured(channel, chCfg, fullCfg.comfyui);
+  const useSandbox = !configured && Boolean(sandboxMode || project?.sandboxMode);
 
-  if (!isChannelConfigured(channel, chCfg, fullCfg.comfyui)) {
+  if (!configured && !useSandbox) {
     return {
       ok: false,
       needsProviderConfig: true,
@@ -1837,7 +2044,9 @@ export async function executeMediaNode({
       channel,
     });
     let artifact;
-    if (channel === 'image') {
+    if (useSandbox) {
+      artifact = executeSandboxChannel({ channel, node, ctx, workspaceDir });
+    } else if (channel === 'image') {
       artifact = await executeImageChannel({ chCfg, comfyCfg: fullCfg.comfyui, ctx, workspaceDir, node });
     } else if (channel === 'video') {
       artifact = await executeVideoChannel({ chCfg, comfyCfg: fullCfg.comfyui, ctx, workspaceDir, node });
@@ -1850,8 +2059,9 @@ export async function executeMediaNode({
     const result = {
       ok: true,
       needsProviderConfig: false,
+      sandbox: useSandbox,
       channel,
-      provider: chCfg.provider,
+      provider: useSandbox ? 'sandbox' : chCfg.provider,
       model: artifact.model,
       mediaType: channel,
       fileName: artifact.fileName,

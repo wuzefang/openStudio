@@ -265,6 +265,20 @@ export const DirectorAgentPanel: React.FC<Props> = ({
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [internalLocalAgentId, setInternalLocalAgentId] = useState<string>('');
   const [resolvingApproval, setResolvingApproval] = useState<'approve' | 'reject' | null>(null);
+  const [elapsedSec, setElapsedSec] = useState<number>(0);
+
+  useEffect(() => {
+    if (!busy) {
+      setElapsedSec(0);
+      return;
+    }
+    const started = Date.now();
+    setElapsedSec(0);
+    const timer = window.setInterval(() => {
+      setElapsedSec((Date.now() - started) / 1000);
+    }, 500);
+    return () => window.clearInterval(timer);
+  }, [busy]);
 
   // Built-in model config form state
   const [provider, setProvider] = useState<string>(agentConfig?.provider || 'local');
@@ -430,9 +444,9 @@ export const DirectorAgentPanel: React.FC<Props> = ({
               </div>
             </div>
             <div style={{ minWidth: 0 }}>
-              <div className="agent-title">OpenStudio AI 助手</div>
+              <div className="agent-title">AI 助手</div>
               <div className="agent-sub">
-                {enabledSkillsCount} 项专业规范 · 定稿防误改
+                {enabledSkillsCount > 0 ? `${enabledSkillsCount} 项规范` : 'Studio Copilot'}
               </div>
             </div>
           </div>
@@ -829,56 +843,91 @@ export const DirectorAgentPanel: React.FC<Props> = ({
       )}
 
       <div className="agent-messages">
-        {messages.map((msg) => (
+        {messages.map((msg) => {
+          const traces = Array.isArray(msg.traces) ? msg.traces : [];
+          const hasErrorTrace = traces.some((tr) => tr.status === 'error');
+          const toolTraces = traces.filter((tr) => !tr.tool.startsWith('local_cli:') || tr.status === 'error');
+          const totalDurMs = traces.reduce(
+            (sum, tr) => sum + (typeof tr.durationMs === 'number' ? tr.durationMs : 0),
+            0
+          );
+          const hasProcessDetails = Boolean(msg.reasoning) || traces.length > 0;
+          const processLabel = hasErrorTrace
+            ? '执行异常 · 展开查看原因'
+            : toolTraces.length > 0
+              ? `思考与执行过程 · 已执行 ${toolTraces.length} 项操作${totalDurMs > 0 ? ` · ${(totalDurMs / 1000).toFixed(1)}s` : ''}`
+              : msg.reasoning
+                ? `思考过程${totalDurMs > 0 ? ` · ${(totalDurMs / 1000).toFixed(1)}s` : ''}`
+                : `执行记录${totalDurMs > 0 ? ` · ${(totalDurMs / 1000).toFixed(1)}s` : ''}`;
+
+          return (
           <div
             key={msg.id}
             className={`msg-bubble ${msg.role === 'user' ? 'msg-user' : 'msg-assistant'}`}
           >
-            {msg.traces && msg.traces.length > 0 && (
-              <div className="trace-list">
-                {msg.traces.map((tr, idx) => {
-                  const isError = tr.status === 'error';
-                  return (
-                    <div
-                      key={idx}
-                      className={`trace-pill ${tr.status}`}
-                      title={tr.argsPreview || undefined}
-                      style={
-                        isError
-                          ? { background: 'var(--danger-bg)', color: 'var(--danger)' }
-                          : undefined
-                      }
-                    >
-                      {tr.status === 'skipped_locked' ? (
-                        <Lock size={11} style={{ flexShrink: 0 }} />
-                      ) : tr.status === 'queued' ? (
-                        <Zap size={11} style={{ flexShrink: 0 }} />
-                      ) : tr.status === 'waiting_approval' ? (
-                        <ShieldAlert size={11} style={{ flexShrink: 0 }} />
-                      ) : isError ? (
-                        <AlertCircle size={11} style={{ flexShrink: 0 }} />
-                      ) : (
-                        <CheckCircle2 size={11} style={{ flexShrink: 0 }} />
-                      )}
-                      <span className="mono" style={{ fontWeight: 600, flexShrink: 0 }}>
-                        {tr.tool}
-                      </span>
-                      <span style={{ opacity: 0.92 }}>{tr.summary}</span>
-                      {typeof tr.durationMs === 'number' && (
-                        <span className="agent-step-dur mono">{tr.durationMs}ms</span>
-                      )}
+            {msg.role === 'assistant' && hasProcessDetails && (
+              <details
+                className="agent-reasoning-box"
+                open={hasErrorTrace}
+                style={{
+                  marginBottom: 8,
+                  borderColor: hasErrorTrace ? 'rgba(255, 69, 58, 0.35)' : undefined,
+                }}
+              >
+                <summary style={{ color: hasErrorTrace ? 'var(--danger)' : undefined }}>
+                  <Sparkles size={11} color={hasErrorTrace ? 'var(--danger)' : 'var(--accent)'} />
+                  <span>{processLabel}</span>
+                </summary>
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 6, marginTop: 6 }}>
+                  {msg.reasoning && (
+                    <div className="agent-reasoning-body" style={{ marginTop: 0 }}>
+                      {msg.reasoning}
                     </div>
-                  );
-                })}
-              </div>
-            )}
-            {msg.reasoning && (
-              <details className="agent-reasoning-box" style={{ marginBottom: 6 }}>
-                <summary>思考过程</summary>
-                <div className="agent-reasoning-body">{msg.reasoning}</div>
+                  )}
+                  {traces.length > 0 && (
+                    <div className="trace-list" style={{ marginBottom: 0 }}>
+                      {traces.map((tr, idx) => {
+                        const isError = tr.status === 'error';
+                        return (
+                          <div
+                            key={idx}
+                            className={`trace-pill ${tr.status}`}
+                            title={tr.argsPreview || undefined}
+                            style={
+                              isError
+                                ? { background: 'var(--danger-bg)', color: 'var(--danger)' }
+                                : undefined
+                            }
+                          >
+                            {tr.status === 'skipped_locked' ? (
+                              <Lock size={11} style={{ flexShrink: 0 }} />
+                            ) : tr.status === 'queued' ? (
+                              <Zap size={11} style={{ flexShrink: 0 }} />
+                            ) : tr.status === 'waiting_approval' ? (
+                              <ShieldAlert size={11} style={{ flexShrink: 0 }} />
+                            ) : isError ? (
+                              <AlertCircle size={11} style={{ flexShrink: 0 }} />
+                            ) : (
+                              <CheckCircle2 size={11} style={{ flexShrink: 0 }} />
+                            )}
+                            <span className="mono" style={{ fontWeight: 600, flexShrink: 0 }}>
+                              {tr.tool}
+                            </span>
+                            <span style={{ opacity: 0.92 }}>{tr.summary}</span>
+                            {typeof tr.durationMs === 'number' && (
+                              <span className="agent-step-dur mono">{tr.durationMs}ms</span>
+                            )}
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
               </details>
             )}
-            <div>{renderRichLine(msg.content)}</div>
+            <div style={{ whiteSpace: 'pre-wrap', lineHeight: 1.6 }}>
+              {renderRichLine(msg.content)}
+            </div>
             {typeof msg.auditScore === 'number' && (
               <div style={{ marginTop: 6, display: 'flex', justifyContent: 'flex-end' }}>
                 <span
@@ -908,7 +957,8 @@ export const DirectorAgentPanel: React.FC<Props> = ({
               </div>
             )}
           </div>
-        ))}
+          );
+        })}
         {busy && (
           <div className="agent-live-feed" role="status" aria-live="polite">
             <div className="agent-live-header">
@@ -920,7 +970,9 @@ export const DirectorAgentPanel: React.FC<Props> = ({
                     ? agentConfig?.model
                     : 'OpenStudio AI 助手'}
               </span>
-              <span className="agent-live-tag mono">LIVE</span>
+              <span className="agent-live-tag mono">
+                {liveReplyText ? '输出中' : '思考中'} · {elapsedSec.toFixed(1)}s
+              </span>
             </div>
 
             {liveVisionCount > 0 && (
@@ -1056,7 +1108,7 @@ export const DirectorAgentPanel: React.FC<Props> = ({
         className={`quick-chips${busy ? ' is-muted' : ''}`}
         style={
           hasMessages
-            ? { flexWrap: 'nowrap', padding: '6px 12px 4px', gap: 6 }
+            ? { flexWrap: 'wrap', padding: '6px 12px 4px', gap: 5 }
             : undefined
         }
       >
@@ -1065,7 +1117,6 @@ export const DirectorAgentPanel: React.FC<Props> = ({
             key={q}
             type="button"
             className="chip"
-            style={hasMessages ? { flex: '1 1 0', minWidth: 0 } : undefined}
             disabled={busy}
             title={q}
             onClick={() => onSend(q)}

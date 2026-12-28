@@ -215,8 +215,8 @@ export const ConceptLookdevPanel: React.FC<ConceptLookdevPanelProps> = ({
     height: 32,
     padding: '0 10px',
     borderRadius: 8,
-    border: '1px solid var(--border-subtle)',
-    background: 'var(--bg-subtle)',
+    border: '1px solid var(--border-strong)',
+    background: 'var(--bg-surface)',
     color: 'var(--ink-primary)',
     fontSize: 12,
     minWidth: 0,
@@ -290,7 +290,7 @@ export const ConceptLookdevPanel: React.FC<ConceptLookdevPanelProps> = ({
           flexWrap: 'wrap',
           padding: '10px 14px',
           borderRadius: 12,
-          border: '1px solid var(--border-subtle)',
+          border: '1px solid var(--border-hairline)',
           background: 'var(--bg-surface)',
         }}
       >
@@ -320,11 +320,20 @@ export const ConceptLookdevPanel: React.FC<ConceptLookdevPanelProps> = ({
                 fontSize: 10.5,
                 padding: '3px 7px',
                 borderRadius: 99,
-                border: '1px solid var(--border-subtle)',
-                background: 'var(--bg-elevated)',
+                border: '1px solid var(--border-hairline)',
+                background: 'var(--bg-surface-2)',
               }}
             >
-              <span style={{ width: 10, height: 10, borderRadius: '50%', background: hex }} />
+              <span
+                style={{
+                  width: 10,
+                  height: 10,
+                  borderRadius: '50%',
+                  background: hex,
+                  border: '1px solid var(--border-strong)',
+                  flexShrink: 0,
+                }}
+              />
               {hex}
             </span>
           ))}

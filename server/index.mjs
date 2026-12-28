@@ -54,8 +54,14 @@ import {
 import {
   ensureProjectDirs,
   flushProjectAtomic,
+  loadProjectStateAtomic,
   withFileLock,
 } from './storage/atomicFs.mjs';
+import {
+  ensureEpisodeScenes,
+  projectBreakdownFromScenes,
+  sliceScriptToScenes,
+} from './sceneModel.mjs';
 import { createLocalSqliteFsStorage } from './storage/studioDb.mjs';
 import { createMediaPoolService } from './mediaPool.mjs';
 import { MODEL_CAPABILITIES_2026, resolveSmartModelRoute } from './smartRouter.mjs';
@@ -232,8 +238,8 @@ const sseClients = new Set();
 const activeStreamTurns = new Map();
 let latestStreamTurnId = null;
 let isFlushing = false;
-let activeProjectId = 'fog-harbor';
-let activeWorkspaceDir = path.join(WORKSPACES_BASE, activeProjectId);
+let activeProjectId = '';
+let activeWorkspaceDir = '';
 let state = ensureInitialProjects();
 
 function ensureWorkspaceDirs(dir) {
@@ -283,6 +289,7 @@ function normalizeState(ws, dir) {
     if (!ep.productionTier) ep.productionTier = 'hook_free';
     if (!ep.reviewStatus) ep.reviewStatus = 'draft';
     if (!ep.arc) ep.arc = '第一卷 · 主线开篇';
+    ensureEpisodeScenes(ep, ws.assets || []);
     if (!ep.consistencyLock) {
       ep.consistencyLock = {
         locked: true,
@@ -298,19 +305,14 @@ function normalizeState(ws, dir) {
 
 function loadProjectFromDir(dir, seedOptions = {}) {
   ensureWorkspaceDirs(dir);
-  const file = path.join(dir, 'workspace.json');
-  if (fs.existsSync(file)) {
-    try {
-      const parsed = JSON.parse(fs.readFileSync(file, 'utf8'));
-      const normalized = normalizeState(parsed, dir);
-      const projId = String(seedOptions.id || normalized.project?.id || path.basename(dir));
-      if (normalized.project && !normalized.project.id) {
-        normalized.project.id = projId;
-      }
-      return applyHistoryCountsToState(normalized, projId);
-    } catch {
-      // fall through to clean seed
+  const parsed = loadProjectStateAtomic(dir);
+  if (parsed && typeof parsed === 'object') {
+    const normalized = normalizeState(parsed, dir);
+    const projId = String(seedOptions.id || normalized.project?.id || path.basename(dir));
+    if (normalized.project && !normalized.project.id) {
+      normalized.project.id = projId;
     }
+    return applyHistoryCountsToState(normalized, projId);
   }
   const seeded = createSeedWorkspace(dir, seedOptions);
   const projId = String(seedOptions.id || seeded.project?.id || path.basename(dir));
@@ -318,32 +320,96 @@ function loadProjectFromDir(dir, seedOptions = {}) {
   return applyHistoryCountsToState(seeded, projId);
 }
 
-function ensureInitialProjects() {
-  const defaultDir = path.join(WORKSPACES_BASE, 'fog-harbor');
-  const loaded = loadProjectFromDir(defaultDir, { id: 'fog-harbor' });
-
-  // Also ensure a second showcase premium drama exists so users can experience multi-project tabs immediately
-  const palaceDir = path.join(WORKSPACES_BASE, 'changan-snow');
-  if (!fs.existsSync(path.join(palaceDir, 'workspace.json'))) {
-    loadProjectFromDir(palaceDir, {
-      id: 'changan-snow',
-      title: '长安雪夜案',
-      templateId: 'tpl_premium_palace',
+function createStandbyState() {
+  const nowIso = new Date().toISOString();
+  return {
+    revision: 0,
+    canUndo: false,
+    canRedo: false,
+    project: {
+      id: '__standby__',
+      title: 'OpenStudio',
+      subtitle: '',
+      genre: '',
+      tier: '空白工程',
       aspectRatio: '16:9',
-      formatType: 'premium_drama',
-      logline: '大雪封城之夜，司天监女历官在残缺星图里发现十年前的东宫换子案，天亮前必须查清真凶。',
-    });
+      formatType: 'short_drama',
+      workspaceLens: 'short_drama',
+      mode: 'copilot',
+      activeEpisodeId: 'ep01',
+      activeAgentConnector: 'agy',
+      workspaceDir: '',
+      updatedAt: nowIso,
+    },
+    bible: {
+      logline: '',
+      tone: '',
+      visualStyle: '',
+      styleBible: '',
+      worldRules: [],
+      arcOutline: [],
+    },
+    assets: [],
+    episodes: [
+      {
+        id: 'ep01',
+        code: 'EP01',
+        title: '第 1 集',
+        arc: '',
+        scriptMd: '',
+        scenes: [],
+        breakdown: [],
+        shots: [],
+        canvasNodes: [],
+        canvasEdges: [],
+        audioClips: [],
+        reviewAnnotations: [],
+        reviewDiffs: [],
+        subtitleStyle: 'cinema',
+        colorGrade: '',
+        productionTier: 'hook_free',
+        reviewStatus: 'draft',
+        consistencyLock: {
+          locked: true,
+          characterIds: [],
+          sceneIds: [],
+          stylePrompt: '',
+        },
+      },
+    ],
+    adaptations: [],
+    skills: [],
+    jobs: [],
+    chat: [],
+    memoryMd: '',
+  };
+}
+
+function ensureInitialProjects() {
+  const existing = listAllProjects();
+  for (const proj of existing) {
+    const dir = storage.getProjectRootDir(proj.id);
+    if (
+      dir &&
+      (fs.existsSync(path.join(dir, 'workspace.json')) || fs.existsSync(path.join(dir, 'project.json')))
+    ) {
+      const loaded = loadProjectFromDir(dir, { id: proj.id });
+      activeProjectId = proj.id;
+      activeWorkspaceDir = dir;
+      applyHistoryCountsToState(loaded, activeProjectId);
+      try {
+        syncStudioContextFiles(dir, loaded);
+      } catch {
+        // ignore context sync errors on bootstrap
+      }
+      return loaded;
+    }
   }
 
-  activeProjectId = 'fog-harbor';
-  activeWorkspaceDir = defaultDir;
-  applyHistoryCountsToState(loaded, activeProjectId);
-  try {
-    syncStudioContextFiles(defaultDir, loaded);
-  } catch {
-    // ignore context sync errors on bootstrap
-  }
-  return loaded;
+  // Fresh install or all local projects deleted: keep workspace 100% clean (0 auto-seeded projects).
+  activeProjectId = '';
+  activeWorkspaceDir = '';
+  return createStandbyState();
 }
 
 function listAllProjects() {
@@ -388,6 +454,7 @@ function resolveProjectIdForFlush(target, dir) {
 function flushWorkspace(target = state, dir = activeWorkspaceDir, options = {}) {
   if (!target || !dir) return;
   const projId = String(options?.projectId || resolveProjectIdForFlush(target, dir));
+  if (!projId || projId === '__standby__') return;
   isFlushing = true;
   try {
     const counts = storage.getHistoryCounts(projId);
@@ -623,6 +690,10 @@ function createProjectInternal(body = {}) {
         styleBible: body.styleBible,
         importedText: body.importedText,
       });
+
+  if (body.workbenchConfig && typeof body.workbenchConfig === 'object' && created?.project) {
+    created.project.workbenchConfig = body.workbenchConfig;
+  }
 
   activeProjectId = projectId;
   activeWorkspaceDir = dir;
@@ -1209,9 +1280,11 @@ function enqueueJob({
 }
 
 function extractBreakdownFromScript(ep) {
-  const scenes = extractIndustrialBreakdown(ep?.scriptMd || '');
+  if (!ep) return [];
+  ep.scriptContentHash = ''; // force fresh scene slice on explicit extract/save
+  const scenes = ensureEpisodeScenes(ep, state?.assets || []);
   if (scenes.length > 0) {
-    ep.breakdown = scenes;
+    ep.breakdown = projectBreakdownFromScenes(scenes);
     if (!ep.primaryLocation && scenes[0]?.location) {
       ep.primaryLocation = scenes[0].location;
     }
@@ -2717,8 +2790,184 @@ function buildLocalCliDirectorPrompt({ rawPrompt, selectedNodeIds = [], priorHis
   return sections.join('\n');
 }
 
-const LOCAL_CLI_DIRECTOR_INSTRUCTIONS =
-  '你是 Auteur 4.0 Local Creative Cowork OS 的本地创作搭子与个人导演助手。你运行在当前项目工作目录中，可通过 Auteur MCP 双向联动读写画布、分镜、媒体池、审片批注、草稿预演与代码动效工具（Manual 模式下仅做只读建议）。请严格遵守 ownership=locked 锁定保护，不要编造不存在的节点，用简洁、专业、可直接落地的中文回复（合理使用 Markdown 列表与加粗）。';
+const LOCAL_CLI_DIRECTOR_INSTRUCTIONS = [
+  '你是 OpenStudio AI 导演助手（影视、短剧与无限画布创作搭子）。请直接给出专业、简洁、可落地的中文回复。',
+  '重要：所有项目上下文已在下方完整提供，严禁调用任何本地文件、终端、浏览器或外部工具去扫描目录，请直接单轮作答！',
+  '',
+  '## 输出规范（严格遵守）',
+  '1. **思考过程**：在正文最开头，用 `<thinking>` 和 `</thinking>` 包裹 2~4 条极简导演推演要点（每条 1 句，例如故事切入点、镜头/节点编排逻辑、锁定保护确认），方便导演审阅你的决策思路。',
+  '2. **直接执行工作区改动**：当导演要求“搭画布/建工作流/写剧本/拆资产/建分镜/新建集/更新策划圣经”且当前非 Manual 只读模式时，请先写出简洁中文说明，然后在回复**末尾**附加一个 ```openstudio_actions 代码块（JSON 数组），系统会立即在本地工作区原子执行并实时刷新画布与界面！',
+  '3. **可用 Action 清单**（每个元素格式 `{"tool":"...","args":{...}}`）：',
+  '   - `canvas_batch_build`: `{ "nodes": [{ "key":"n1", "type":"script|text|image|video|audio|editor", "title":"...", "subtitle":"...", "prompt":"...", "mode":"text-to-image|character_turnaround|image-to-video|voiceover|bgm|sfx", "durationSec":5 }], "edges": [{ "fromKey":"n1", "toKey":"n2", "label":"参考/生视频/配音", "kind":"sequence|consistency|audio" }], "autoLayout": true }`',
+  '   - `script_update`: `{ "scriptMd": "### 场1 · 内/夜 · 场景\\n...", "title": "本集标题", "syncBreakdown": true }`',
+  '   - `asset_upsert`: `{ "kind": "character|scene|prop|voice", "name": "资产名", "role": "定位", "visualAnchor": "外观光影锚点" }`',
+  '   - `shot_upsert`: `{ "code": "S01·01", "scene": "场1", "title": "镜头名", "durationSec": 4, "shotSize": "中景", "cameraMove": "缓推", "visualPrompt": "..." }`',
+  '   - `bible_update`: `{ "logline": "...", "visualBible": "...", "worldBible": "..." }`',
+  '   - `episode_create_batch`: `{ "targetCount": 2 }`',
+  '4. 仅纯问答/建议类请求时无需附带 `openstudio_actions`。严禁修改 `ownership=locked` 的定稿实体。',
+].join('\n');
+
+function extractThinkingAndActions(rawText) {
+  let text = String(rawText || '').trim();
+  const thinkingParts = [];
+
+  // Extract <thinking>...</thinking> blocks
+  text = text.replace(/<thinking>([\s\S]*?)<\/thinking>/gi, (_m, inner) => {
+    const clean = String(inner || '').trim();
+    if (clean) thinkingParts.push(clean);
+    return '';
+  });
+
+  // Extract ```openstudio_actions ... ``` JSON blocks
+  const actions = [];
+  text = text.replace(/```openstudio_actions\s*([\s\S]*?)```/gi, (_m, jsonBody) => {
+    try {
+      const parsed = JSON.parse(String(jsonBody || '').trim());
+      if (Array.isArray(parsed)) {
+        for (const item of parsed) {
+          if (item && typeof item.tool === 'string' && item.tool.trim()) {
+            actions.push({
+              tool: item.tool.trim(),
+              args: item.args && typeof item.args === 'object' ? item.args : {},
+            });
+          }
+        }
+      } else if (parsed && typeof parsed.tool === 'string') {
+        actions.push({
+          tool: parsed.tool.trim(),
+          args: parsed.args && typeof parsed.args === 'object' ? parsed.args : {},
+        });
+      }
+    } catch {
+      // ignore malformed action JSON
+    }
+    return '';
+  });
+
+  return {
+    replyText: text.replace(/\n{3,}/g, '\n\n').trim(),
+    thinkingText: thinkingParts.join('\n').trim(),
+    actions,
+  };
+}
+
+/**
+ * Incremental streaming filter that splits `<thinking>...</thinking>` into reasoning deltas,
+ * suppresses ```openstudio_actions...``` raw JSON from live chat text, and streams normal Markdown live.
+ */
+function createCliStreamRouter(onProgress) {
+  let buffer = '';
+  let mode = 'text'; // 'text' | 'thinking' | 'actions'
+
+  const emitThinking = (chunk) => {
+    if (!chunk) return;
+    onProgress?.({
+      type: 'reasoning_delta',
+      phase: 'thinking',
+      reasoningDelta: chunk,
+    });
+  };
+
+  const emitReply = (chunk) => {
+    if (!chunk) return;
+    onProgress?.({
+      type: 'delta',
+      phase: 'reply',
+      delta: chunk,
+    });
+  };
+
+  return {
+    push(chunk) {
+      if (!chunk) return;
+      buffer += chunk;
+
+      while (buffer.length > 0) {
+        if (mode === 'thinking') {
+          const closeIdx = buffer.toLowerCase().indexOf('</thinking>');
+          if (closeIdx >= 0) {
+            emitThinking(buffer.slice(0, closeIdx));
+            buffer = buffer.slice(closeIdx + '</thinking>'.length);
+            mode = 'text';
+            continue;
+          }
+          // Keep tail up to 11 chars in case </thinking> is split across chunks
+          if (buffer.length > 12) {
+            emitThinking(buffer.slice(0, buffer.length - 12));
+            buffer = buffer.slice(buffer.length - 12);
+          }
+          break;
+        }
+
+        if (mode === 'actions') {
+          const fenceEnd = buffer.indexOf('```');
+          if (fenceEnd >= 0) {
+            buffer = buffer.slice(fenceEnd + 3);
+            mode = 'text';
+            continue;
+          }
+          // Discard interior of action fence from live reply stream
+          if (buffer.length > 4) buffer = buffer.slice(buffer.length - 4);
+          break;
+        }
+
+        // mode === 'text'
+        const lower = buffer.toLowerCase();
+        const thinkIdx = lower.indexOf('<thinking>');
+        const actionIdx = lower.indexOf('```openstudio_actions');
+
+        let nextMarkerIdx = -1;
+        let nextMode = 'text';
+        let markerLen = 0;
+
+        if (thinkIdx >= 0 && (actionIdx < 0 || thinkIdx < actionIdx)) {
+          nextMarkerIdx = thinkIdx;
+          nextMode = 'thinking';
+          markerLen = '<thinking>'.length;
+        } else if (actionIdx >= 0) {
+          nextMarkerIdx = actionIdx;
+          nextMode = 'actions';
+          markerLen = '```openstudio_actions'.length;
+        }
+
+        if (nextMarkerIdx >= 0) {
+          emitReply(buffer.slice(0, nextMarkerIdx));
+          buffer = buffer.slice(nextMarkerIdx + markerLen);
+          mode = nextMode;
+          continue;
+        }
+
+        // Keep tail up to 22 chars in case `<thinking>` or ```openstudio_actions is split
+        if (buffer.length > 24) {
+          emitReply(buffer.slice(0, buffer.length - 24));
+          buffer = buffer.slice(buffer.length - 24);
+        }
+        break;
+      }
+    },
+    flush() {
+      if (!buffer) return;
+      if (mode === 'thinking') emitThinking(buffer);
+      else if (mode === 'text') emitReply(buffer);
+      buffer = '';
+    },
+  };
+}
+
+const ALLOWED_CLI_ACTION_TOOLS = new Set([
+  'canvas_batch_build',
+  'canvas_add_node',
+  'canvas_update_node',
+  'canvas_connect',
+  'canvas_auto_layout',
+  'canvas_set_lock',
+  'asset_upsert',
+  'bible_update',
+  'script_update',
+  'shot_upsert',
+  'episode_create_batch',
+  'storyboard_auto_bind_assets',
+]);
 
 async function runLocalCliDirectorChat({
   targetAgent,
@@ -2727,21 +2976,19 @@ async function runLocalCliDirectorChat({
   priorHistory = [],
   onProgress,
   signal,
+  allowAutoFallback = false,
 }) {
-  const agentName = targetAgent?.name || targetAgent?.id || 'Local CLI';
-  const targetCliId = targetAgent?.id;
-  const ctxProgressId = `local_cli_ctx_${Date.now()}`;
   const startedAt = Date.now();
-
-  onProgress?.({
-    id: ctxProgressId,
-    type: 'thinking',
-    phase: 'thinking',
-    round: 1,
-    visionCount: 0,
-    summary: `正在通过本机 ${agentName} Cowork 模式 ($0 · 双向联动 MCP/本地目录) 协作…`,
-    status: 'running',
-  });
+  const discovered = discoverLocalCliAgents().filter((a) => a.installed && a.supportsNodeText);
+  const candidates = [];
+  if (targetAgent) candidates.push(targetAgent);
+  if (allowAutoFallback) {
+    for (const alt of discovered) {
+      if (!candidates.some((c) => c.id === alt.id)) {
+        candidates.push(alt);
+      }
+    }
+  }
 
   const promptWithContext = buildLocalCliDirectorPrompt({
     rawPrompt,
@@ -2749,111 +2996,248 @@ async function runLocalCliDirectorChat({
     priorHistory,
   });
 
-  const heartbeat = setInterval(() => {
-    if (signal?.aborted) return;
-    const elapsedSec = Math.max(1, Math.round((Date.now() - startedAt) / 1000));
+  const ctxStepId = `ctx_${Date.now()}`;
+  const ep = getActiveEpisode();
+  onProgress?.({
+    id: ctxStepId,
+    type: 'thinking',
+    phase: 'context',
+    round: 1,
+    visionCount: 0,
+    summary: `已读取《${state.project?.title || '当前项目'}》${ep?.code || 'EP01'} 上下文（${(ep?.canvasNodes || []).length} 节点 · ${(state.assets || []).length} 资产）`,
+    status: 'ok',
+  });
+
+  let finalRes = null;
+  let usedAgent = targetAgent;
+  const attemptedErrors = [];
+
+  for (let i = 0; i < candidates.length; i += 1) {
+    if (signal?.aborted) break;
+    const cand = candidates[i];
+    usedAgent = cand;
+    const agentName = cand?.name || cand?.id || 'Local CLI';
+    const thinkStepId = `think_${cand.id}`;
+
     onProgress?.({
-      id: ctxProgressId,
+      id: thinkStepId,
       type: 'thinking',
       phase: 'thinking',
-      round: 1,
+      round: i + 1,
       visionCount: 0,
-      summary: `已等待 ${elapsedSec}s · 本机 ${agentName} 正在读取工作区与编排结果…`,
+      summary:
+        i === 0
+          ? `正在通过本机 ${agentName} 深度推演方案…`
+          : `正在自动切换至本机 ${agentName} 继续推演…`,
       status: 'running',
     });
-  }, 8000);
 
-  let res;
-  try {
-    res = await runLocalCliCoworkTurn({
-      agentId: targetCliId,
+    const streamRouter = createCliStreamRouter(onProgress);
+    let sawReplyDelta = false;
+
+    const res = await runLocalCliCoworkTurn({
+      agentId: cand.id,
       prompt: promptWithContext,
       instructions: LOCAL_CLI_DIRECTOR_INSTRUCTIONS,
       workspaceDir: activeWorkspaceDir,
       mcpUrl: `http://127.0.0.1:${PORT}/mcp`,
       authToken: studioAuth.token,
       readOnly: state.project?.mode === 'manual',
-      timeoutMs: 95000,
+      directActionMode: true,
+      timeoutMs: 90000,
       signal,
+      onEvent: (ev) => {
+        if (ev.type === 'reasoning_delta' && ev.delta) {
+          onProgress?.({
+            type: 'reasoning_delta',
+            phase: 'thinking',
+            reasoningDelta: ev.delta,
+          });
+        } else if (ev.type === 'tool_start') {
+          onProgress?.({
+            type: 'tool_start',
+            phase: 'tool',
+            tool: ev.tool,
+            summary: ev.summary || `正在执行 ${ev.tool}…`,
+            status: 'running',
+          });
+        } else if (ev.type === 'tool_done') {
+          onProgress?.({
+            type: 'tool_done',
+            phase: 'tool',
+            tool: ev.tool,
+            summary: ev.summary || `${ev.tool} 执行完成`,
+            durationMs: ev.durationMs,
+            status: ev.status || 'ok',
+          });
+        } else if (ev.type === 'text_delta' && ev.delta) {
+          if (!sawReplyDelta) {
+            sawReplyDelta = true;
+            onProgress?.({
+              id: thinkStepId,
+              type: 'thinking',
+              phase: 'thinking',
+              round: i + 1,
+              summary: `${agentName} 推演完成，正在输出方案`,
+              status: 'ok',
+            });
+          }
+          streamRouter.push(ev.delta);
+        }
+      },
     });
-  } finally {
-    clearInterval(heartbeat);
-  }
+    streamRouter.flush();
 
-  if (res?.aborted || signal?.aborted) {
-    onProgress?.({
-      id: 'turn_aborted',
-      type: 'aborted',
-      phase: 'aborted',
-      round: 1,
-      visionCount: 0,
-      summary: `已停止本机 ${agentName} 协作`,
-      status: 'ok',
-    });
-    return {
-      reply: '',
-      traces: [],
-      visionCount: 0,
-      providerUsed: `local-cli:${targetCliId}`,
-      modelUsed: `${agentName} (Cowork Agent · $0)`,
-      mutated: false,
-      usedLocalCli: true,
-      aborted: true,
-    };
-  }
+    if (res?.aborted || signal?.aborted) {
+      onProgress?.({
+        id: 'turn_aborted',
+        type: 'aborted',
+        phase: 'aborted',
+        round: i + 1,
+        visionCount: 0,
+        summary: `已停止本机 ${agentName} 协作`,
+        status: 'ok',
+      });
+      return {
+        reply: '',
+        traces: [],
+        visionCount: 0,
+        providerUsed: `local-cli:${cand.id}`,
+        modelUsed: `${agentName} (本机直连 · $0)`,
+        mutated: false,
+        usedLocalCli: true,
+        aborted: true,
+      };
+    }
 
-  if (!res?.ok) {
-    const errText = res?.error || `本机 ${agentName} 调用失败`;
+    if (res?.ok) {
+      onProgress?.({
+        id: thinkStepId,
+        type: 'thinking',
+        phase: 'thinking',
+        round: i + 1,
+        summary: `${agentName} 推演完成（${((res.latencyMs || 0) / 1000).toFixed(1)}s）`,
+        status: 'ok',
+      });
+      finalRes = res;
+      break;
+    }
+
+    const errMsg = res?.error || `本机 ${agentName} 调用失败`;
+    attemptedErrors.push(`${agentName}: ${errMsg}`);
     onProgress?.({
-      id: `local_cli_err_${Date.now()}`,
+      id: thinkStepId,
       type: 'error',
       phase: 'error',
-      round: 1,
-      visionCount: 0,
-      summary: `本机 ${agentName} Cowork 协作失败：${errText.slice(0, 120)}`,
+      round: i + 1,
+      tool: `local_cli:${cand.id}`,
+      summary: `${agentName} 连接异常：${errMsg.slice(0, 100)}`,
       status: 'error',
-      error: errText,
+      error: errMsg,
     });
+  }
+
+  const finalAgentName = usedAgent?.name || usedAgent?.id || 'Local CLI';
+  if (!finalRes?.ok) {
+    const combinedErr = attemptedErrors.join('；') || `本机 ${finalAgentName} 调用失败`;
     return {
-      reply: `**本机 ${agentName} Cowork 模式 ($0) 响应失败**：${errText}\n\n请检查本机 CLI 登录状态，或在顶部切换其他已安装的本机 Coding Agent /「自定义 LLM API」。`,
+      reply: `**本机 AI 助手连接失败**：${combinedErr}\n\n请检查本机 CLI 登录与网络代理状态，或在右上角「模型设置」切换其他模型接口。`,
       traces: [
         {
-          tool: `local_cli:${targetCliId}`,
-          summary: errText.slice(0, 160),
+          tool: `local_cli:${usedAgent?.id || 'auto'}`,
+          summary: combinedErr.slice(0, 180),
           status: 'error',
         },
       ],
       visionCount: 0,
-      providerUsed: `local-cli:${targetCliId}`,
-      modelUsed: `${agentName} (Cowork Agent · $0)`,
+      providerUsed: `local-cli:${usedAgent?.id || 'auto'}`,
+      modelUsed: `${finalAgentName} (本机直连 · $0)`,
       mutated: false,
       usedLocalCli: true,
     };
   }
 
-  onProgress?.({
-    id: `local_cli_delta_${Date.now()}`,
-    type: 'delta',
-    phase: 'reply',
-    round: 1,
-    visionCount: 0,
-    summary: `已通过本机 ${agentName} Cowork 模式 ($0) 完成协作回复（${Math.round((res.latencyMs || 0) / 100) / 10}s）`,
-    status: 'ok',
-  });
+  const parsed = extractThinkingAndActions(finalRes.text);
+  const combinedReasoning = [finalRes.reasoning, parsed.thinkingText].filter(Boolean).join('\n\n').trim();
+  const traces = [];
+  let mutated = false;
+
+  // Execute any workspace actions planned by the AI directly via OpenStudio's command engine
+  if (parsed.actions.length > 0 && state.project?.mode !== 'manual') {
+    const cmdCtx = buildCommandContext('agent');
+    for (let idx = 0; idx < parsed.actions.length; idx += 1) {
+      const act = parsed.actions[idx];
+      if (!ALLOWED_CLI_ACTION_TOOLS.has(act.tool)) continue;
+      const tStart = Date.now();
+      onProgress?.({
+        type: 'tool_start',
+        phase: 'tool',
+        round: idx + 1,
+        tool: act.tool,
+        summary: `正在执行 ${act.tool}…`,
+        argsPreview: JSON.stringify(act.args).slice(0, 220),
+        status: 'running',
+      });
+      try {
+        const cmdRes = await executeCommand(act.tool, act.args, cmdCtx);
+        const dur = Date.now() - tStart;
+        const ok = cmdRes?.ok !== false;
+        const summary = cmdRes?.summary || cmdRes?.note || (ok ? `已完成 ${act.tool}` : cmdRes?.error || '执行失败');
+        if (ok) mutated = true;
+        traces.push({
+          tool: act.tool,
+          summary,
+          status: ok ? 'ok' : 'error',
+          durationMs: dur,
+        });
+        onProgress?.({
+          type: 'tool_done',
+          phase: 'tool',
+          round: idx + 1,
+          tool: act.tool,
+          summary,
+          durationMs: dur,
+          status: ok ? 'ok' : 'error',
+        });
+      } catch (err) {
+        const dur = Date.now() - tStart;
+        const msg = err?.message || String(err);
+        traces.push({
+          tool: act.tool,
+          summary: msg.slice(0, 140),
+          status: 'error',
+          durationMs: dur,
+        });
+        onProgress?.({
+          type: 'tool_done',
+          phase: 'tool',
+          round: idx + 1,
+          tool: act.tool,
+          summary: `执行失败：${msg.slice(0, 120)}`,
+          durationMs: dur,
+          status: 'error',
+        });
+      }
+    }
+  }
+
+  if (traces.length === 0) {
+    traces.push({
+      tool: `local_cli:${usedAgent.id}`,
+      summary: `${finalAgentName} 完成协作（${((finalRes.latencyMs || Date.now() - startedAt) / 1000).toFixed(1)}s${finalRes.thinkingTokens ? ` · 思考 ${finalRes.thinkingTokens} tokens` : ''}）`,
+      status: 'ok',
+      durationMs: finalRes.latencyMs || Date.now() - startedAt,
+    });
+  }
 
   return {
-    reply: res.text,
-    traces: [
-      {
-        tool: `local_cli:${targetCliId}`,
-        summary: `通过本机 ${agentName} Cowork 模式 ($0) 完成协作 · ${res.latencyMs || 0}ms${res.coworkFallback ? ' (只读回退)' : ''}`,
-        status: 'ok',
-      },
-    ],
+    reply: parsed.replyText || '已完成工作区编排，请在画布与工作台查看更新。',
+    reasoning: combinedReasoning || undefined,
+    traces,
     visionCount: 0,
-    providerUsed: `local-cli:${targetCliId}`,
-    modelUsed: res.usedModel || `${agentName} (Cowork Agent · $0)`,
-    mutated: false,
+    providerUsed: `local-cli:${usedAgent.id}`,
+    modelUsed: finalRes.usedModel || `${finalAgentName} (本机直连 · $0)`,
+    mutated,
     usedLocalCli: true,
   };
 }
@@ -4456,10 +4840,6 @@ const server = http.createServer(async (req, res) => {
     if (delProjMatch && req.method === 'DELETE') {
       const targetId = decodeURIComponent(delProjMatch[1]).replace(/[^a-zA-Z0-9._-]/g, '');
       const all = listAllProjects();
-      if (all.length <= 1) {
-        sendJson(res, 400, { error: '至少保留一个本地项目' });
-        return;
-      }
       const targetProj = all.find((p) => p.id === targetId);
       if (!targetProj) {
         sendJson(res, 404, { error: `项目不存在: ${targetId}` });
@@ -4484,6 +4864,10 @@ const server = http.createServer(async (req, res) => {
         const remaining = listAllProjects();
         if (remaining.length > 0) {
           switchActiveProject(remaining[0].id);
+        } else {
+          activeProjectId = '';
+          activeWorkspaceDir = '';
+          state = createStandbyState();
         }
       }
       sendJson(res, 200, {
@@ -4779,6 +5163,148 @@ const server = http.createServer(async (req, res) => {
       return;
     }
 
+    if (req.method === 'POST' && pathname === '/api/canvas/run-downstream') {
+      const body = await readJsonBody(req);
+      const cmdRes = await executeCommand(
+        'canvas_run_node',
+        { downstreamOf: body?.nodeId, idempotencyKey: body?.idempotencyKey },
+        buildCommandContext('human')
+      );
+      sendJson(res, 200, {
+        ...cmdRes,
+        count: cmdRes.succeededCount || 0,
+        state,
+      });
+      return;
+    }
+
+    if (req.method === 'POST' && pathname === '/api/canvas/run-group') {
+      const body = await readJsonBody(req);
+      const cmdRes = await executeCommand(
+        'canvas_run_node',
+        { groupId: body?.groupId, idempotencyKey: body?.idempotencyKey },
+        buildCommandContext('human')
+      );
+      sendJson(res, 200, {
+        ...cmdRes,
+        count: cmdRes.succeededCount || 0,
+        state,
+      });
+      return;
+    }
+
+    const extractFrameMatch = pathname.match(/^\/api\/canvas\/nodes\/([^/]+)\/extract-frame$/);
+    if (extractFrameMatch && req.method === 'POST') {
+      const sourceNodeId = decodeURIComponent(extractFrameMatch[1]);
+      const body = await readJsonBody(req);
+      const position = body?.position === 'first' ? 'first' : 'last';
+      const timeSec = typeof body?.timeSec === 'number' && Number.isFinite(body.timeSec) ? body.timeSec : null;
+      const ep = getActiveEpisode();
+      const srcNode = (ep?.canvasNodes || []).find((n) => n.id === sourceNodeId);
+      if (!srcNode) {
+        sendJson(res, 404, { ok: false, error: `未找到画布节点: ${sourceNodeId}` });
+        return;
+      }
+
+      const activeTake =
+        Array.isArray(srcNode.data?.takeHistory) && srcNode.data.takeHistory.length > 0
+          ? srcNode.data.takeHistory[Math.min(Number(srcNode.data.activeTakeIndex || 0), srcNode.data.takeHistory.length - 1)]
+          : null;
+      const linkedShot = srcNode.refId ? (ep.shots || []).find((s) => s.id === srcNode.refId) : null;
+      const rawUrl = String(activeTake?.previewUrl || srcNode.data?.previewUrl || linkedShot?.previewUrl || '').trim();
+      if (!rawUrl) {
+        sendJson(res, 400, { ok: false, error: '该节点暂无可抽帧的视频或画面，请先运行或上传视频。' });
+        return;
+      }
+
+      const mediaDir = path.join(activeWorkspaceDir, 'media');
+      fs.mkdirSync(mediaDir, { recursive: true });
+      let frameMediaUrl = rawUrl;
+
+      if (rawUrl.startsWith('/media/')) {
+        const relName = path.basename(rawUrl.replace(/^\/media\//, ''));
+        const srcDiskPath = path.join(mediaDir, relName);
+        if (fs.existsSync(srcDiskPath) && /\.(mp4|mov|webm|mkv|m4v)$/i.test(relName)) {
+          const outName = `frame_${position}_${sourceNodeId.replace(/[^a-zA-Z0-9_-]/g, '_')}_${Date.now().toString(36)}.png`;
+          const outDiskPath = path.join(mediaDir, outName);
+          const ffArgs =
+            timeSec !== null
+              ? ['-y', '-ss', String(Math.max(0, timeSec)), '-i', srcDiskPath, '-frames:v', '1', outDiskPath]
+              : position === 'first'
+                ? ['-y', '-i', srcDiskPath, '-frames:v', '1', outDiskPath]
+                : ['-y', '-sseof', '-0.08', '-i', srcDiskPath, '-frames:v', '1', outDiskPath];
+          try {
+            execFileSync('ffmpeg', ffArgs, { stdio: 'ignore', timeout: 15_000 });
+            if (fs.existsSync(outDiskPath) && fs.statSync(outDiskPath).size > 256) {
+              frameMediaUrl = `/media/${outName}`;
+            }
+          } catch (ffErr) {
+            sendJson(res, 500, { ok: false, error: `FFmpeg 抽帧失败：${ffErr?.message || String(ffErr)}` });
+            return;
+          }
+        }
+      }
+
+      pushUndo();
+      const labelPrefix = timeSec !== null ? `关键帧 ${timeSec.toFixed(1)}s` : position === 'first' ? '首帧参考' : '尾帧参考';
+      const newNodeId = `node_frame_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 5)}`;
+      const baseFrameX = Math.round((Number(srcNode.x) || 200) + 360);
+      let frameY = Math.round(Number(srcNode.y) || 140);
+      const existingNodes = Array.isArray(ep.canvasNodes) ? ep.canvasNodes : [];
+      for (let attempt = 0; attempt < 8; attempt += 1) {
+        const collides = existingNodes.some(
+          (n) => n.type !== 'group' && Math.abs((Number(n.x) || 0) - baseFrameX) < 260 && Math.abs((Number(n.y) || 0) - frameY) < 210
+        );
+        if (!collides) break;
+        frameY += 260;
+      }
+      const newNode = {
+        id: newNodeId,
+        type: 'image',
+        title: `${labelPrefix} · ${srcNode.title}`,
+        subtitle: `抽自 ${srcNode.title}`,
+        x: baseFrameX,
+        y: frameY,
+        groupId: srcNode.groupId || null,
+        status: 'done',
+        ownership: 'user_edited',
+        data: {
+          prompt: srcNode.data?.prompt || '',
+          aspectRatio: srcNode.data?.aspectRatio || state.project?.aspectRatio || '16:9',
+          mode: 'multi_ref_i2i',
+          previewUrl: frameMediaUrl,
+          activeTakeIndex: 0,
+          takeHistory: [
+            {
+              id: `take_frame_${Date.now().toString(36)}`,
+              label: labelPrefix,
+              previewUrl: frameMediaUrl,
+              model: 'FFmpeg Frame Extract',
+              costUsd: 0,
+              createdAt: new Date().toISOString(),
+            },
+          ],
+        },
+      };
+      if (!Array.isArray(ep.canvasNodes)) ep.canvasNodes = [];
+      if (!Array.isArray(ep.canvasEdges)) ep.canvasEdges = [];
+      ep.canvasNodes.push(newNode);
+      ep.canvasEdges.push({
+        id: `e_frame_${Date.now().toString(36)}`,
+        from: srcNode.id,
+        to: newNodeId,
+        sourceHandle: 'out',
+        targetHandle: 'ref_image',
+        kind: 'sequence',
+        label: labelPrefix,
+      });
+      bumpRevision();
+      flushWorkspace();
+      broadcastState('canvas_frame_extracted', { actor: 'human', revision: state.revision, touchedNodeIds: [newNodeId] });
+      sendJson(res, 200, { ok: true, node: newNode, frameUrl: frameMediaUrl, state });
+      return;
+    }
+
     if (req.method === 'POST' && pathname === '/api/canvas/nodes') {
       const body = await readJsonBody(req);
       const ep = getActiveEpisode();
@@ -4824,6 +5350,11 @@ const server = http.createServer(async (req, res) => {
         subtitle: body.subtitle || '点击即可编辑提示词与参数',
         x: spawnX,
         y: spawnY,
+        ...(typeof body.width === 'number' ? { width: body.width } : {}),
+        ...(typeof body.height === 'number' ? { height: body.height } : {}),
+        ...(body.groupId !== undefined ? { groupId: body.groupId } : {}),
+        ...(typeof body.color === 'string' ? { color: body.color } : {}),
+        ...(typeof body.collapsed === 'boolean' ? { collapsed: body.collapsed } : {}),
         refId: body.refId || null,
         ownership: body.ownership || 'user_edited',
         status: body.status || 'idle',
@@ -5046,6 +5577,122 @@ const server = http.createServer(async (req, res) => {
       flushWorkspace();
       broadcastState('pipeline_script_uploaded', { actor: 'human', revision: state.revision });
       sendJson(res, 200, { ...result, state, projects: listAllProjects() });
+      return;
+    }
+
+    if (req.method === 'POST' && pathname === '/api/pipeline/assets/compile') {
+      const body = await readJsonBody(req);
+      const ctx = {
+        ...buildCommandContext('human'),
+        onCompilerProgress: (progress) => {
+          broadcastState('compiler_progress', {
+            actor: 'human',
+            compiler: 'asset',
+            ...progress,
+          });
+        },
+      };
+      const cmdRes = await executeCommand(
+        'asset_compile_preview',
+        {
+          scope: ['all', 'episode_patch'].includes(body?.scope) ? body.scope : 'episode',
+          episodeId: body?.episodeId || '',
+          brain: body?.brain || 'auto',
+          cliAgentId: body?.cliAgentId || '',
+        },
+        ctx
+      );
+      sendJson(res, 200, { ...cmdRes, state });
+      return;
+    }
+
+    if (req.method === 'POST' && pathname === '/api/pipeline/assets/apply') {
+      const body = await readJsonBody(req);
+      const cmdRes = await executeCommand(
+        'asset_compile_apply',
+        {
+          compileId: body?.compileId || '',
+          preview: body?.preview || null,
+          acceptedIds: Array.isArray(body?.acceptedIds) ? body.acceptedIds : null,
+          droppedIds: Array.isArray(body?.droppedIds) ? body.droppedIds : [],
+          approvedMerges: Array.isArray(body?.approvedMerges) ? body.approvedMerges : [],
+        },
+        buildCommandContext('human')
+      );
+      sendJson(res, 200, { ...cmdRes, state });
+      return;
+    }
+
+    if (req.method === 'POST' && pathname === '/api/assets/merge') {
+      const body = await readJsonBody(req);
+      const cmdRes = await executeCommand(
+        'asset_merge_entities',
+        {
+          targetId: body?.targetId || '',
+          sourceIds: Array.isArray(body?.sourceIds) ? body.sourceIds : [],
+        },
+        buildCommandContext('human')
+      );
+      sendJson(res, 200, { ...cmdRes, state });
+      return;
+    }
+
+    if (req.method === 'POST' && pathname === '/api/pipeline/storyboard/compile') {
+      const body = await readJsonBody(req);
+      const ctx = {
+        ...buildCommandContext('human'),
+        onCompilerProgress: (progress) => {
+          broadcastState('compiler_progress', {
+            actor: 'human',
+            compiler: 'storyboard',
+            ...progress,
+          });
+        },
+      };
+      const cmdRes = await executeCommand(
+        'storyboard_compile_episode',
+        {
+          episodeId: body?.episodeId || '',
+          sceneIds: Array.isArray(body?.sceneIds) ? body.sceneIds : null,
+          instruction: body?.instruction || '',
+          brain: body?.brain || 'auto',
+          cliAgentId: body?.cliAgentId || '',
+          dryRun: Boolean(body?.dryRun),
+          syncToCanvas: body?.syncToCanvas !== false,
+        },
+        ctx
+      );
+      sendJson(res, 200, { ...cmdRes, state });
+      return;
+    }
+
+    if (req.method === 'POST' && pathname === '/api/pipeline/storyboard/compile-scene') {
+      const body = await readJsonBody(req);
+      const cmdRes = await executeCommand(
+        'storyboard_compile_scene',
+        {
+          episodeId: body?.episodeId || '',
+          sceneId: body?.sceneId || '',
+          instruction: body?.instruction || '',
+          brain: body?.brain || 'auto',
+          cliAgentId: body?.cliAgentId || '',
+          dryRun: Boolean(body?.dryRun),
+          syncToCanvas: body?.syncToCanvas !== false,
+        },
+        buildCommandContext('human')
+      );
+      sendJson(res, 200, { ...cmdRes, state });
+      return;
+    }
+
+    if (req.method === 'POST' && pathname === '/api/pipeline/storyboard/audit') {
+      const body = await readJsonBody(req);
+      const cmdRes = await executeCommand(
+        'storyboard_audit_episode',
+        { episodeId: body?.episodeId || '' },
+        buildCommandContext('human')
+      );
+      sendJson(res, 200, { ...cmdRes, state });
       return;
     }
 
@@ -5709,6 +6356,104 @@ const server = http.createServer(async (req, res) => {
       flushWorkspace();
       broadcastState('asset_created');
       sendJson(res, 200, state);
+      return;
+    }
+
+    // Generate Lookdev Portrait for 1 asset, 1 outfit variant, or batch all missing unlocked assets
+    if (req.method === 'POST' && pathname === '/api/assets/generate-portrait') {
+      const body = await readJsonBody(req);
+      const batchMissing = Boolean(body?.batchMissing);
+      const targetAssetId = body?.assetId ? String(body.assetId) : null;
+      const targetOutfitId = body?.outfitId ? String(body.outfitId) : null;
+      const useSandboxFallback = Boolean(body?.sandboxMode || state.project?.sandboxMode);
+
+      const targets = batchMissing
+        ? (state.assets || []).filter((a) => a.ownership !== 'locked' && !String(a.previewUrl || '').trim())
+        : (state.assets || []).filter((a) => a.id === targetAssetId);
+
+      if (targets.length === 0) {
+        sendJson(res, 200, {
+          ok: true,
+          generatedCount: 0,
+          note: batchMissing ? '所有未锁定资产均已有参考图' : '未找到目标资产',
+          state,
+        });
+        return;
+      }
+
+      pushUndo();
+      let generatedCount = 0;
+      let needsProviderConfig = false;
+      const errors = [];
+
+      for (const asset of targets) {
+        const outfit =
+          targetOutfitId && Array.isArray(asset.outfitVariants)
+            ? asset.outfitVariants.find((o) => o.id === targetOutfitId)
+            : null;
+        const promptParts = [
+          asset.kind === 'character'
+            ? `角色三视图定妆设定：${asset.name}`
+            : asset.kind === 'scene'
+              ? `影视场景定场概念图：${asset.name}`
+              : `道具细节白底设定图：${asset.name}`,
+          outfit ? `造型「${outfit.name}」：${outfit.description || ''}` : '',
+          asset.visualAnchor || asset.summary || asset.role || '',
+          state.bible?.visualStyle || state.project?.styleBible || '',
+        ].filter(Boolean);
+
+        const syntheticNode = {
+          id: `portrait_${asset.id}${outfit ? `_${outfit.id}` : ''}`,
+          type: 'image',
+          title: outfit ? `${asset.name} · ${outfit.name}` : asset.name,
+          data: {
+            prompt: promptParts.join('，'),
+            mode: asset.kind === 'character' ? 'character_turnaround' : 'text-to-image',
+            aspectRatio: asset.kind === 'scene' ? state.project?.aspectRatio || '16:9' : '3:4',
+          },
+        };
+
+        const execRes = await executeMediaNode({
+          node: syntheticNode,
+          episode: getActiveEpisode(),
+          project: state.project,
+          assets: state.assets,
+          workspaceDir: activeWorkspaceDir,
+          workspacesBase: WORKSPACES_BASE,
+          sandboxMode: useSandboxFallback,
+        });
+
+        if (!execRes?.ok) {
+          if (execRes?.needsProviderConfig) {
+            needsProviderConfig = true;
+            break;
+          }
+          errors.push(`${asset.name}: ${execRes?.error || '生成失败'}`);
+          continue;
+        }
+
+        if (outfit) {
+          outfit.previewUrl = execRes.previewUrl;
+          if (!asset.previewUrl) asset.previewUrl = execRes.previewUrl;
+        } else {
+          asset.previewUrl = execRes.previewUrl;
+        }
+        generatedCount += 1;
+      }
+
+      if (generatedCount > 0) {
+        bumpRevision();
+        flushWorkspace();
+        broadcastState('asset_portrait_generated', { actor: 'human', revision: state.revision });
+      }
+
+      sendJson(res, 200, {
+        ok: !needsProviderConfig && (generatedCount > 0 || errors.length === 0),
+        needsProviderConfig,
+        generatedCount,
+        errors,
+        state,
+      });
       return;
     }
 
@@ -7448,6 +8193,7 @@ const server = http.createServer(async (req, res) => {
             priorHistory,
             onProgress: sendProgress,
             signal: turnAbort.signal,
+            allowAutoFallback: !localAgentId || localAgentId === 'auto',
           });
         } else if (localOnly) {
           turnResult = await runLocalSmartAgent({
@@ -7600,6 +8346,7 @@ const server = http.createServer(async (req, res) => {
           rawPrompt,
           selectedNodeIds: selectedNodeIds || [],
           priorHistory,
+          allowAutoFallback: !localAgentId || localAgentId === 'auto',
         });
       } else if (localOnly) {
         turnResult = await runLocalSmartAgent({
@@ -7657,6 +8404,10 @@ const server = http.createServer(async (req, res) => {
     }
 
     if (req.method === 'GET' && pathname === '/api/exports/history') {
+      if (!activeWorkspaceDir) {
+        sendJson(res, 200, { ok: true, exports: [], exportsDir: '' });
+        return;
+      }
       const exportsDir = path.join(activeWorkspaceDir, 'exports');
       const exportsList = listProjectExports(activeWorkspaceDir);
       sendJson(res, 200, { ok: true, exports: exportsList, exportsDir });

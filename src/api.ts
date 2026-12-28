@@ -212,6 +212,7 @@ export const api = {
     aspectRatio?: string;
     formatType?: string;
     workspaceLens?: string;
+    workbenchConfig?: WorkspaceState['project']['workbenchConfig'];
     tier?: string;
     genre?: string;
     logline?: string;
@@ -444,6 +445,154 @@ export const api = {
       method: 'POST',
       body: JSON.stringify(payload || {}),
     }),
+  compileAssetsPreview: (payload?: {
+    scope?: 'episode' | 'all' | 'episode_patch';
+    episodeId?: string;
+    brain?: 'auto' | 'api' | 'cli' | 'offline';
+    cliAgentId?: string;
+  }) =>
+    request<{
+      ok: boolean;
+      compileId?: string;
+      scope?: string;
+      brainMode?: string;
+      brainLabel?: string;
+      targetEpisodeCodes?: string[];
+      appliedSkills?: Array<{ name: string; title: string; kind: string; source: string }>;
+      added?: AssetCard[];
+      updated?: AssetCard[];
+      skippedLocked?: AssetCard[];
+      proposals?: Array<{
+        id: string;
+        kind: 'merge_duplicate' | 'alias_collision' | 'drop_placeholder';
+        assetKind: string;
+        candidateIds: string[];
+        candidateNames: string[];
+        suggestedTargetId?: string;
+        suggestedTargetName?: string;
+        reason: string;
+        confidence?: number;
+      }>;
+      gateViolations?: Array<{ code: string; severity: string; assetId?: string; message: string }>;
+      failedEpisodes?: Array<{ episodeId: string; episodeCode: string; error: string }>;
+      stats?: {
+        totalCompiled: number;
+        addedCount: number;
+        updatedCount: number;
+        skippedLockedCount: number;
+        proposalCount: number;
+        hardViolationCount: number;
+        totalScenesAnalyzed: number;
+      };
+      summary?: string;
+      error?: string;
+      state: WorkspaceState;
+    }>('/api/pipeline/assets/compile', {
+      method: 'POST',
+      body: JSON.stringify(payload || {}),
+    }),
+  applyAssetCompile: (payload: {
+    compileId?: string;
+    preview?: any;
+    acceptedIds?: string[] | null;
+    droppedIds?: string[];
+    approvedMerges?: Array<{ targetId: string; sourceIds: string[] }>;
+  }) =>
+    request<{
+      ok: boolean;
+      addedCount?: number;
+      updatedCount?: number;
+      mergedCount?: number;
+      skippedLockedCount?: number;
+      totalAssets?: number;
+      summary?: string;
+      error?: string;
+      state: WorkspaceState;
+    }>('/api/pipeline/assets/apply', {
+      method: 'POST',
+      body: JSON.stringify(payload || {}),
+    }),
+  mergeAssets: (payload: { targetId: string; sourceIds: string[] }) =>
+    request<{
+      ok: boolean;
+      targetId?: string;
+      targetName?: string;
+      mergedCount?: number;
+      updatedShots?: number;
+      summary?: string;
+      error?: string;
+      state: WorkspaceState;
+    }>('/api/assets/merge', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  compileStoryboardEpisode: (payload?: {
+    episodeId?: string;
+    sceneIds?: string[];
+    instruction?: string;
+    brain?: 'auto' | 'api' | 'cli' | 'offline';
+    cliAgentId?: string;
+    dryRun?: boolean;
+    syncToCanvas?: boolean;
+  }) =>
+    request<{
+      ok: boolean;
+      brainMode?: string;
+      brainLabel?: string;
+      usedAi?: boolean;
+      totalScenes?: number;
+      succeededScenes?: number;
+      failedScenes?: Array<{ sceneId: string; sceneCode: string; error: string }>;
+      createdShotsCount?: number;
+      skippedLockedCount?: number;
+      syncedNodesCount?: number;
+      totalShots?: number;
+      audit?: any;
+      summary?: string;
+      error?: string;
+      state: WorkspaceState;
+    }>('/api/pipeline/storyboard/compile', {
+      method: 'POST',
+      body: JSON.stringify(payload || {}),
+    }),
+  compileStoryboardScene: (payload: {
+    episodeId?: string;
+    sceneId: string;
+    instruction?: string;
+    brain?: 'auto' | 'api' | 'cli' | 'offline';
+    cliAgentId?: string;
+    dryRun?: boolean;
+    syncToCanvas?: boolean;
+  }) =>
+    request<{
+      ok: boolean;
+      sceneId?: string;
+      sceneCode?: string;
+      usedAi?: boolean;
+      repaired?: boolean;
+      createdShotsCount?: number;
+      skippedLockedCount?: number;
+      check?: any;
+      summary?: string;
+      error?: string;
+      state: WorkspaceState;
+    }>('/api/pipeline/storyboard/compile-scene', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  auditStoryboardEpisode: (payload?: { episodeId?: string }) =>
+    request<{
+      ok: boolean;
+      episodeId?: string;
+      episodeCode?: string;
+      audit?: any;
+      summary?: string;
+      error?: string;
+      state: WorkspaceState;
+    }>('/api/pipeline/storyboard/audit', {
+      method: 'POST',
+      body: JSON.stringify(payload || {}),
+    }),
   generateStoryboardPipeline: (payload?: { targetShotCount?: number; syncToCanvas?: boolean }) =>
     request<{
       ok: boolean;
@@ -545,6 +694,39 @@ export const api = {
   },
   updateCanvasNode: (nodeId: string, patch: Partial<CanvasNode>) =>
     request<WorkspaceState>(`/api/canvas/nodes/${nodeId}`, { method: 'PATCH', body: JSON.stringify(patch) }),
+  runCanvasDownstream: (nodeId: string) =>
+    request<{
+      ok?: boolean;
+      count?: number;
+      succeededCount?: number;
+      failedCount?: number;
+      skippedLocked?: Array<{ id: string; title: string }>;
+      needsProviderConfig?: boolean;
+      error?: string;
+      state?: WorkspaceState;
+    }>('/api/canvas/run-downstream', { method: 'POST', body: JSON.stringify({ nodeId }) }),
+  runCanvasGroup: (groupId: string) =>
+    request<{
+      ok?: boolean;
+      count?: number;
+      succeededCount?: number;
+      failedCount?: number;
+      skippedLocked?: Array<{ id: string; title: string }>;
+      needsProviderConfig?: boolean;
+      error?: string;
+      state?: WorkspaceState;
+    }>('/api/canvas/run-group', { method: 'POST', body: JSON.stringify({ groupId }) }),
+  extractCanvasVideoFrame: (nodeId: string, position: 'first' | 'last' = 'last', timeSec?: number) =>
+    request<{
+      ok: boolean;
+      node?: CanvasNode;
+      frameUrl?: string;
+      error?: string;
+      state?: WorkspaceState;
+    }>(`/api/canvas/nodes/${encodeURIComponent(nodeId)}/extract-frame`, {
+      method: 'POST',
+      body: JSON.stringify({ position, ...(typeof timeSec === 'number' ? { timeSec } : {}) }),
+    }),
   runCanvasNode: async (
     nodeId: string
   ): Promise<
@@ -635,6 +817,23 @@ export const api = {
     request<WorkspaceState>('/api/assets', { method: 'POST', body: JSON.stringify(asset) }),
   updateAsset: (assetId: string, patch: Partial<AssetCard>) =>
     request<WorkspaceState>(`/api/assets/${assetId}`, { method: 'PATCH', body: JSON.stringify(patch) }),
+  generateAssetPortrait: (payload: {
+    assetId?: string;
+    outfitId?: string;
+    batchMissing?: boolean;
+    sandboxMode?: boolean;
+  }) =>
+    request<{
+      ok: boolean;
+      needsProviderConfig?: boolean;
+      generatedCount?: number;
+      errors?: string[];
+      note?: string;
+      state?: WorkspaceState;
+    }>('/api/assets/generate-portrait', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
   getSharedAssets: () => request<{ ok: boolean; assets: AssetCard[] }>('/api/assets/shared'),
   saveSharedAsset: (asset: Partial<AssetCard>) =>
     request<{ ok: boolean; asset: AssetCard; assets: AssetCard[] }>('/api/assets/shared', {
